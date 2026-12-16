@@ -69,12 +69,12 @@
   const vacioConMascota = (titulo, texto, ...extra) => h('div', { class: 'vacio-vista' },
     mascota('reposo', { tamano: 64 }), h('b', {}, titulo), h('p', {}, texto), ...extra);
 
-  // ---------- Usuario (no es login: solo quién eres) ----------
-  const LLAVE = 'expediente-rosa-panel:usuario';
-  const leerUsuario = () => { try { return JSON.parse(localStorage.getItem(LLAVE)); } catch { return null; } };
-  const guardarUsuario = (u) => { try { localStorage.setItem(LLAVE, JSON.stringify(u)); } catch { /* sin almacenamiento */ } };
-  const borrarUsuario = () => { try { localStorage.removeItem(LLAVE); } catch { /* nada */ } };
-  let usuario = leerUsuario();
+  // ---------- Cuenta ----------
+  // La sesión vive en una cookie HttpOnly que pone la API al entrar; aquí solo se guarda en
+  // memoria quién es (nombre, rol y cédula salen de la cuenta, no de lo que se escriba).
+  // `undefined` = todavía no se sabe; `null` = hay que entrar.
+  let usuario;
+  const PANEL_ROLES = ['coordinacion', 'patologia'];
 
   // ---------- API con respaldo de ejemplo ----------
   let ejemploListo = null;
@@ -90,18 +90,21 @@
   // 404 "de ruta" (Hono responde texto plano) vs. 404 de recurso (JSON con error).
   const esRutaFaltante = (res) => res.status === 404 && !(res.headers.get('content-type') || '').includes('json');
 
+  const llamar = (ruta, metodo, cuerpo) => fetch(ruta, {
+    method: metodo,
+    headers: cuerpo ? { 'content-type': 'application/json' } : undefined,
+    body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+  });
   async function pedir(ruta, { metodo = 'GET', cuerpo } = {}) {
     let res;
     try {
-      res = await fetch(ruta, {
-        method: metodo,
-        headers: cuerpo ? { 'content-type': 'application/json' } : undefined,
-        body: cuerpo ? JSON.stringify(cuerpo) : undefined,
-      });
+      res = await llamar(ruta, metodo, cuerpo);
+      // La sesión venció a medio trabajo: pide la contraseña sin perder la pantalla y reintenta una vez.
+      if (res.status === 401 && usuario && !usuario.ejemplo && await volverAEntrar()) res = await llamar(ruta, metodo, cuerpo);
     } catch {
       res = null; // sin API: usa el ejemplo
     }
-    if (!res || esRutaFaltante(res)) {
+    if (!res || esRutaFaltante(res) || usuario?.ejemplo) {
       const ej = await cargarEjemplo();
       const r = ej.responder(metodo, ruta, cuerpo);
       return { ok: r.status < 300, status: r.status, datos: r.datos, ejemplo: true };
@@ -165,6 +168,7 @@
     limpiar(); limpiar = () => {};
     const { ruta, q } = rutaActual();
     const vista = $('#vista');
+    if (usuario === undefined) await leerSesion();
     if (!usuario) { pintarBarra(null); return vistaEntrada(vista); }
     const permitidas = vistasDe(usuario).map((v) => v.id);
     // Coordinación llega a Patología solo desde un folio del asistente, en solo lectura.
@@ -193,7 +197,7 @@
       h('div', { class: 'quien' },
         cliente(),
         h('span', { class: 'usuario' }, h('b', {}, usuario.nombre), rol),
-        h('button', { class: 'boton quieto', type: 'button', onclick: () => { borrarUsuario(); usuario = null; ir(''); } }, 'Cambiar')),
+        h('button', { class: 'boton quieto', type: 'button', onclick: salir }, 'Salir')),
     );
     // En teléfono la navegación se desliza: deja visible la sección actual.
     const actual = barra.querySelector('.nav [aria-current="page"]');
@@ -212,43 +216,117 @@
   }
 
   // ---------- 1. Entrada ----------
+  const MSJ_ROL = 'Este panel es para coordinación y patología. Enfermería y medicina usan la app del teléfono.';
+  async function leerSesion() {
+    try {
+      const res = await fetch('/api/sesion');
+      if (res.ok) { const c = await res.json(); usuario = PANEL_ROLES.includes(c.rol) ? c : null; return; }
+      usuario = null;
+      if (esRutaFaltante(res)) sinServidor = true;
+    } catch {
+      usuario = null; sinServidor = true;
+    }
+  }
+  let sinServidor = false;
+
+  async function entrarCon(login, contrasena) {
+    let res;
+    try {
+      res = await fetch('/api/sesion', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ usuario: login, contrasena }) });
+    } catch {
+      return { error: 'No hay conexión con el servidor. Revisa tu internet e inténtalo otra vez.' };
+    }
+    let d = null; try { d = await res.json(); } catch { /* nada */ }
+    if (!res.ok) return { error: d?.error || 'No se pudo entrar. Inténtalo otra vez.' };
+    if (!PANEL_ROLES.includes(d.cuenta.rol)) { await fetch('/api/sesion', { method: 'DELETE' }).catch(() => {}); return { error: MSJ_ROL }; }
+    return { cuenta: d.cuenta };
+  }
+
+  async function salir() {
+    if (!usuario?.ejemplo) await fetch('/api/sesion', { method: 'DELETE' }).catch(() => {});
+    usuario = null;
+    ir('');
+  }
+
+  // Diálogo para volver a entrar sin perder lo que había en pantalla. Resuelve true si entró.
+  let reentrada = null;
+  function volverAEntrar() {
+    return (reentrada ??= new Promise((listo) => {
+      const contrasena = h('input', { type: 'password', name: 'contrasena', autocomplete: 'current-password', required: true });
+      const errorEl = h('p', { class: 'error', role: 'alert', hidden: true });
+      const boton = h('button', { class: 'boton principal', type: 'submit' }, 'Entrar');
+      const dlg = h('dialog', { class: 'reentrar', 'aria-labelledby': 'reentrar-titulo' },
+        h('form', {
+          onsubmit: async (ev) => {
+            ev.preventDefault();
+            boton.disabled = true; boton.textContent = 'Entrando…'; errorEl.hidden = true;
+            const r = await entrarCon(usuario.login, contrasena.value);
+            boton.disabled = false; boton.textContent = 'Entrar';
+            if (r.error) { errorEl.textContent = r.error; errorEl.hidden = false; contrasena.select(); return; }
+            usuario = r.cuenta; terminar(true);
+          },
+        },
+          h('h2', { id: 'reentrar-titulo' }, 'Vuelve a entrar'),
+          h('p', {}, `Pasó un tiempo sin actividad. Escribe tu contraseña para seguir como ${usuario.nombre}; lo que tienes en pantalla se queda.`),
+          h('label', { class: 'campo' }, h('span', {}, 'Contraseña'), contrasena),
+          errorEl,
+          h('div', { class: 'acciones' },
+            h('button', { class: 'boton quieto', type: 'button', onclick: () => terminar(false) }, 'Salir'),
+            boton)));
+      let hecho = false;
+      function terminar(ok) {
+        if (hecho) return; hecho = true;
+        dlg.close(); dlg.remove(); reentrada = null; listo(ok);
+        if (!ok) { usuario = null; ir(''); }
+      }
+      dlg.addEventListener('cancel', (ev) => { ev.preventDefault(); terminar(false); });
+      document.body.append(dlg);
+      dlg.showModal();
+      contrasena.focus();
+    }));
+  }
+
   function vistaEntrada(vista) {
-    document.title = 'Expediente Rosa · Panel';
+    document.title = 'Entrar · Expediente Rosa';
     // Saluda cuando ya se fue el arranque (si no, el primer saludo queda tapado).
     const saluda = mascota('reposo', { tamano: 48 });
     if (saluda) arranqueListo.then(() => { if (saluda.isConnected) Mascota.cambiar(saluda, 'saluda'); });
-    let rol = 'coordinacion';
-    const cedula = h('label', { class: 'campo', hidden: true },
-      h('span', {}, 'Cédula profesional (opcional)'),
-      h('input', { name: 'cedula', inputmode: 'numeric', autocomplete: 'off', maxlength: '12' }));
-    const nombre = h('input', { name: 'nombre', required: true, autocomplete: 'name', placeholder: 'Ej. Dra. Laura Méndez' });
-    const opcion = (valor, titulo, detalle) => h('div', { class: 'opcion' },
-      h('input', { type: 'radio', name: 'rol', id: 'rol-' + valor, value: valor, checked: valor === rol, onchange: () => { rol = valor; cedula.hidden = valor !== 'patologia'; } }),
-      h('label', { for: 'rol-' + valor }, h('b', {}, titulo), h('small', {}, detalle)));
+    const login = h('input', { name: 'usuario', required: true, autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false' });
+    const contrasena = h('input', { type: 'password', name: 'contrasena', required: true, autocomplete: 'current-password' });
+    const errorEl = h('p', { class: 'error', role: 'alert', hidden: true });
+    const boton = h('button', { class: 'boton principal', type: 'submit' }, 'Entrar');
     const form = h('form', {
-      onsubmit: (ev) => {
+      onsubmit: async (ev) => {
         ev.preventDefault();
-        const nom = nombre.value.trim();
-        if (!nom) { nombre.focus(); return; }
-        usuario = { rol, nombre: nom, cedula: rol === 'patologia' ? (cedula.querySelector('input').value.trim() || null) : null };
-        guardarUsuario(usuario);
+        if (!login.value.trim()) { login.focus(); return; }
+        boton.disabled = true; boton.setAttribute('aria-busy', 'true'); boton.textContent = 'Entrando…'; errorEl.hidden = true;
+        const r = await entrarCon(login.value.trim(), contrasena.value);
+        boton.disabled = false; boton.removeAttribute('aria-busy'); boton.textContent = 'Entrar';
+        if (r.error) { errorEl.textContent = r.error; errorEl.hidden = false; contrasena.value = ''; contrasena.focus(); return; }
+        usuario = r.cuenta;
         ir(vistasDe(usuario)[0].id);
       },
     },
-      h('fieldset', { class: 'roles' }, h('legend', {}, 'Área'),
-        opcion('coordinacion', 'Coordinación', 'Jornadas y seguimiento'),
-        opcion('patologia', 'Patología', 'Papanicolaous')),
-      h('label', { class: 'campo' }, h('span', {}, 'Tu nombre'), nombre),
-      cedula,
-      h('button', { class: 'boton principal', type: 'submit' }, 'Entrar'),
+      h('label', { class: 'campo' }, h('span', {}, 'Usuario'), login),
+      h('label', { class: 'campo' }, h('span', {}, 'Contraseña'), contrasena),
+      errorEl,
+      boton,
     );
+    // Sin servidor (el panel abierto como archivo o en una demo estática): datos de ejemplo.
+    const ejemplo = sinServidor ? h('button', {
+      class: 'boton quieto', type: 'button',
+      onclick: () => { usuario = { login: 'ejemplo', rol: 'coordinacion', nombre: 'Coordinación (ejemplo)', ejemplo: true }; ir(vistasDe(usuario)[0].id); },
+    }, 'Ver con datos de ejemplo') : null;
+    const local = ['localhost', '127.0.0.1'].includes(location.hostname);
     vista.replaceChildren(h('div', { class: 'entrada' }, h('div', { class: 'panel' },
       h('div', { class: 'cabeza-entrada' }, h('div', { class: 'marca' }, h('img', { src: '/panel/logo.svg', alt: '' }), h('b', {}, 'Expediente Rosa')), cliente()),
-      h('div', { class: 'titulo-entrada' }, saluda, h('h1', {}, '¿Quién eres?')),
+      h('div', { class: 'titulo-entrada' }, saluda, h('h1', {}, 'Entrar')),
       form,
-      h('p', { class: 'demo' }, 'Demo: sin contraseña.'),
+      ejemplo,
+      h('p', { class: 'demo' }, '¿No puedes entrar? Pídele a coordinación que te cambie la contraseña.'),
+      local ? h('p', { class: 'demo' }, 'Demo local: usuario coordinacion o patologia, contraseña demo-eira-2026.') : null,
     )));
-    nombre.focus();
+    login.focus();
   }
 
   // ---------- 2. Tablero ----------
@@ -582,9 +660,8 @@
           boton.setAttribute('aria-busy', 'true'); boton.textContent = 'Guardando…';
           errorEl.hidden = true;
           const anormal = clasificacion !== 'Negativa';
-          const cuerpo = { resultado: anormal ? 'anormal' : 'normal', clasificacion, patologo: usuario.nombre };
+          const cuerpo = { resultado: anormal ? 'anormal' : 'normal', clasificacion };
           if (nota.value.trim()) cuerpo.nota = nota.value.trim();
-          if (usuario.cedula) cuerpo.cedula = usuario.cedula;
           const r = await pedir(`/api/estudios/${encodeURIComponent(m.estudio.id)}/interpretacion`, { metodo: 'POST', cuerpo });
           guardando = false;
           boton.removeAttribute('aria-busy'); boton.textContent = 'Guardar interpretación';
@@ -988,7 +1065,8 @@
   // Como pedir(), pero distingue «la ruta no existe» para probar otra ruta real antes del ejemplo.
   async function pedirReal(ruta, cuerpo) {
     try {
-      const res = await fetch(ruta, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(cuerpo) });
+      let res = await llamar(ruta, 'POST', cuerpo);
+      if (res.status === 401 && usuario && !usuario.ejemplo && await volverAEntrar()) res = await llamar(ruta, 'POST', cuerpo);
       if (esRutaFaltante(res)) return { rutaFaltante: true };
       let datos = null; try { datos = await res.json(); } catch { /* nada */ }
       return { ok: res.ok, status: res.status, datos };
@@ -1512,7 +1590,7 @@
     t.estado = 'pensando'; t.inicio = Date.now();
     pintarTurno(t); alCambiar();
     if (avatarAsistente) Mascota.cambiar(avatarAsistente, 'buscando');
-    const r = await pedir('/api/asistente', { metodo: 'POST', cuerpo: { pregunta: t.pregunta, comunidad: t.comunidad || undefined, autor: `${usuario.nombre} (coordinación)` } });
+    const r = await pedir('/api/asistente', { metodo: 'POST', cuerpo: { pregunta: t.pregunta, comunidad: t.comunidad || undefined } });
     if (r.ok && r.datos?.respuesta) { t.estado = 'listo'; t.r = r.datos; if (r.datos.motor === 'apple') modeloCaliente = true; }
     else {
       t.estado = 'error';

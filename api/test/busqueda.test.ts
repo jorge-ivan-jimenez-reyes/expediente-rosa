@@ -4,6 +4,7 @@
 import { describe, it, expect, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import Valkey from 'iovalkey';
+import { comoRol } from './ayuda';
 
 const URL_BUNDLE = process.env.VALKEY_BUNDLE_URL ?? 'redis://localhost:6380/15';
 async function hayBundle() {
@@ -15,7 +16,8 @@ const disponible = await hayBundle();
 
 describe.skipIf(!disponible)('buscar con valkey-search (KNN)', async () => {
   process.env.VALKEY_URL = URL_BUNDLE;
-  const { default: app, valkey, cerrar, preparar } = await import('../src/index');
+  const { default: raiz, valkey, cerrar, preparar } = await import('../src/index');
+  const app = comoRol(raiz, valkey, 'coordinacion');
   afterAll(async () => { await valkey.flushdb(); await cerrar(); });
 
   const alta = (o: Record<string, unknown>) => {

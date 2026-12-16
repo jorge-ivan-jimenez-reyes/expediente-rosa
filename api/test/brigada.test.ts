@@ -2,11 +2,13 @@
 // interpretación, aviso, resumen y panel. Valkey real en la DB 13 (se limpia).
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { comoRol } from './ayuda';
 
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_BRIGADA ?? 'redis://localhost:6379/13';
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
 
-const { default: app, valkey, cerrar, etapaDe, estadoDeMunicipio, preparar } = await import('../src/index');
+const { default: raiz, valkey, cerrar, etapaDe, estadoDeMunicipio, preparar } = await import('../src/index');
+const app = comoRol(raiz, valkey, 'coordinacion');
 
 const DIA = 24 * 60 * 60 * 1000;
 const fechaHace = (dias: number) => new Date(Date.now() - dias * DIA).toISOString().slice(0, 10);
@@ -30,7 +32,10 @@ async function sync(eventos: object[]) {
   return r.json() as Promise<any>;
 }
 const get = async (ruta: string) => (await app.request(ruta)).json() as Promise<any>;
-const post = (ruta: string, body?: object) => app.request(ruta, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+const post = (ruta: string, body?: object, como: { request: typeof app.request } = app) => como.request(ruta, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+// Interpreta patología y avisa enfermería, cada quien con su cuenta: la firma sale de ahí.
+const patologa = comoRol(raiz, valkey, 'patologia', 'Dra. Patóloga', '1234567');
+const enfermera = comoRol(raiz, valkey, 'enfermeria', 'enf-1');
 
 beforeAll(async () => {
   expect(process.env.VALKEY_URL).toMatch(/\/13$/); // nunca borrar la DB de la demo
@@ -81,7 +86,7 @@ describe('patología', () => {
   });
 
   it('interpretación anormal: sale de la cola, entra a seguimiento y la bitácora no lleva datos clínicos', async () => {
-    const r = await post(`/api/estudios/${papViejo.id}/interpretacion`, { resultado: 'anormal', clasificacion: 'LSIL', nota: 'Repetir en 6 meses', patologo: 'Dra. Patóloga', cedula: '1234567' });
+    const r = await post(`/api/estudios/${papViejo.id}/interpretacion`, { resultado: 'anormal', clasificacion: 'LSIL', nota: 'Repetir en 6 meses', patologo: 'Dra. Patóloga', cedula: '1234567' }, patologa);
     expect(r.status).toBe(200);
     expect(await r.json()).toMatchObject({ ok: true, seguimiento: true });
     expect((await get('/api/patologia')).map((x: any) => x.estudio.id)).toEqual([papNuevo.id]);
@@ -97,23 +102,23 @@ describe('patología', () => {
     expect(bit).toMatchObject({ autor: 'Dra. Patóloga', pacienteId: ana.id, estudioId: papViejo.id });
     expect(JSON.stringify(bit)).not.toMatch(/LSIL|anormal|Repetir|1234567/);
     // Segunda vez → 409; estudio que no existe → 404; cuerpo malo → 400.
-    expect((await post(`/api/estudios/${papViejo.id}/interpretacion`, { resultado: 'normal', patologo: 'otro' })).status).toBe(409);
-    expect((await post(`/api/estudios/${randomUUID()}/interpretacion`, { resultado: 'normal', patologo: 'x' })).status).toBe(404);
-    expect((await post(`/api/estudios/${papNuevo.id}/interpretacion`, { resultado: 'quizá', patologo: 'x' })).status).toBe(400);
+    expect((await post(`/api/estudios/${papViejo.id}/interpretacion`, { resultado: 'normal', patologo: 'otro' }, patologa)).status).toBe(409);
+    expect((await post(`/api/estudios/${randomUUID()}/interpretacion`, { resultado: 'normal', patologo: 'x' }, patologa)).status).toBe(404);
+    expect((await post(`/api/estudios/${papNuevo.id}/interpretacion`, { resultado: 'quizá', patologo: 'x' }, patologa)).status).toBe(400);
   });
 
   it('interpretación Negativa no entra a seguimiento; avisado cambia la etapa y deja bitácora', async () => {
-    const r = await post(`/api/estudios/${papNuevo.id}/interpretacion`, { resultado: 'normal', clasificacion: 'Negativa', patologo: 'Dr. Patólogo' });
+    const r = await post(`/api/estudios/${papNuevo.id}/interpretacion`, { resultado: 'normal', clasificacion: 'Negativa', patologo: 'Dr. Patólogo' }, patologa);
     expect(await r.json()).toMatchObject({ ok: true, seguimiento: false });
     expect((await get('/api/seguimiento')).some((x: any) => x.estudioId === papNuevo.id)).toBe(false);
     expect(await get('/api/patologia')).toEqual([]);
 
-    expect((await post(`/api/estudios/${masto.id}/avisado`, { autor: 'enf-1' })).status).toBe(409); // aún sin resultado
-    const a = await post(`/api/estudios/${papNuevo.id}/avisado`, { autor: 'enf-1' });
+    expect((await post(`/api/estudios/${masto.id}/avisado`, { autor: 'enf-1' }, enfermera)).status).toBe(409); // aún sin resultado
+    const a = await post(`/api/estudios/${papNuevo.id}/avisado`, { autor: 'enf-1' }, enfermera);
     expect(a.status).toBe(200);
     expect((await get(`/api/pacientes/${bea.id}`)).estudios[0]).toMatchObject({ etapa: 'avisado', avisadoPor: 'enf-1' });
     expect((await get(`/api/bitacora?pacienteId=${bea.id}`))[0]).toMatchObject({ tipo: 'avisado', autor: 'enf-1', estudioId: papNuevo.id });
-    expect((await post(`/api/estudios/${randomUUID()}/avisado`, { autor: 'x' })).status).toBe(404);
+    expect((await post(`/api/estudios/${randomUUID()}/avisado`, { autor: 'x' }, enfermera)).status).toBe(404);
   });
 
   it('estudios viejos sin etapa: se deducen al leer y preparar() los mete a la cola', async () => {
@@ -125,7 +130,7 @@ describe('patología', () => {
     await preparar();
     const fila = (await get('/api/patologia')).find((x: any) => x.estudio.id === viejo.id);
     expect(fila).toMatchObject({ estado: 'Michoacán', diasEsperando: 5 });
-    expect((await post(`/api/estudios/${viejo.id}/interpretacion`, { resultado: 'normal', patologo: 'x' })).status).toBe(200);
+    expect((await post(`/api/estudios/${viejo.id}/interpretacion`, { resultado: 'normal', patologo: 'x' }, patologa)).status).toBe(200);
   });
 });
 

@@ -23,7 +23,8 @@ fi
 for _ in $(seq 1 40); do curl -sf "$API/salud" >/dev/null && break; sleep 0.5; done
 curl -sf "$API/salud" >/dev/null || { echo "La API no respondió; revisa /tmp/eira-api.log"; exit 1; }
 
-echo "3/5 Cargando las pacientes ficticias"
+echo "3/5 Cuentas de la demo (contraseña demo-eira-2026) y pacientes ficticias"
+(cd api && npx tsx scripts/usuario.ts demo >/dev/null)
 # Por defecto, el ejemplo mínimo de la demo (Eulalia 2025 + Petra 2026). Con SEED=completo, las 40 pacientes.
 if [[ "${SEED:-minimo}" == "completo" ]]; then
   (cd api && API_URL="$API" npx tsx scripts/seed.ts >/dev/null)
