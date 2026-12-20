@@ -26,6 +26,8 @@ final class Sincronizador {
     private(set) var ultimoError: String?
     /// Eventos que el servidor rechazó (400) en la última sincronización; se quedan guardados.
     private(set) var rechazados: Int = 0
+    /// El servidor dijo que la sesión ya no vale. La captura sigue; solo falta volver a entrar para mandar.
+    var necesitaEntrar = false
 
     /// Para la demo: corta la «señal» sin tocar el modo avión del teléfono.
     var simularSinSenal = false {
@@ -127,9 +129,11 @@ final class Sincronizador {
                 }
             }
         } catch {
+            if case ErrorSync.sesionVencida = error { necesitaEntrar = true }
             ultimoError = error.localizedDescription
             throw error
         }
+        necesitaEntrar = false
         rechazados = saltar.count
         ultimaSync = .now
         ultimoError = saltar.isEmpty ? nil : "\(saltar.count) registro(s) rechazados por el servidor; siguen guardados."
@@ -178,6 +182,7 @@ final class Sincronizador {
             guardarJornadas()
             return false
         } catch {
+            if case ErrorSync.sesionVencida = error { necesitaEntrar = true }
             errorJornadas = error.localizedDescription
             return false
         }

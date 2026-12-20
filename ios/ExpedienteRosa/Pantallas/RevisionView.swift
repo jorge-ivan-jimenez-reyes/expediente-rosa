@@ -51,7 +51,7 @@ struct RevisionView: View {
             .navigationTitle("Revisión")
             .navigationDestination(for: String.self) { _ in BitacoraView() }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { SelectorRol() }
+                ToolbarItem(placement: .topBarLeading) { MenuCuenta() }
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink(value: "bitacora") { Label("Bitácora", systemImage: "list.bullet.rectangle") }
                 }
@@ -145,7 +145,7 @@ struct RevisionView: View {
 
     private func resolver(_ c: ConflictoDTO, aceptar: Bool) async {
         do {
-            if !enCaptura { try await sync.api.resolverConflicto(id: c.id, aceptar: aceptar, autor: sync.autor) }
+            if !enCaptura { try await sync.api.resolverConflicto(id: c.id, aceptar: aceptar) }
             withAnimation(Tema.resorte) { conflictos.removeAll { $0.id == c.id } }
             resueltos += 1
         } catch {

@@ -6,6 +6,8 @@ struct ContentView: View {
     @Environment(\.modelContext) private var contexto
     @State private var sync: Sincronizador?
     @State private var arrancando = true
+    /// Lo pone Sesion.guardar al entrar y MenuCuenta lo borra al salir.
+    @AppStorage("login") private var login = ""
 
     var body: some View {
         // ZStack a pantalla completa: mientras se crea el sincronizador, `principal` es un
@@ -31,7 +33,12 @@ struct ContentView: View {
     private var raiz: some View {
         Group {
             if let sync {
-                Pestanas().environment(sync)
+                // Sin cuenta no se entra; con el token en el Llavero, sí aunque no haya señal.
+                if login.isEmpty || Sesion.token == nil {
+                    EntrarView { login = UserDefaults.standard.string(forKey: "login") ?? "" }.environment(sync)
+                } else {
+                    Pestanas().environment(sync)
+                }
             } else {
                 ProgressView()
             }
@@ -54,6 +61,7 @@ struct Pestanas: View {
     @AppStorage("rol") private var rol: Rol = .enfermeria
     @Environment(Sincronizador.self) private var sync
     @State var pestana = "buscar"
+    @State private var reentrar = false
 
     var body: some View {
         TabView(selection: $pestana) {
@@ -70,6 +78,24 @@ struct Pestanas: View {
         }
         .tint(Tema.rosa)
         .tabBarMinimizeBehavior(.onScrollDown)
+        // La sesión venció a media jornada: nunca bloquea la captura, solo avisa arriba.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if sync.necesitaEntrar {
+                Button { reentrar = true } label: {
+                    Label("Vuelve a entrar para mandar lo capturado", systemImage: "person.badge.key")
+                        .font(.nota.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: Tema.toque)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Tema.ambar)
+                .background(.bar)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(Tema.resorte, value: sync.necesitaEntrar)
+        .sheet(isPresented: $reentrar) {
+            EntrarView(reentrar: true) { reentrar = false }
+        }
         // Con la app abierta y con señal, revisa cada 10 s si coordinación programó o cambió una jornada
         // en el panel, y baja sus pacientes. Sin señal no hace nada.
         .task {
@@ -78,30 +104,6 @@ struct Pestanas: View {
                 if sync.enLinea { _ = await sync.prepararProximas() }
             }
         }
-    }
-}
-
-/// Selector de quién usa el teléfono. Sin login: en campo el teléfono se comparte.
-struct SelectorRol: View {
-    @AppStorage("rol") private var rol: Rol = .enfermeria
-    var body: some View {
-        Menu {
-            Picker("Quién usa el teléfono", selection: $rol) {
-                ForEach(Rol.allCases) { r in
-                    Label(r.nombre, systemImage: r.icono).tag(r)
-                }
-            }
-        } label: {
-            HStack(spacing: Tema.Espacio.xs) {
-                Text(rol.nombre)
-                Image(systemName: "chevron.down").imageScale(.small)
-            }
-            .font(.nota.weight(.semibold))
-            .padding(.horizontal, Tema.Espacio.xs)
-            .frame(minHeight: Tema.toque)
-        }
-        .accessibilityLabel("Rol: \(rol.nombre)")
-        .sensoryFeedback(.selection, trigger: rol)
     }
 }
 

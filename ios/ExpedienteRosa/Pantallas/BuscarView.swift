@@ -84,7 +84,7 @@ struct BuscarView: View {
             .scrollDismissesKeyboard(.interactively)
             .background(Tema.fondo)
             .navigationTitle("Buscar")
-            .toolbar { ToolbarItem(placement: .topBarLeading) { SelectorRol() } }
+            .toolbar { ToolbarItem(placement: .topBarLeading) { MenuCuenta() } }
             .safeAreaInset(edge: .bottom) {
                 if hayConsulta {
                     botonNueva
