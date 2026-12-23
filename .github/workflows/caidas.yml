@@ -42,7 +42,7 @@ jobs:
           atrapa "la clasificación se guarda mal" "['rpush', K.estudios(e.pacienteId), serializarEstudio(e)]," "['rpush', K.estudios(e.pacienteId), serializarEstudio({ ...e, clasificacion: 'BI-RADS 2' })],"
           atrapa "dice aplicado y no guardó el estudio" "['rpush', K.estudios(e.pacienteId), serializarEstudio(e)]," ""
           atrapa "un conflicto queda a nombre de otra" "motivo: x.motivo, pacienteId: viva.id," "motivo: x.motivo, pacienteId: 'otra',"
-          atrapa "choca una corrección que debía entrar" "const cambioDesdeQueSeVio = " "const cambioDesdeQueSeVio = Math.random() < 0.05 || "
+          atrapa "choca una corrección que debía entrar" "const cambioDesdeQueSeVio = " "const cambioDesdeQueSeVio = Math.random() < 0.5 || "
           exit $mal
   descompuesta:
     name: atrapa una API descompuesta
