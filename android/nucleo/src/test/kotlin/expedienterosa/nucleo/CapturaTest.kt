@@ -1,0 +1,127 @@
+package expedienterosa.nucleo
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class CapturaTest {
+    private val almacen = AlmacenEnMemoria()
+    private val reloj = RelojDePrueba()
+    private val captura = Captura(almacen, reloj) { "Rocío Ficticia" }
+    private val organizacion = ServidorFalso.ORGANIZACION
+    private val firma = Firma.de("dedo", listOf(listOf(0.1f to 0.2f, 0.5f to 0.6f)))
+    private val rosa = NuevaPaciente(nombre = " Rosa ", apellidoPaterno = "Ficticia", edad = "52", comunidad = "Comunidad Ficticia", idExterno = "X-1")
+
+    private fun eventos() = almacen.eventos(EstadoEvento.PENDIENTE).map { leerEvento(it.json)!! }
+    private fun correccion() = eventos().filterIsInstance<Evento.DeActualizacion>().single().actualizacion
+
+    @Test fun `el alta guarda ficha, alta y consentimiento, en ese orden`() {
+        val f = captura.alta(rosa, organizacion, firma)
+        val (alta, consentimiento) = eventos()
+        assertEquals(f.paciente, (alta as Evento.DeAlta).paciente)
+        assertEquals(52 to "2026-12-23", alta.paciente.edad to alta.paciente.edadEn)
+        assertEquals("X-1", alta.paciente.idExterno)
+        assertEquals("Rosa", alta.paciente.nombre)
+        assertEquals("2026-12-23T10:00:00-06:00", alta.paciente.creada)
+        val c = (consentimiento as Evento.DeConsentimiento).consentimiento
+        assertEquals(f.id, c.pacienteId)
+        assertEquals("prueba-1" to organizacion.consentimiento!!.huella, c.version to c.huellaTexto)
+        for (e in almacen.eventos(EstadoEvento.PENDIENTE)) assertNull(ServidorFalso.motivoDeRechazo(JsonContrato.decodeFromString(e.json)))
+    }
+
+    @Test fun `sin firma, sin texto o con datos de menos no guarda nada`() {
+        val punto = Firma.de("dedo", listOf(listOf(0.1f to 0.2f)))
+        assertThrows(DatoInvalido::class.java) { captura.alta(rosa, organizacion, punto) }
+        assertThrows(DatoInvalido::class.java) { captura.alta(rosa, organizacion.copy(consentimiento = null), firma) }
+        assertThrows(DatoInvalido::class.java) { captura.alta(rosa.copy(edad = "3"), organizacion, firma) }
+        assertEquals(0, almacen.fichas().size + eventos().size)
+    }
+
+    @Test fun `el formulario lo dice la organización`() {
+        val hoy = reloj.hoy()
+        val exige = organizacion.copy(formulario = Formulario(municipio = Campo.OBLIGATORIO, idExterno = Campo.OCULTO))
+        assertEquals(listOf("municipio"), rosa.faltan(exige, hoy))
+        val f = captura.alta(rosa.copy(municipio = "Municipio Ficticio"), exige, firma)
+        assertNull(f.paciente.idExterno)
+        assertEquals(listOf("nombre", "apellido paterno", "comunidad", "edad de 12 a 110"), NuevaPaciente().faltan(organizacion, hoy))
+        assertEquals(listOf("fecha de nacimiento"), rosa.copy(sabeFecha = true, nacimiento = "2027-01-01").faltan(organizacion, hoy))
+    }
+
+    @Test fun `el estudio crea la visita del día una sola vez`() {
+        val f = captura.alta(rosa, organizacion, firma)
+        almacen.ponerAjuste(Ajuste.COMUNIDAD, "San Ficticio")
+        almacen.ponerAjuste(Ajuste.ENTIDAD, "Oaxaca")
+        val a = captura.estudio(f.id, NuevoEstudio(TipoEstudio.PAPANICOLAOU))
+        val b = captura.estudio(f.id, NuevoEstudio(TipoEstudio.MASTOGRAFIA, ResultadoEstudio.NORMAL, "BI-RADS 1", Conducta.RUTINA_1_ANIO, " bien "))
+        assertEquals(a.visitaId, b.visitaId)
+        assertEquals("en-laboratorio", a.etapa)
+        assertEquals("interpretado" to "bien", b.etapa to b.nota)
+        val visita = almacen.visitas.values.single()
+        assertEquals("San Ficticio · diciembre 2026" to "Oaxaca", visita.jornada to visita.estado)
+        assertEquals(listOf("alta", "consentimiento", "visita", "estudio", "estudio"), almacen.eventos(EstadoEvento.PENDIENTE).map { it.tipo })
+        reloj.dias(1)
+        captura.visita(f.id)
+        assertEquals(2, almacen.visitas.size)
+    }
+
+    @Test fun `una visita de hoy en la ficha que se unió también cuenta`() {
+        val a = captura.alta(rosa, organizacion, firma)
+        val b = captura.alta(rosa, organizacion, firma)
+        val visita = captura.visita(b.id)
+        almacen.guardar(b.copy(fusionadaEn = a.id))
+        assertEquals(visita, captura.visita(a.id))
+    }
+
+    @Test fun `dos correcciones van juntas, con la primera base y llave nueva`() {
+        almacen.guardar(Ficha(captura.alta(rosa, organizacion, firma).paciente, version = 4))
+        val id = almacen.fichas().single().id
+        captura.corregir(id, CamposEditables(nombre = "Rosalía"))
+        val llave = almacen.eventos(EstadoEvento.PENDIENTE).last().llave
+        captura.corregir(id, CamposEditables(edad = 53))
+        assertEquals(CamposEditables(nombre = "Rosalía", edad = 53, edadEn = "2026-12-23"), correccion().campos)
+        assertEquals(4, correccion().versionBase)
+        assertTrue(almacen.eventos(EstadoEvento.PENDIENTE).last().llave != llave)
+        assertEquals("Rosalía" to 53, almacen.ficha(id)!!.paciente.let { it.nombre to it.edad })
+        assertThrows(DatoInvalido::class.java) { captura.corregir(id, CamposEditables()) }
+        assertThrows(DatoInvalido::class.java) { captura.corregir(id, CamposEditables(nombre = "  ")) }
+    }
+
+    @Test fun `un alta que el servidor no acepta se arregla al corregir los datos`() {
+        val f = captura.alta(rosa, organizacion, firma)
+        val alta = almacen.eventos(EstadoEvento.PENDIENTE).first()
+        almacen.marcar(alta.copy(motivo = "dato-invalido:paciente.nombre", reintentable = false))
+        captura.corregir(f.id, CamposEditables(nombre = "Rosalba"))
+        assertEquals(listOf("alta", "consentimiento"), almacen.eventos(EstadoEvento.PENDIENTE).map { it.tipo })
+        assertEquals("Rosalba", (eventos().first() as Evento.DeAlta).paciente.nombre)
+        assertNull(almacen.eventos(EstadoEvento.PENDIENTE).first().motivo)
+    }
+
+    @Test fun `solo viajan los campos que cambiaron`() {
+        val p = captura.alta(rosa, organizacion, firma).paciente
+        val escrito = NuevaPaciente("Rosa", "Ficticia", "Nueva", edad = "52", comunidad = p.comunidad, idExterno = "")
+        assertEquals(CamposEditables(apellidoMaterno = "Nueva"), cambios(p, p.edadHoy(reloj.hoy()), escrito))
+    }
+
+    @Test fun `una firma con puntos de más conserva todos los trazos y sus extremos`() {
+        val dibujo = List(150) { t -> List(200) { i -> i / 200f to t / 150f } }
+        val f = Firma.de("dedo", dibujo)
+        assertEquals(150, f.trazos.size)
+        assertTrue(f.trazos.sumOf { it.size } <= Firma.MAXIMO_PUNTOS)
+        assertEquals(listOf(0.995, 0.0), f.trazos[0].last())
+        assertEquals(listOf(1.0, 0.0), Firma.de("dedo", listOf(listOf(3f to -1f, 0f to 0f))).trazos[0][0])
+    }
+
+    @Test fun `un color que no se lee no se usa`() {
+        assertTrue(Colores("#C4006A", "#FFFFFF").seLeenSobre("#FFFFFF"))
+        assertEquals(false, Colores("#FFC0CB", "#FFFFFF").seLeenSobre("#FFFFFF"))
+        assertEquals(false, Colores("rosa", "#FFFFFF").seLeenSobre("#FFFFFF"))
+    }
+
+    @Test fun `las uniones llevan a la última y nunca esconden a todas`() {
+        assertEquals(mapOf("a" to "c", "b" to "c", "c" to "c"), Uniones.vivas(mapOf("a" to "b", "b" to "c", "c" to null)))
+        assertEquals(mapOf("b" to "b"), Uniones.vivas(mapOf("b" to "no-está")))
+        assertEquals(mapOf("a" to "a", "b" to "a", "x" to "a"), Uniones.vivas(mapOf("a" to "b", "b" to "a", "x" to "b")))
+    }
+}

@@ -7,4 +7,4 @@ imagen=gradle@sha256:69108f9fa0a38abd5493eb6e491e755f808517be5b6a87cb6dfe729844f
 exec docker run --rm --cpus 2 --memory 2g \
   -v "$raiz/android:/repo/android" -v "$raiz/contrato:/repo/contrato:ro" \
   -v rosa-gradle:/cache -e GRADLE_USER_HOME=/cache \
-  -w /repo/android "$imagen" gradle --no-daemon --max-workers=2 --console=plain "${@:-test}"
+  -w /repo/android "$imagen" gradle --no-daemon --max-workers=2 --console=plain -PsoloNucleo "${@:-:nucleo:test}"

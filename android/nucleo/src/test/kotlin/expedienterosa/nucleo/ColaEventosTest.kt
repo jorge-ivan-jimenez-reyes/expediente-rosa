@@ -1,147 +1,243 @@
 package expedienterosa.nucleo
 
-import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 
-private class AlmacenEnMemoria : AlmacenEventos {
-    val guardados = LinkedHashMap<String, EventoGuardado>()
-    override fun agregar(evento: EventoGuardado) = check(guardados.putIfAbsent(evento.llave, evento) == null) { "llave repetida" }
-    override fun siguientes(maximo: Int, excepto: Set<String>) = guardados.values.filter { it.llave !in excepto }.take(maximo)
-    override fun borrar(llaves: Collection<String>) { guardados.keys.removeAll(llaves.toSet()) }
+/** Un reloj que se mueve a mano. */
+class RelojDePrueba(var ahora: Instant = Instant.parse("2026-12-23T16:00:00Z"), private val zona: ZoneId = ZoneOffset.ofHours(-6)) : Clock() {
+    override fun getZone() = zona
+    override fun withZone(zona: ZoneId) = RelojDePrueba(ahora, zona)
+    override fun instant() = ahora
+    fun dias(n: Long) { ahora = ahora.plusSeconds(n * 86_400) }
 }
 
-/** Hace lo que la API: una llave se aplica una sola vez y un evento inválido tumba su lote con 400. */
-private class ServidorFalso {
-    val aplicados = mutableListOf<String>()
-    val lotes = mutableListOf<List<String>>()
+/** Contesta evento por evento, como el protocolo 1. */
+private class Contestador {
     val cuerpos = mutableListOf<String>()
-    val invalidas = mutableSetOf<String>()
-    /** Qué contesta en el envío número n; por omisión, lo que respondería la API. */
-    var enElEnvio: (n: Int, normal: () -> Envio) -> Envio = { _, normal -> normal() }
+    val lotes = mutableListOf<List<String>>()
+    val aplicados = mutableListOf<String>()
+    var epoca = "epoca-1"
+    /** Resultado de una llave; por omisión, lo que respondería la API. */
+    var resultado: (llave: String) -> ResultadoEvento? = { null }
+    /** Qué pasa en el envío número n; puede lanzar. */
+    var enElEnvio: (n: Int, normal: () -> RespuestaSync) -> RespuestaSync = { _, normal -> normal() }
 
-    @Serializable data class Lote(val eventos: List<ConLlave>)
-    @Serializable data class ConLlave(val llave: String)
-
-    fun recibir(cuerpo: String): Envio {
+    fun recibir(cuerpo: String): RespuestaSync {
         cuerpos += cuerpo
-        val llaves = JsonContrato.decodeFromString<Lote>(cuerpo).eventos.map { it.llave }
-        lotes.add(llaves)
+        val llaves = JsonContrato.parseToJsonElement(cuerpo).jsonObject.getValue("eventos").jsonArray.map { it.jsonObject.getValue("llave").jsonPrimitive.content }
+        lotes += llaves
         return enElEnvio(lotes.size) {
-            if (llaves.any { it in invalidas }) {
-                Envio.Rechazado
-            } else {
-                val nuevas = llaves.filter { it !in aplicados }
-                aplicados += nuevas
-                Envio.Recibido(RespuestaSync(nuevas.size, llaves.size - nuevas.size, emptyList()))
-            }
+            RespuestaSync(PROTOCOLO, epoca, llaves.map { llave ->
+                resultado(llave) ?: if (llave in aplicados) ResultadoEvento(llave, "repetido") else ResultadoEvento(llave, "aplicado").also { aplicados += llave }
+            })
         }
     }
 }
 
 class ColaEventosTest {
     private val almacen = AlmacenEnMemoria()
-    private val servidor = ServidorFalso()
-    private val cola = ColaEventos(almacen, "telefono-1", servidor::recibir)
+    private val servidor = Contestador()
+    private val reloj = RelojDePrueba()
+    private val cola = ColaEventos(almacen, "telefono-1", reloj, servidor::recibir)
 
-    private fun visita(llave: String) =
-        Evento.DeVisita(llave, Visita("visita-$llave", "paciente-0001", "2026-11-21", "Comunidad Ficticia", registradaPor = "enfermeria-1"))
+    private fun json(llave: String) = JsonContrato.encodeToString<Evento>(
+        Evento.DeVisita(llave, Visita("visita-$llave", "paciente-0001", "2026-11-21", "Comunidad Ficticia", registradaPor = "enfermeria-1")),
+    )
 
-    private fun encolar(vararg llaves: String) = llaves.forEach { cola.encolar(visita(it)) }
+    private fun guardar(llave: String, json: String = json(llave), tipo: String = "visita") =
+        almacen.agregar(EventoGuardado(llave, json, tipo, "paciente-0001", "visita-$llave", reloj.millis()))
+
+    private fun encolar(vararg llaves: String) = llaves.forEach { guardar(it) }
+    private fun pendientes() = almacen.eventos(EstadoEvento.PENDIENTE).map { it.llave }
+    private fun rechazo(llave: String, motivo: String, reintentable: Boolean) = ResultadoEvento(llave, "rechazado", motivo = motivo, reintentable = reintentable)
 
     @Test fun `manda en el orden de captura y vacía la cola`() {
         encolar("c", "a", "b")
         val r = cola.sincronizar()
         assertEquals(listOf("c", "a", "b"), servidor.aplicados)
-        assertEquals(3, r.enviados)
+        assertEquals(3, r.aplicados)
         assertNull(r.interrupcion)
-        assertEquals(emptySet<String>(), almacen.guardados.keys)
-    }
-
-    @Test fun `lo que manda cumple el contrato`() {
-        encolar("a", "b")
-        cola.sincronizar()
-        assertEquals(emptyList<String>(), erroresDeContrato(servidor.cuerpos.single()))
+        assertEquals(emptyList<String>(), pendientes())
+        assertEquals("1", JsonContrato.parseToJsonElement(servidor.cuerpos.single()).jsonObject.getValue("protocolo").toString())
     }
 
     @Test fun `sin señal no se pierde nada`() {
         encolar("a", "b")
-        servidor.enElEnvio = { _, _ -> Envio.SinRespuesta("sin señal") }
-        val r = cola.sincronizar()
-        assertEquals("sin señal", r.interrupcion)
-        assertEquals(0, r.enviados)
-        assertEquals(setOf("a", "b"), almacen.guardados.keys)
+        servidor.enElEnvio = { _, _ -> throw Falla(TipoFalla.SIN_SERVIDOR) }
+        assertEquals(TipoFalla.SIN_SERVIDOR, cola.sincronizar().interrupcion?.tipo)
+        assertEquals(listOf("a", "b"), pendientes())
     }
 
     @Test fun `si se pierde la respuesta, el reintento manda lo mismo y no duplica`() {
         encolar("a", "b")
-        servidor.enElEnvio = { n, normal -> normal().let { if (n == 1) Envio.SinRespuesta("se cortó") else it } }
+        servidor.enElEnvio = { n, normal -> normal().also { if (n == 1) throw Falla(TipoFalla.SIN_SERVIDOR) } }
         cola.sincronizar()
         val r = cola.sincronizar()
         assertEquals(listOf("a", "b"), servidor.aplicados)
         assertEquals(servidor.cuerpos[0], servidor.cuerpos[1])
-        assertEquals(2, r.enviados)
-        assertEquals(emptySet<String>(), almacen.guardados.keys)
+        assertEquals(2, r.repetidos)
+        assertEquals(emptyList<String>(), pendientes())
     }
 
-    @Test fun `si el servidor no da cuenta de todos, no se borra ninguno`() {
-        encolar("a", "b")
-        servidor.enElEnvio = { _, _ -> Envio.Recibido(RespuestaSync(1, 0, emptyList())) }
-        assertEquals("respuesta incompleta", cola.sincronizar().interrupcion)
-        assertEquals(setOf("a", "b"), almacen.guardados.keys)
+    @Test fun `solo sale lo que el servidor nombró`() {
+        encolar("a", "b", "c")
+        servidor.enElEnvio = { _, _ ->
+            RespuestaSync(PROTOCOLO, "epoca-1", listOf(ResultadoEvento("a", "aplicado"), ResultadoEvento("c", "estado-que-no-conozco")))
+        }
+        assertEquals(TipoFalla.RESPUESTA_INCOMPLETA, cola.sincronizar().interrupcion?.tipo)
+        assertEquals(listOf("b", "c"), pendientes())
     }
 
-    @Test fun `un evento rechazado se queda y no atora a los demás`() {
+    @Test fun `un servidor sin protocolo 1 no confirma nada`() {
+        encolar("a")
+        servidor.enElEnvio = { _, _ -> RespuestaSync() }
+        assertEquals(TipoFalla.SERVIDOR_VIEJO, cola.sincronizar().interrupcion?.tipo)
+        assertEquals(listOf("a"), pendientes())
+    }
+
+    @Test fun `un evento rechazado se queda con su motivo y no atora a los demás`() {
         encolar("a", "mala", "b")
-        servidor.invalidas += "mala"
+        servidor.resultado = { if (it == "mala") rechazo(it, "dato-invalido:visita.fecha", false) else null }
         val r = cola.sincronizar()
         assertEquals(listOf("a", "b"), servidor.aplicados)
-        assertEquals(setOf("mala"), r.rechazados)
+        assertEquals(1, r.noMandados)
         assertNull(r.interrupcion)
-        assertEquals(setOf("mala"), almacen.guardados.keys)
+        val mala = almacen.eventos(EstadoEvento.PENDIENTE).single()
+        assertEquals("dato-invalido:visita.fecha", mala.motivo)
+        assertEquals(false, mala.reintentable)
 
-        servidor.invalidas.clear() // el servidor se actualizó: en la siguiente vuelta sí entra
-        assertEquals(1, cola.sincronizar().enviados)
-        assertEquals(emptySet<String>(), almacen.guardados.keys)
+        servidor.resultado = { null } // el servidor se actualizó: en la siguiente vuelta sí entra
+        assertEquals(1, cola.sincronizar().aplicados)
+        assertEquals(emptyList<String>(), pendientes())
     }
 
-    @Test fun `si se corta mientras va uno por uno, guarda lo que faltó`() {
-        encolar("a", "mala", "b")
-        servidor.invalidas += "mala"
-        servidor.enElEnvio = { n, normal -> if (n == 4) Envio.SinRespuesta("sin señal") else normal() }
+    @Test fun `un conflicto sale de la cola y pide lo que vale en el servidor`() {
+        encolar("a")
+        servidor.resultado = { ResultadoEvento(it, "conflicto", conflictoId = "conflicto-1") }
+        assertEquals(1, cola.sincronizar().conflictos)
+        assertEquals(emptyList<String>(), pendientes())
+        assertEquals("conflicto-1", almacen.eventos(EstadoEvento.CONFIRMADO).single().conflictoId)
+        assertEquals(setOf("paciente-0001"), almacen.leer<Set<String>>(Ajuste.POR_PEDIR))
+    }
+
+    @Test fun `un JSON dañado se aparta, se ve y no frena a los demás`() {
+        encolar("a")
+        val danados = mapOf(
+            "cortado" to json("cortado").dropLast(9),
+            "vacio" to "",
+            "palabra" to """{"llave":"palabra","tipo":"visita","visita":{"id":basura}}""",
+            "inyecta" to """{"llave":"inyecta"}],"eventos":[""",
+            "otra-llave" to json("a"),
+        )
+        danados.forEach { (llave, json) -> guardar(llave, json) }
+        encolar("b")
         val r = cola.sincronizar()
-        assertEquals(1, r.enviados)
-        assertEquals("sin señal", r.interrupcion)
-        assertEquals(setOf("mala", "b"), almacen.guardados.keys)
+        assertNull(r.interrupcion)
+        assertEquals(listOf(listOf("a", "b")), servidor.lotes)
+        assertEquals(5, r.noMandados)
+        val apartados = almacen.eventos(EstadoEvento.APARTADO)
+        assertEquals(danados.keys.toList(), apartados.map { it.llave })
+        assertEquals(danados.values.toList(), apartados.map { it.json }) // tal como estaban
+        assertEquals("paciente-0001", apartados.first().pacienteId)
+        assertEquals(0, cola.sincronizar().aplicados)
+        assertEquals(1, servidor.lotes.size)
+    }
+
+    @Test fun `cien dañados juntos no esconden a los que siguen`() {
+        repeat(ColaEventos.TAMANO_LOTE) { guardar("d$it", "{") }
+        encolar("sana")
+        assertEquals(1, cola.sincronizar().aplicados)
+    }
+
+    @Test fun `si el servidor no puede leer el lote, van uno por uno`() {
+        encolar("a", "mala", "b")
+        servidor.enElEnvio = { n, normal -> if ("mala" in servidor.lotes[n - 1]) throw Falla(TipoFalla.NO_SE_ACEPTO) else normal() }
+        val r = cola.sincronizar()
+        assertEquals(listOf("a", "b"), servidor.aplicados)
+        assertNull(r.interrupcion)
+        assertEquals("no-se-acepto", almacen.eventos(EstadoEvento.PENDIENTE).single().motivo)
     }
 
     @Test fun `una jornada grande va en lotes de 100`() {
         encolar(*Array(250) { "e$it" })
-        assertEquals(250, cola.sincronizar().enviados)
+        assertEquals(250, cola.sincronizar().aplicados)
         assertEquals(listOf(100, 100, 50), servidor.lotes.map { it.size })
+    }
+
+    @Test fun `las firmas largas se reparten para no pasar de 2 MB, y no se salta ninguna`() {
+        val firma = List(5) { t -> List(1000) { listOf(0.1234, (it % 1000) / 1000.0 + t * 0.0001) } }
+        val llaves = (1..60).map { "c$it" }
+        for (llave in llaves) {
+            val c = Consentimiento(llave, "paciente-0001", "v", "h", "2026-12-23", "yo", Firma("dedo", firma))
+            guardar(llave, JsonContrato.encodeToString<Evento>(Evento.DeConsentimiento(llave, c)), "consentimiento")
+        }
+        assertEquals(60, cola.sincronizar().aplicados)
+        assertEquals(llaves, servidor.lotes.flatten())
+        assertEquals(true, servidor.cuerpos.all { it.toByteArray().size < 1_100_000 })
     }
 
     @Test fun `lo guardado por una versión anterior viaja tal como se capturó`() {
         val viejo = """{ "llave": "v", "tipo": "visita", "campoQueYaNoExiste": 1.0, "visita": { "id": "\u00f1" } }"""
-        almacen.agregar(EventoGuardado("v", viejo))
+        guardar("v", viejo)
         cola.sincronizar()
-        assertEquals("""{"dispositivo":"telefono-1","eventos":[$viejo]}""", servidor.cuerpos.single())
+        assertEquals("""{"protocolo":1,"dispositivo":"telefono-1","eventos":[$viejo]}""", servidor.cuerpos.single())
     }
 
-    @Test fun `junta duplicados y conflictos de todos los lotes`() {
-        encolar(*Array(101) { "e$it" })
-        servidor.enElEnvio = { n, _ ->
-            val respuesta = RespuestaSync(
-                aplicados = if (n == 1) 100 else 1,
-                repetidos = 0,
-                posiblesDuplicados = listOf(PosibleDuplicado("p$n", "q", 0.9, listOf("nombre parecido"))),
-                conflictos = listOf(CamposEnConflicto("p$n", listOf("edad"))),
-            )
-            Envio.Recibido(respuesta)
-        }
+    @Test fun `lo confirmado se guarda 7 días`() {
+        encolar("a")
+        cola.sincronizar()
+        reloj.dias(6)
+        cola.sincronizar()
+        assertEquals(1, almacen.eventos(EstadoEvento.CONFIRMADO).size)
+        reloj.dias(2)
+        cola.sincronizar()
+        assertEquals(0, almacen.eventos(EstadoEvento.CONFIRMADO).size)
+    }
+
+    @Test fun `si cambia la época, lo confirmado se vuelve a mandar en su orden`() {
+        almacen.ponerAjuste(Ajuste.CURSOR, "7-0")
+        almacen.escribir(Ajuste.PREPARADA + "x", Preparacion("X", 3, 0, etag = "\"e\""))
+        encolar("a", "b")
+        cola.sincronizar()
+        servidor.epoca = "epoca-2" // restauraron un respaldo sin «a» ni «b»
+        servidor.aplicados.clear()
+        encolar("c")
         val r = cola.sincronizar()
-        assertEquals(listOf("p1", "p2"), r.posiblesDuplicados.map { it.pacienteId })
-        assertEquals(listOf("p1", "p2"), r.conflictos.map { it.pacienteId })
+        assertEquals(true, r.cambioEpoca)
+        assertEquals(listOf("c"), servidor.lotes[1])
+        assertEquals(listOf("a", "b"), servidor.lotes[2])
+        assertEquals(emptyList<String>(), pendientes())
+        assertNull(almacen.ajuste(Ajuste.CURSOR))
+        assertNull(almacen.leer<Preparacion>(Ajuste.PREPARADA + "x")!!.etag)
+    }
+
+    @Test fun `lo que dependía de un alta perdida entra en la misma vuelta`() {
+        encolar("alta")
+        cola.sincronizar()
+        servidor.epoca = "epoca-2"
+        servidor.aplicados.clear()
+        servidor.resultado = { if (it == "estudio" && "alta" !in servidor.aplicados) rechazo(it, "paciente-pendiente", true) else null }
+        encolar("estudio")
+        val r = cola.sincronizar()
+        assertEquals(listOf("alta", "estudio"), servidor.aplicados)
+        assertEquals(0, r.noMandados)
+        assertEquals(emptyList<String>(), pendientes())
+    }
+
+    @Test fun `una época distinta en cada respuesta no lo deja mandando para siempre`() {
+        encolar("a")
+        cola.sincronizar()
+        encolar("b")
+        var n = 0
+        servidor.enElEnvio = { _, normal -> servidor.epoca = "e${n++}"; normal() }
+        assertEquals(TipoFalla.SERVIDOR_CON_PROBLEMAS, cola.sincronizar().interrupcion?.tipo)
     }
 }

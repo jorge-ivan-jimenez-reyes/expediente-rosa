@@ -1,12 +1,14 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
-    kotlin("jvm") version "2.4.21"
-    kotlin("plugin.serialization") version "2.4.21"
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+    `java-test-fixtures`
 }
 
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.12.0")
+    testFixturesImplementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.12.0")
     testImplementation("org.junit.jupiter:junit-jupiter:6.1.3")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     testImplementation("com.networknt:json-schema-validator:3.0.9")
@@ -22,4 +24,10 @@ sourceSets.test { resources.srcDir("../../contrato") }
 tasks.test {
     useJUnitPlatform()
     testLogging { events("failed"); setExceptionFormat("short") }
+}
+
+tasks.register<JavaExec>("servidorFalso") {
+    description = "Servidor con las reglas del contrato, para la app en desarrollo. Puerto: --args=8815"
+    classpath = sourceSets["testFixtures"].runtimeClasspath
+    mainClass = "expedienterosa.nucleo.ServidorFalso"
 }
