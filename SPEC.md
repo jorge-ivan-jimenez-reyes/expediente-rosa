@@ -178,7 +178,7 @@ Lo decide `vista` en `api/src/vista.ts`, con listas de campos permitidos: un cam
 
 | Dato | Enfermería | Médico y coordinación | Patología |
 |---|---|---|---|
-| Ficha de la paciente | Completa | Completa | `id`, `folio`, nombre, apellidos, `edad` y `comunidad`. Si falta la edad, se calcula de la fecha de nacimiento |
+| Ficha de la paciente | Completa | Completa | `id`, `folio`, nombre, apellidos, `edad` y `comunidad`. La edad es la de hoy, ya calculada |
 | Visitas | Sí | Sí | No |
 | Estudios | De todos los tipos, solo `id`, `pacienteId`, `tipo`, `fecha`, `registradoPor`, `visitaId`, `etapa`, `avisadoPor` y `avisadoEn` | Completos, con `declarado` si existe | Solo papanicolaous, completos salvo `declarado` |
 | `GET /seguimiento` | Todo lo interpretado sin avisar, normal o anormal, sin motivo ni plazos | Lo que pide seguimiento, con motivo y plazos | 403 |
@@ -220,13 +220,15 @@ Los teléfonos pueden seguir mandando cosas con el id de `b`. Todo va a la ficha
 - **Bitácora:** `pacienteId` es la ficha viva y `otraPacienteId`, la que nombró el teléfono.
 - **Reenvíos** de lo que `b` recibió antes de unirse cuentan como repetidos.
 
+Al arrancar, las fichas guardadas antes de `edadEn` e `idExterno` se ponen al día una vez (bandera `migracion:edad-v1`): la edad se fecha el día de `creada`, `idEira` pasa a `idExterno` y se rehacen los bloques por año. Si se corta, el siguiente arranque la repite. No busca otra vez parecidas entre las fichas que ya estaban.
+
 Los estudios que quedaron escondidos en fichas unidas antes de este cambio no se mueven solos. Si datos viejos forman un círculo de `fusionadaEn`, lo que llega se queda en la ficha recibida.
 
 ### Reto 1 (definición oficial de EIRA): campos y eventos nuevos
 
 Todo es opcional y se agregó sin cambiar los contratos anteriores.
 
-- `Paciente`: `entidadNacimiento?`, `idEira?` (texto). El servidor agrega `version` (entero, 1 en el alta; las pacientes viejas cuentan como 1).
+- `Paciente`: `entidadNacimiento?`, `idExterno?` (texto; antes `idEira`). El servidor agrega `version` (entero, 1 en el alta; las pacientes viejas cuentan como 1).
 - `Estudio`: `visitaId?`, `clasificacion?` (texto, p. ej. «BI-RADS 4», «Bethesda: LSIL»), `conducta?`: `rutina-1-anio` \| `mastografia-tamizaje` \| `imagen-complementaria` \| `evaluacion-6-meses` \| `referencia`.
 - `GET /pacientes` y `GET /pacientes/:id` devuelven también `visitas[]` (ordenadas por fecha). Valkey: hash `visita:<id>` + sorted set `paciente:<id>:visitas` (score = fecha). Unir mueve también las visitas.
 - `POST /sync` responde además `conflictos: [{ pacienteId, campos[] }]`.
@@ -242,10 +244,10 @@ Eventos nuevos de `POST /sync`:
 
 ```json
 {"tipo":"visita","llave":"<uuid>","visita":{"id":"<uuid>","pacienteId":"<uuid>","fecha":"2026-11-21T10:05:00-06:00","comunidad":"Tuxpan","motivo":"jornada de tamizaje","registradaPor":"enfermeria-1"}}
-{"tipo":"actualizacion","llave":"<uuid>","actualizacion":{"pacienteId":"<uuid>","campos":{"edad":51,"idEira":"EIRA-1"},"versionBase":1,"autor":"enfermeria-1"}}
+{"tipo":"actualizacion","llave":"<uuid>","actualizacion":{"pacienteId":"<uuid>","campos":{"edad":51,"edadEn":"2026-11-21","idExterno":"X-1"},"versionBase":1,"autor":"enfermeria-1"}}
 ```
 
-`campos` acepta solo: `nombre`, `apellidoPaterno`, `apellidoMaterno`, `nacimiento`, `edad`, `comunidad`, `municipio`, `entidadNacimiento`, `idEira` (no se puede borrar un campo, solo cambiarlo). Si `versionBase` es la versión actual, se aplican solo esos campos, `version` sube 1 y se mueven los índices (bloques, comunidad, vector). Si no, no se toca nada: queda en `/conflictos` para la coordinadora. La comparación y el cambio corren en un script Lua, así que dos envíos al mismo tiempo no se pisan.
+`campos` acepta solo: `nombre`, `apellidoPaterno`, `apellidoMaterno`, `nacimiento`, `edad`, `edadEn` (solo junto con `edad`), `comunidad`, `municipio`, `entidadNacimiento`, `idExterno` (no se puede borrar un campo, solo cambiarlo). Si `versionBase` es la versión actual, se aplican solo esos campos, `version` sube 1 y se mueven los índices (bloques, comunidad, vector). Si no, no se toca nada: queda en `/conflictos` para la coordinadora. La comparación y el cambio corren en un script Lua, así que dos envíos al mismo tiempo no se pisan.
 
 ### Brigada: estado, patología y resumen al regresar
 

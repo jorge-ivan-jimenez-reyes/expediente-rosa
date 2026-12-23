@@ -360,7 +360,7 @@ describe('correcciones a una ficha unida', () => {
       expect(await sync(act(b.id, { edad: 60 }, base))).toMatchObject({ aplicados: 1, conflictos: [{ pacienteId: b.id, campos: ['edad'] }] });
     }
     expect(await ficha(a)).toMatchObject({ edad: 47, version: 4 });
-    expect(await get('/api/conflictos')).toMatchObject([1, 2].map(() => ({ pacienteId: a.id, paciente: { id: a.id }, motivo: 'version-distinta', campos: [{ campo: 'edad', propuesto: 60, actual: 47 }] })));
+    expect(await get('/api/conflictos')).toMatchObject([1, 2].map(() => ({ pacienteId: a.id, paciente: { id: a.id }, motivo: 'version-distinta', campos: [{ campo: 'edad', propuesto: 60, actual: 47 }, { campo: 'edadEn' }] })));
   });
 
   it('si a cambia entre la lectura y la escritura, entran las dos y los índices quedan bien', async () => {

@@ -2,6 +2,7 @@
 // JSON Schema no sabe de `refine`: donde hay uno, `meta` lo dice para los clientes que no son TypeScript.
 import { z } from 'zod';
 
+const fechaDia = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/);
 // Datos mínimos: lo justo para reconocer a la paciente y seguir sus estudios.
 export const Paciente = z.object({
   id: z.string().min(8),
@@ -11,15 +12,20 @@ export const Paciente = z.object({
   apellidoMaterno: z.string().optional(),
   nacimiento: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   edad: z.number().int().min(0).max(120).optional(),
+  edadEn: fechaDia.optional(), // el día en que tenía esa edad; si falta, lo pone el servidor
   comunidad: z.string().min(1),
   municipio: z.string().optional(),
   consentimiento: z.string(), // fecha ISO en que la paciente aceptó
   creadaPor: z.string(),
   creada: z.string(),
-  // Reto 1 (formato oficial de EIRA): opcionales.
   entidadNacimiento: z.string().min(1).optional(),
-  idEira: z.string().min(1).optional(),
+  idExterno: z.string().min(1).optional(), // cómo la identifica la organización
 });
+// Así se llamaba `idExterno`, y así lo manda la app ya instalada, que no usa `protocolo`.
+const NombreAnterior = { idEira: Paciente.shape.idExterno };
+/** Lo que mandó la app instalada, con el nombre de hoy. */
+export const conNombreDeHoy = <T extends { idEira?: string; idExterno?: string }>({ idEira, ...resto }: T) =>
+  (idEira === undefined || resto.idExterno !== undefined ? resto : { ...resto, idExterno: idEira }) as Omit<T, 'idEira'>;
 export const Estudio = z.object({
   id: z.string(),
   pacienteId: z.string(),
@@ -51,11 +57,15 @@ export const Visita = z.object({
 });
 // Campos de la paciente que se pueden corregir después del alta (no id, folio ni consentimiento).
 const Editables = Paciente.pick({
-  nombre: true, apellidoPaterno: true, apellidoMaterno: true, nacimiento: true, edad: true,
-  comunidad: true, municipio: true, entidadNacimiento: true, idEira: true,
+  nombre: true, apellidoPaterno: true, apellidoMaterno: true, nacimiento: true, edad: true, edadEn: true,
+  comunidad: true, municipio: true, entidadNacimiento: true, idExterno: true,
 }).partial();
-export const CamposEditables = Editables.refine((o) => Object.values(o).some((v) => v !== undefined), 'campos vacío')
-  .meta({ anyOf: Object.keys(Editables.shape).map((campo) => ({ required: [campo] })) });
+// `edadEn` sola le cambiaría la fecha a una edad que nadie volvió a preguntar.
+const conAlgunCampo = <T extends z.ZodObject>(campos: T) => campos
+  .refine((o) => Object.values(o).some((v) => v !== undefined), 'campos vacío')
+  .refine((o) => o.edadEn === undefined || o.edad !== undefined, { path: ['edadEn'], error: 'edadEn va con edad' })
+  .meta({ anyOf: Object.keys(campos.shape).map((campo) => ({ required: [campo] })), dependentRequired: { edadEn: ['edad'] } });
+export const CamposEditables = conAlgunCampo(Editables);
 export const Actualizacion = z.object({
   pacienteId: z.string(),
   campos: CamposEditables,
@@ -63,10 +73,10 @@ export const Actualizacion = z.object({
   autor: z.string(),
 });
 export const Evento = z.discriminatedUnion('tipo', [
-  z.object({ llave: z.string(), tipo: z.literal('alta'), paciente: Paciente }),
+  z.object({ llave: z.string(), tipo: z.literal('alta'), paciente: Paciente.extend(NombreAnterior) }),
   z.object({ llave: z.string(), tipo: z.literal('estudio'), estudio: Estudio }),
   z.object({ llave: z.string(), tipo: z.literal('visita'), visita: Visita }),
-  z.object({ llave: z.string(), tipo: z.literal('actualizacion'), actualizacion: Actualizacion }),
+  z.object({ llave: z.string(), tipo: z.literal('actualizacion'), actualizacion: Actualizacion.extend({ campos: conAlgunCampo(Editables.extend(NombreAnterior)) }) }),
 ]);
 export const Sync = z.object({ dispositivo: z.string(), eventos: z.array(Evento).max(500) });
 
@@ -79,7 +89,7 @@ export const EventoV1 = z.discriminatedUnion('tipo', [
   z.strictObject({ llave: z.string().min(1), tipo: z.literal('visita'), visita: Visita.strict() }),
   z.strictObject({
     llave: z.string().min(1), tipo: z.literal('actualizacion'),
-    actualizacion: Actualizacion.extend({ campos: Editables.strict().refine((o) => Object.values(o).some((v) => v !== undefined), 'campos vacío') }).strict(),
+    actualizacion: Actualizacion.extend({ campos: conAlgunCampo(Editables.strict()) }).strict(),
   }),
 ]);
 /** Qué estuvo mal, sin el valor: puede ser un dato de la paciente. */

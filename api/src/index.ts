@@ -13,7 +13,8 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { etag } from 'hono/etag';
 import { secureHeaders } from 'hono/secure-headers';
 import { problemasDeConfig } from './config';
-import { EventoV1, motivoDe, PROTOCOLO, Sync, SyncV1, type Actualizacion, type CamposEditables, type Evento, type Paciente, type Visita } from './esquemas';
+import { conNombreDeHoy, EventoV1, motivoDe, PROTOCOLO, Sync, SyncV1, type Actualizacion, type CamposEditables, type Evento, type Paciente, type Visita } from './esquemas';
+import { conEdadFechada, diaDe, edadMostrada, hoy } from './edad';
 import { ajustarEstudio, conEtapa, etapaDe, type TEstudio, type TEstudioGuardado, type TEtapa } from './estudio';
 import { estaPendiente, vista } from './vista';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
@@ -37,7 +38,7 @@ if (problemas.length) {
 export const valkey = new Valkey(process.env.VALKEY_URL ?? 'redis://localhost:6379');
 
 // --- Esquemas ---------------------------------------------------------------
-type TEvento = z.infer<typeof Evento>;
+type TEvento = z.infer<typeof EventoV1>;
 type TPaciente = z.infer<typeof Paciente>;
 type TVisita = z.infer<typeof Visita>;
 type TActualizacion = z.infer<typeof Actualizacion>;
@@ -91,16 +92,19 @@ const sinErrores = (filas: [Error | null, unknown][] | null) => {
   return filas.map(([error, valor]) => { if (error) throw error; return valor; });
 };
 const chunk2 = (xs: string[]) => Array.from({ length: xs.length / 2 }, (_, i) => [xs[2 * i], xs[2 * i + 1]] as const);
-// Las jornadas son en México: el «día» se corta a medianoche de la CDMX.
-const hoy = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' }).format(new Date());
 
 // --- Lectura / escritura (aquí se cifra y descifra, C3) ---------------------
+/** Un hash `paciente:<id>` con los nombres y tipos de hoy, lo haya alcanzado o no la migración. */
+function fichaDe(h: Record<string, string>) {
+  // version: las pacientes dadas de alta antes del Reto 1 no la tienen; cuentan como 1.
+  const p = { ...conNombreDeHoy(h), edad: h.edad ? Number(h.edad) : undefined, version: Number(h.version ?? 1) };
+  return conEdadFechada(p, diaDe(h.creada) ?? hoy()) as unknown as TPaciente & { version: number; fusionadaEn?: string };
+}
 async function leerPaciente(id: string): Promise<TPaciente | null> {
   const h = await valkey.hgetall(K.paciente(id));
   if (!h.id) return null;
   if (h.consentimiento) h.consentimiento = descifrar(h.consentimiento);
-  // version: las pacientes dadas de alta antes del Reto 1 no la tienen; cuentan como 1.
-  return { ...h, edad: h.edad ? Number(h.edad) : undefined, version: Number(h.version ?? 1) } as unknown as TPaciente & { version: number };
+  return fichaDe(h);
 }
 
 // El estudio trae hasta dos notas: la suya y la que declaró el teléfono. Las dos se cifran igual.
@@ -282,6 +286,11 @@ correr(nuevos, #ARGV)
 marcar(ARGV[8])
 return {'aplicado', ARGV[8]}`;
 
+// La huella no cambia por lo que cambió el servidor: el campo que antes se llamaba distinto y el
+// `edadEn` que él mismo habría puesto (`dia`). Así se reconoce un reenvío de antes de esos cambios.
+const paraHuella = <T extends { idExterno?: string; edadEn?: string }>({ idExterno, edadEn, ...resto }: T, dia?: string) =>
+  ({ ...resto, ...(edadEn !== dia ? { edadEn } : {}), idEira: idExterno });
+
 const aplanar = (cs: Comando[]) => cs.flatMap((c) => [c.length, ...c]);
 async function aplicarUnidad(u: {
   tipo: TEvento['tipo'];
@@ -366,13 +375,14 @@ export function ajusteEntidad(a: { entidadNacimiento?: string }, b: { entidadNac
 // Los datos entran en la unidad; buscar parecidas no cabe ahí (compara en TypeScript), así
 // que el alta deja anotado que falta. Si la API cae en medio, lo completa el reintento
 // del teléfono o preparar() al arrancar.
-async function aplicarAlta(p: TPaciente, origen: Origen) {
+async function aplicarAlta(recibida: TPaciente, origen: Origen) {
+  const creada = diaDe(recibida.creada), p = conEdadFechada(recibida, creada ?? hoy());
   const campos = Object.fromEntries(Object.entries(p).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)]));
   campos.consentimiento = cifrar(campos.consentimiento);
   campos.version = '1';
   const quien = { pacienteId: p.id, autor: p.creadaPor };
   const { estado } = await aplicarUnidad({
-    tipo: 'alta', id: p.id, origen, contenido: p, existe: [K.paciente(p.id), 'id'], rastro: quien,
+    tipo: 'alta', id: p.id, origen, contenido: paraHuella(recibida, creada), existe: [K.paciente(p.id), 'id'], rastro: quien,
     comandos: [
       ['sadd', K.todas, p.id],
       ['sadd', K.comunidad(p.comunidad), p.id],
@@ -510,10 +520,10 @@ async function leerParaCorregir(recibida: string) {
 // Sube la versión de la ficha viva y también la de la recibida: otra corrección hecha desde la
 // misma versión vieja choca en vez de pisar a esta.
 function comandosCorreccion(f: { recibida: string; leida: number }, antes: ConVersion, campos: TCampos): Comando[] {
-  const definidos = Object.fromEntries(Object.entries(campos).filter(([, v]) => v !== undefined));
+  const definidos = conEdadFechada(Object.fromEntries(Object.entries(conNombreDeHoy(campos)).filter(([, v]) => v !== undefined)) as TCampos, hoy());
   return [
     ...comandosIndices(antes, { ...antes, ...definidos }),
-    ['hset', K.paciente(antes.id), ...aTexto(campos), 'version', antes.version + 1],
+    ['hset', K.paciente(antes.id), ...aTexto(definidos), 'version', antes.version + 1],
     ...(antes.id !== f.recibida && f.leida ? [['hset', K.paciente(f.recibida), 'version', f.leida + 1]] : []),
   ];
 }
@@ -537,32 +547,33 @@ const aplicarActualizacion = (a: TActualizacion, origen: Origen) => hastaQueQued
   const nombres = Object.keys(a.campos).filter((k) => (a.campos as Record<string, unknown>)[k] !== undefined);
   const f = await leerParaCorregir(a.pacienteId);
   const { viva, antes, leida } = f;
+  const campos = conEdadFechada(a.campos, hoy()); // en un conflicto, la fecha es la del día en que llegó
   const rastro = { ...deQuien(viva, a.pacienteId), autor: a.autor };
   const quien = { ...origen, ...rastro, campos: nombres.join(',') };
   let marca: Marca = {}, comandos: Comando[];
   if (antes && leida === a.versionBase) {
     comandos = [
-      ...comandosCorreccion(f, antes, a.campos),
+      ...comandosCorreccion(f, antes, campos),
       comandoBitacora({ ...quien, tipo: 'actualizacion', version: antes.version + 1 }),
     ];
   } else {
     // Conflicto: se guarda lo actual y lo propuesto; decide la coordinadora.
     const id = randomUUID();
-    const actual = antes ? Object.fromEntries(nombres.map((k) => [k, (antes as Record<string, unknown>)[k] ?? null])) : null;
+    const actual = antes ? Object.fromEntries(Object.keys(campos).map((k) => [k, (antes as Record<string, unknown>)[k] ?? null])) : null;
     marca = { conflictoId: id, campos: nombres };
     comandos = [
       ['hset', K.conflicto(id), ...Object.entries({
         id, pacienteId: viva.id, ...(viva.id === a.pacienteId ? {} : { otraPacienteId: a.pacienteId }),
         autor: a.autor, dispositivo: origen.dispositivo, versionBase: String(a.versionBase),
         versionActual: String(leida), motivo: antes ? 'version-distinta' : 'paciente-no-existe',
-        propuesto: JSON.stringify(a.campos), actual: JSON.stringify(actual), creado: new Date().toISOString(),
+        propuesto: JSON.stringify(campos), actual: JSON.stringify(actual), creado: new Date().toISOString(),
       }).flat()],
       ['zadd', K.conflictos, Date.now(), id],
       comandoBitacora({ ...quien, tipo: 'conflicto', conflictoId: id }),
     ];
   }
   return aplicarUnidad({
-    tipo: 'actualizacion', id: origen.llave, origen, contenido: a, existe: [K.paciente(a.pacienteId), 'id'],
+    tipo: 'actualizacion', id: origen.llave, origen, contenido: { ...a, campos: paraHuella(a.campos) }, existe: [K.paciente(a.pacienteId), 'id'],
     destino: { ...viva, version: antes?.version ?? 0 }, version: { leida, base: a.versionBase }, rastro, marca, comandos,
   });
 });
@@ -764,6 +775,12 @@ async function aplicarEvento(ev: TEvento, base: Origen, rol: Rol): Promise<Aplic
   const { estado, marca } = await aplicarActualizacion(ev.actualizacion, base);
   return { estado, marca, parecidas: [] };
 }
+/** Un evento de la app instalada, como lo mandaría una de hoy. */
+function alDia(ev: z.infer<typeof Evento>): TEvento {
+  if (ev.tipo === 'alta') return { ...ev, paciente: conNombreDeHoy(ev.paciente) };
+  if (ev.tipo === 'actualizacion') return { ...ev, actualizacion: { ...ev.actualizacion, campos: conNombreDeHoy(ev.actualizacion.campos) } };
+  return ev;
+}
 const pacienteDe = (ev: TEvento) => (ev.tipo === 'estudio' ? ev.estudio : ev.tipo === 'visita' ? ev.visita : ev.tipo === 'actualizacion' ? ev.actualizacion : null)?.pacienteId;
 
 type Resultado = { llave: string | null } & (
@@ -811,10 +828,10 @@ app.post('/sync', solo(...BRIGADA), async (c) => {
   if (!body.success) return c.json({ error: body.error.issues }, 400);
   let aplicados = 0, repetidos = 0;
   const conflictos: { pacienteId: string; campos: string[] }[] = [];
-  for (const ev of body.data.eventos) {
+  for (const ev of body.data.eventos.map(alDia)) {
     const { estado, marca, parecidas } = await aplicarEvento(ev, { dispositivo: body.data.dispositivo, llave: ev.llave, sincronizo }, rol);
     posiblesDuplicados.push(...parecidas);
-    if (marca.conflictoId) conflictos.push({ pacienteId: pacienteDe(ev)!, campos: marca.campos ?? [] });
+    if (marca.conflictoId) conflictos.push({ pacienteId: pacienteDe(ev)!, campos: (marca.campos ?? []).map((k) => (k === 'idExterno' ? 'idEira' : k)) });
     if (estado === 'aplicado') aplicados++; else repetidos++;
   }
   return c.json({ aplicados, repetidos, posiblesDuplicados, conflictos });
@@ -996,7 +1013,7 @@ const Buscar = z.object({
 app.get('/buscar', solo(...BRIGADA), async (c) => {
   const q = Buscar.safeParse(c.req.query());
   if (!q.success) return c.json({ error: q.error.issues }, 400);
-  const { k, ...datos } = q.data;
+  const { k, ...resto } = q.data, datos = conEdadFechada(resto, hoy()); // la edad que se busca es la de hoy
   const m = await motorParaBuscar();
   const distancias = new Map<string, number>();
   if (m === 'valkey-search') for (const r of await knn(valkey, datos, k * 3)) distancias.set(r.id, r.distancia);
@@ -1011,6 +1028,58 @@ app.get('/buscar', solo(...BRIGADA), async (c) => {
   resultados.sort((a, b) => b.puntaje - a.puntaje);
   return c.json({ motor: m, resultados: resultados.slice(0, k) });
 });
+
+// Fichas de antes de `edadEn` y de `idExterno`. La edad se fecha el día del alta, que es cuando se
+// preguntó; el año estimado deja de recorrerse y las llaves de bloque se rehacen. Cada cambio entra
+// solo si la ficha sigue como se leyó, y todo se puede repetir: si se corta, vuelve a empezar. Mientras
+// corre, la API ya contesta bien porque `fichaDe` lee igual una ficha migrada que una sin migrar.
+const SCRIPT_MIGRAR = `${LUA_COMANDOS}
+if fusionada(KEYS[1]) ~= ARGV[1] or version(KEYS[1]) ~= tonumber(ARGV[2]) then return 'releer' end
+revisar(3, #ARGV)
+correr(3, #ARGV)
+return 'aplicado'`;
+const migrarFicha = (id: string, cambios: (h: Record<string, string>, p: ReturnType<typeof fichaDe>) => Comando[]) => hastaQueQuede(async () => {
+  const h = await valkey.hgetall(K.paciente(id)), p = fichaDe(h);
+  const comandos = cambios(h, p);
+  if (!comandos.length) return { estado: 'nada' as const };
+  return { estado: (await valkey.eval(SCRIPT_MIGRAR, 1, K.paciente(id), h.fusionadaEn ?? '', h.id ? p.version : 0, ...aplanar(comandos))) as 'aplicado' | 'releer' };
+});
+async function* recorrer(patron: string, tipo: string) {
+  let cursor = '0';
+  do {
+    const [sigue, llaves] = await valkey.scan(cursor, 'MATCH', patron, 'COUNT', 500, 'TYPE', tipo);
+    yield* llaves;
+    cursor = sigue;
+  } while (cursor !== '0');
+}
+async function migrarEdad() {
+  // También las que ya se unieron: se pueden abrir por su id. Estudios y visitas no son hash.
+  for await (const llave of recorrer('paciente:*', 'hash')) {
+    await migrarFicha(llave.slice(K.paciente('').length), (h, p) => {
+      if (!h.id || !(h.idEira !== undefined || (h.edad && !h.edadEn))) return [];
+      return [
+        ['hset', llave, ...(p.edadEn ? ['edadEn', p.edadEn] : []), ...(p.idExterno ? ['idExterno', p.idExterno] : []), 'version', p.version],
+        ['hdel', llave, 'idEira'],
+        ...(p.fusionadaEn ? [] : llavesBloque(p).map((b): Comando => ['sadd', K.bloque(b), h.id])),
+      ];
+    });
+  }
+  // La edad sin fecha dejaba a la paciente en el año de cuando se guardó, y al corregirla o unirla
+  // otro año se quedaba ahí. Se revisan todos los bloques por año, no solo los de las fichas migradas.
+  for await (const llave of recorrer(K.bloque('ap-anio:*'), 'set')) {
+    for (const id of await valkey.smembers(llave)) {
+      await migrarFicha(id, (h, p) => (h.id && !p.fusionadaEn && llavesBloque(p).some((b) => K.bloque(b) === llave) ? [] : [['srem', llave, id]]));
+    }
+  }
+  // Lo que espera a coordinación, con los mismos nombres: así se ve y se acepta como una corrección de hoy.
+  for (const id of await valkey.zrange(K.conflictos, 0, -1)) {
+    const h = await valkey.hgetall(K.conflicto(id));
+    if (!h.propuesto || (h.tipo ?? 'correccion') !== 'correccion') continue;
+    const alDiaDe = (texto: string) => conNombreDeHoy(JSON.parse(texto) ?? {});
+    const propuesto = JSON.stringify(conEdadFechada(alDiaDe(h.propuesto) as TCampos, diaDe(h.creado) ?? hoy()));
+    if (propuesto !== h.propuesto) await valkey.hset(K.conflicto(id), { propuesto, ...(h.actual && h.actual !== 'null' ? { actual: JSON.stringify(alDiaDe(h.actual)) } : {}) });
+  }
+}
 
 // Al arrancar: completa lo que se cargó antes de C1/C4 (anormales sin seguimiento,
 // pacientes sin vector). Cada migración corre una sola vez (llave bandera).
@@ -1048,6 +1117,10 @@ export async function preparar() {
       if (await valkey.exists(`jornada:${anterior(c)}:${hoy()}`)) await valkey.renamenx(`jornada:${anterior(c)}:${hoy()}`, K.jornada(c, hoy()));
     }
     await valkey.set('migracion:comunidades-v1', new Date().toISOString());
+  }
+  if (!(await valkey.exists('migracion:edad-v1'))) {
+    await migrarEdad();
+    await valkey.set('migracion:edad-v1', new Date().toISOString());
   }
   const m = await obtenerMotor();
   // Altas guardadas justo antes de una caída, sin su búsqueda de duplicados.
@@ -1173,7 +1246,7 @@ async function cargarExpedientes(ids: string[]): Promise<Expediente[]> {
   let i = 0;
   return crudos.map((x) => {
     const vs = x.vids.map(() => visitas[i++]).filter((v) => v?.id) as unknown as TVisita[];
-    const p = { ...x.h, edad: x.h.edad ? Number(x.h.edad) : undefined } as unknown as TPaciente;
+    const p = fichaDe(x.h);
     // La paciente queda en el estado de su visita más reciente que lo diga.
     const ultima = [...vs].reverse().find((v) => v.estado?.trim());
     const estado = ultima?.estado?.trim() || estadoDeMunicipio(p.municipio) || SIN_ESTADO;
@@ -1499,7 +1572,7 @@ export async function fuenteAsistente(): Promise<Fuente> {
   const exps = await cargarExpedientes(await valkey.smembers(K.todas));
   const pacientes = exps.map((x) => ({
     id: x.p.id, folio: x.p.folio, nombre: x.p.nombre, apellidoPaterno: x.p.apellidoPaterno, apellidoMaterno: x.p.apellidoMaterno,
-    comunidad: x.p.comunidad, estado: x.estado, edad: x.p.edad,
+    comunidad: x.p.comunidad, estado: x.estado, edad: edadMostrada(x.p),
     visitas: x.visitas.map((v) => ({ fecha: v.fecha, comunidad: v.comunidad, estado: v.estado, jornada: v.jornada })),
     estudios: x.estudios.map((e) => ({ id: e.id, tipo: e.tipo, fecha: e.fecha, resultado: e.resultado, clasificacion: e.clasificacion, etapa: e.etapa })),
   }));
