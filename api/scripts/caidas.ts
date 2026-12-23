@@ -145,7 +145,9 @@ async function revisar(db: Valkey, capturas: Captura[], desenlaces: Map<string, 
         for (const x of hay) if (!debe.includes(x)) mal('aMedias', `${k} ${x} está y no se confirmó`);
       }
       if (esperada.ficha.id && !real.ficha.id) { mal('perdidos', `ficha ${pid}`); continue; }
-      const difiere = diferencias({ ...esperada, distintas: real.distintas }, real);
+      // Un estudio que se rechazó sin memoria entra después que su hermano: el orden guardado cambia y no falta nada.
+      const porId = (f: Foto) => ({ ...f, estudios: [...f.estudios].sort((x, y) => (x.id < y.id ? -1 : 1)) });
+      const difiere = diferencias(porId({ ...esperada, distintas: real.distintas }), porId(real));
       if (difiere.length) mal(esperada.ficha.id ? 'contenidoDistinto' : 'aMedias', `${pid} · ${difiere.slice(0, 2).join(' · ')}`);
     }
     for (const [a, b] of c.pares) {

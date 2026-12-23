@@ -218,9 +218,18 @@ El primer arranque con esa base contesta de inmediato y tardó 90 s en terminar 
 
 **El asistente** puede tumbar la API: lee a todas las pacientes y toda la bitácora del día. Se cayó con 256 MB para JavaScript y la bitácora de tres años fechada el mismo día, que es su peor caso y no el normal. El generador ahora reparte la bitácora en los tres años; el peor caso se reproduce con `pnpm carga:generar --bitacora-hoy`. La medición completa prueba los dos.
 
-**Lo que se pierde.** Todo esto se probó con 2,000 pacientes y con `everysec`, no con la base llena ni con el `always` de producción. Se comparó el contenido completo de cada ficha antes y después: resultado, clasificación, nota, visitas, firmas, seguimiento, índices, decisión y bitácora.
+**Lo que se pierde.** Todo esto se probó con 2,000 pacientes inventadas; con la base llena, todavía no. Se comparó el contenido completo de cada ficha antes y después: resultado, clasificación, nota, visitas, firmas, seguimiento, índices, decisión y bitácora.
 
-- **Caídas.** Con tres muertes de la API y tres de Valkey, más respuestas cortadas a la mitad, una corrida terminó sin diferencias. Fue una sola y con una versión de la prueba anterior a la que está en el repo. En otra faltaron renglones de la bitácora de eventos ya confirmados. **Esa corrida no vale como medición:** era sobre una API descompuesta a propósito para ver si la prueba lo notaba. Pero lo descompuesto era la unión, no las altas, así que falta repetirla con la API buena y la misma semilla (21) antes de descartar una pérdida real. Una causa posible, sin comprobar: con `everysec`, Valkey puede contestar antes de escribir si el disco va lento. `always` escribe antes de contestar y es lo que usa producción: no lo cambies.
+- **Caídas.** En una máquina de GitHub, con cuatro semillas por caso y en cada una seis muertes de la API, seis de Valkey y respuestas cortadas a la mitad:
+
+  | Modo de Valkey | Disco normal | Disco frenado a 2 MB/s y 100 escrituras por segundo |
+  |---|---|---|
+  | `always`, el de producción | nada perdido, 35,500 eventos | nada perdido, 2,900 eventos |
+  | `everysec` | nada perdido, 46,500 eventos | **perdió eventos ya confirmados** en una; las otras tres no terminaron |
+
+  Con `everysec` Valkey contesta antes de escribir si el disco va lento. En una de esas corridas faltaron 229 registros que el teléfono ya daba por guardados, con su bitácora. En las otras tres quedaron de 4 a 7 eventos que nunca entraron; lo más probable es que se perdiera el alta de la que dependían, sin comprobarlo. `always` escribe antes de contestar, a cambio de ir más despacio con un disco lento. **No lo cambies**, y si algún día Valkey corre en un servicio administrado, comprueba que ofrezca lo mismo.
+
+  La misma prueba detectó cinco versiones de la API descompuestas a propósito, así que un resultado limpio sí dice algo.
 - **Memoria agotada a mitad de un lote.** Lo que ya entró se queda. Con `protocolo: 1` la API contesta 200 y dice evento por evento cuáles se aplicaron y cuáles se rechazaron, y el teléfono conserva esos. Sin `protocolo` contesta 500 aunque una parte ya se haya guardado; al reenviar el lote cuenta como repetida. En los dos casos no quedó ningún evento a medias, se pudo seguir leyendo y al haber lugar todo entró una vez.
 - **Respaldo restaurado.** Un teléfono simulado notó solo el cambio de época y volvió a mandar lo de los últimos siete días. **No vuelve** lo que se confirmó hace más de siete días, ni lo que coordinación decidió en el panel después del respaldo, como una unión: esas decisiones no están en ningún teléfono.
 
@@ -241,7 +250,7 @@ Un solo comando, desde `api/`, está hecho para medir los tres primeros puntos d
 pnpm carga:completa
 ```
 
-**Todavía no se ha corrido completo, ni en chico.** Tampoco `carga:medir` ni `carga:memoria` en su versión nueva: Docker dejó de contestar antes de probarlos. Haz primero el ensayo chico.
+El ensayo chico ya corrió completo, con `always` y con `everysec`, en unos 3 minutos. El de 60,000, todavía no.
 
 Antes de empezar revisa que haya disco (calcula 4 GB libres para 60,000 pacientes; es una estimación) y espera a que la máquina se desocupe. Calcula entre 45 y 90 minutos, también sin medir. Con `--pacientes 2000 --memorias 512 --segundos 2 --caidas 4` es el ensayo chico. Sale con error si algo no cuadra, y `resumen.md` dice qué.
 
