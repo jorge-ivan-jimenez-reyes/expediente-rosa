@@ -59,7 +59,7 @@ describe('reglas', () => {
 });
 
 describe('patología', () => {
-  const ana = paciente({ nombre: 'Ana', apellidoPaterno: 'Robles', apellidoMaterno: 'Díaz', edad: 40, comunidad: 'Huejuquilla', municipio: 'Huejuquilla el Alto, Jalisco' });
+  const ana = paciente({ nombre: 'Ana', apellidoPaterno: 'Robles', apellidoMaterno: 'Díaz', edad: 40, edadEn: fechaHace(0), comunidad: 'Huejuquilla', municipio: 'Huejuquilla el Alto, Jalisco' });
   const bea = paciente({ nombre: 'Beatriz', apellidoPaterno: 'Quiroz', edad: 52, comunidad: 'Metlatónoc', municipio: 'Metlatónoc' });
   const vBea = visita(bea.id, { comunidad: 'Metlatónoc', estado: 'Guerrero', jornada: 'Metlatónoc · nov 2026' });
   const papViejo = estudio(ana.id, { fecha: fechaHace(9) });

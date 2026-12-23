@@ -88,7 +88,15 @@ for (const [comunidad, lista] of porComunidad) {
 console.log(`Total: aplicados ${total.aplicados}, repetidos ${total.repetidos}, posibles duplicados ${total.posiblesDuplicados}`);
 
 // Revisa que los pares esperados estén en la cola de duplicados y que madre/hija no.
-const cola = (await (await fetch(`${API_URL}/duplicados`, { headers: conSesion })).json()) as { a: { id: string } | null; b: { id: string } | null }[];
+type Pagina = { pares: { a: { id: string } | null; b: { id: string } | null }[]; siguiente: string | null };
+const cola: Pagina['pares'] = [];
+for (let cursor: string | null = ''; cursor !== null;) {
+  const res = await fetch(`${API_URL}/duplicados?limite=500${cursor && `&cursor=${encodeURIComponent(cursor)}`}`, { headers: conSesion });
+  if (!res.ok) { console.error(`Error ${res.status} al leer la cola de duplicados:`, await res.text()); process.exit(1); }
+  const pagina = (await res.json()) as Pagina;
+  cola.push(...pagina.pares);
+  cursor = pagina.siguiente;
+}
 const enCola = new Set(cola.map((d) => [d.a?.id, d.b?.id].sort().join('|')));
 const grupos = new Map<string, string[]>();
 for (const p of pacientes) if (p._grupo) grupos.set(p._grupo, [...(grupos.get(p._grupo) ?? []), p.id]);

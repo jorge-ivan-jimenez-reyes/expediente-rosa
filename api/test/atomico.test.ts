@@ -2,7 +2,8 @@
 // cambia nada. Valkey real en la DB 7 (se limpia).
 import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest';
 import Valkey from 'iovalkey';
-import { inyectar, paciente, estudio, visita, alta, est, vis, act, conOtraLlave, type Ev } from './fallas';
+import { huellaDe } from '../src/cifrado';
+import { inyectar, paciente, estudio, visita, alta, est, vis, act, con, consentimiento, conOtraLlave, type Ev } from './fallas';
 
 const URL_PRUEBA = process.env.VALKEY_URL_TEST_ATOMICO ?? new URL('/7', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
 if (!/^rediss?:\/\/[^/?#]+\/7$/.test(URL_PRUEBA)) throw new Error('estas pruebas limpian la base: la URL debe terminar en /7'); // nunca borrar la DB de la demo
@@ -18,11 +19,15 @@ const otro = new Valkey(URL_PRUEBA); // segunda conexión, sin las fallas inyect
 vi.setSystemTime(new Date(process.env.RELOJ || '2026-12-01T18:00:00Z'));
 vi.spyOn(console, 'error').mockImplementation(() => {}); // los 500 de las caídas inyectadas
 
-const mandar = (eventos: object[]) => coord.request('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dispositivo: 'tel-1', eventos }) });
+// El consentimiento solo existe en el protocolo 1.
+const enV1 = (eventos: object[]) => eventos.some((e) => (e as Ev).tipo === 'consentimiento');
+const mandar = (eventos: object[]) => coord.request('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(enV1(eventos) ? { protocolo: 1 } : {}), dispositivo: 'tel-1', eventos }) });
 async function sync(...eventos: object[]) {
   const r = await mandar(eventos);
   expect(r.status).toBe(200);
   const j = await r.json() as any;
+  // Sin protocolo, lo que quedó en un conflicto cuenta como repetido.
+  if (enV1(eventos)) for (const [cuenta, estados] of [['aplicados', ['aplicado']], ['repetidos', ['repetido', 'conflicto']]] as const) j[cuenta] = j.resultados.filter((x: any) => (estados as readonly string[]).includes(x.estado)).length;
   expect(j.aplicados + j.repetidos).toBe(eventos.length); // lo que el teléfono exige para borrar su cola
   return j;
 }
@@ -59,6 +64,14 @@ const casos: { nombre: string; antes: Ev[]; ev: Ev; aplicados?: number; bitacora
   {
     nombre: 'visita', antes: [alta(vecina)], ev: vis(visita(vecina.id)),
     revisar: async () => { expect(await otro.zcard(`paciente:${vecina.id}:visitas`)).toBe(1); },
+  },
+  {
+    nombre: 'consentimiento con su firma', antes: [alta(vecina)], ev: con(consentimiento(vecina.id)),
+    revisar: async () => {
+      expect(await otro.zcard(`paciente:${vecina.id}:consentimientos`)).toBe(1);
+      expect(await get(`/api/pacientes/${vecina.id}/consentimientos`)).toMatchObject([{ pacienteId: vecina.id, firma: { metodo: 'dedo' } }]);
+      await otro.xtrim('eventos', 'MAXLEN', 2); // sin la consulta que se acaba de hacer
+    },
   },
   {
     nombre: 'corrección que se aplica', antes: [alta(vecina)], ev: act(vecina.id, { apellidoPaterno: 'Zamora', comunidad: 'Naupan' }),
@@ -188,7 +201,10 @@ describe('id repetido con otro contenido', () => {
     ['alta', () => [alta(vecina), alta({ ...vecina, nombre: 'Otra', comunidad: 'Naupan' })]],
     ['estudio', () => { const e = estudio(vecina.id); return [est(e), est({ ...e, resultado: 'anormal', nota: 'masa espiculada' })]; }],
     ['visita', () => { const v = visita(vecina.id); return [vis(v), vis({ ...v, comunidad: 'Naupan' })]; }],
+    ['consentimiento', () => { const c = consentimiento(vecina.id); return [con(c), con({ ...c, firma: { metodo: 'mouse', trazos: [[[0, 0], [1, 1]]] } })]; }],
   ];
+  // Coordinación ve que hay firma, no sus trazos.
+  const visto = (tipo: string, dato: any) => (tipo === 'consentimiento' ? { ...dato, firma: { metodo: dato.firma.metodo } } : dato);
   it.each(cambiados)('%s: no pisa lo guardado; lo propuesto queda completo en un conflicto, y la bitácora sin datos clínicos', async (tipo, hacer) => {
     const [original, distinto] = hacer();
     if (tipo !== 'alta') await sync(alta(vecina));
@@ -207,7 +223,7 @@ describe('id repetido con otro contenido', () => {
     delete despues.huellas[anotado[0]];
     expect(despues).toEqual(antes);
     const [cf] = await get('/api/conflictos');
-    expect(cf).toMatchObject({ id: r.conflictoId, tipo, motivo: 'contenido-distinto', pacienteId: vecina.id, paciente: { id: vecina.id }, dispositivo: 'tel-1', propuesto: distinto.paciente ?? distinto[tipo] });
+    expect(cf).toMatchObject({ id: r.conflictoId, tipo, motivo: 'contenido-distinto', pacienteId: vecina.id, paciente: { id: vecina.id }, dispositivo: 'tel-1', propuesto: visto(tipo, distinto.paciente ?? distinto[tipo]) });
     if (tipo === 'alta') {
       expect(cf.campos).toEqual([
         { campo: 'nombre', propuesto: 'Otra', actual: 'María Guadalupe', alRecibir: 'María Guadalupe' },
@@ -215,7 +231,7 @@ describe('id repetido con otro contenido', () => {
       ]);
     } else {
       expect(cf.campos).toEqual([]);
-      expect(cf.actual).toMatchObject(original[tipo] as object);
+      expect(cf.actual).toMatchObject(visto(tipo, original[tipo]));
     }
     const rastro = await bitacoraDe(distinto.llave);
     expect(rastro).toHaveLength(1);
@@ -266,6 +282,25 @@ describe('id repetido con otro contenido', () => {
     expect(await get(`/api/pacientes/${vecina.id}`)).toMatchObject({ nombre: 'Otra', apellidoPaterno: 'Zamora', folio: vecina.folio, version: 3 });
   });
 
+  it('aceptar la edad de un alta conserva el día en que se preguntó, no el de hoy', async () => {
+    const vieja = { ...vecina, creada: '2025-03-01T10:00:00-06:00' };
+    await sync(alta(vieja));
+    const [r] = await v1(alta({ ...vieja, edad: 60 }));
+    expect((await deciden(r.conflictoId, 'aceptar')).status).toBe(200);
+    expect(await get(`/api/pacientes/${vecina.id}`)).toMatchObject({ edad: 60, edadEn: '2025-03-01' });
+  });
+
+  it('aceptar otro consentimiento lo agrega; el que estaba queda igual, y los trazos no salen en la cola', async () => {
+    const c = consentimiento(vecina.id);
+    await sync(alta(vecina), con(c));
+    const [r] = await v1(con({ ...c, registradoPor: 'enf-9' }));
+    expect(JSON.stringify(await get('/api/conflictos'))).not.toContain('trazos');
+    expect((await deciden(r.conflictoId, 'aceptar')).status).toBe(200);
+    const firmas = await get(`/api/pacientes/${vecina.id}/consentimientos`);
+    expect(firmas.map((x: any) => [x.id, x.registradoPor, x.firma])).toEqual(expect.arrayContaining([[c.id, (c as any).registradoPor, (c as any).firma], [r.conflictoId, 'enf-9', (c as any).firma]]));
+    expect(firmas).toHaveLength(2);
+  });
+
   it('aceptar un estudio o una visita lo agrega con id nuevo y no toca al que estaba', async () => {
     const e = estudio(vecina.id), v = visita(vecina.id);
     await sync(alta(vecina), est(e), vis(v));
@@ -303,7 +338,7 @@ describe('id repetido con otro contenido', () => {
   const estado = async (id: string) => {
     const f = JSON.parse(JSON.stringify(await foto()).replaceAll(id, 'conflicto-0'));
     f[`paciente:${vecina.id}:visitas`]?.sort(); // las del mismo día van por id
-    for (const tipo of ['estudio', 'visita']) if (f.huellas[`${tipo}:conflicto-0`]) f.huellas[`${tipo}:conflicto-0`] = 'cambia con el id';
+    for (const tipo of ['estudio', 'visita', 'consentimiento']) if (f.huellas[`${tipo}:conflicto-0`]) f.huellas[`${tipo}:conflicto-0`] = 'cambia con el id';
     if (f['sync:envio:conflicto:conflicto-0']) f['sync:envio:conflicto:conflicto-0'] = 'cambia con el id';
     return f;
   };
@@ -494,7 +529,10 @@ describe('fallas que no son caídas', () => {
     await sync(...antes);
     const reparar = await romper[falla](ev.tipo === 'alta' ? 'altas' : 'estudios');
     const rota = await foto();
-    expect((await mandar([ev])).status).toBe(500);
+    const r = await mandar([ev]);
+    // Con protocolo 1 el lote sigue y el que falló lo dice; sin él, se reenvía el lote entero.
+    if (enV1([ev])) expect(((await r.json()) as any).resultados).toMatchObject([{ estado: 'rechazado', motivo: 'error-interno', reintentable: true }]);
+    else expect(r.status).toBe(500);
     expect(await foto()).toEqual(rota);
     await reparar();
     expect(await sync(ev)).toMatchObject({ aplicados });
@@ -527,7 +565,7 @@ describe('fallas que no son caídas', () => {
     await sync(alta(vecina), ev);
     expect(await sync({ ...ev, actualizacion: { ...(ev.actualizacion as object), campos: { edad: 50 } } })).toMatchObject({ aplicados: 0, repetidos: 1, conflictos: [{ pacienteId: vecina.id, campos: ['edad'] }] });
     expect(await get(`/api/pacientes/${vecina.id}`)).toMatchObject({ edad: 46, version: 2 });
-    expect(await get('/api/conflictos')).toMatchObject([{ tipo: 'correccion', motivo: 'contenido-distinto', campos: [{ campo: 'edad', propuesto: 50, actual: 46 }] }]);
+    expect(await get('/api/conflictos')).toMatchObject([{ tipo: 'correccion', motivo: 'contenido-distinto', campos: [{ campo: 'edad', propuesto: 50, actual: 46 }, { campo: 'edadEn' }] }]);
     expect((await bitacoraDe(ev.llave)).map((c) => c.includes('conflicto'))).toEqual([false, true]);
   });
 });
@@ -645,5 +683,110 @@ describe('datos de antes de este cambio', () => {
     expect(await sync(est(e2), est(e))).toMatchObject({ repetidos: 2 });
     expect(await otro.llen(`paciente:${vecina.id}:estudios`)).toBe(2);
     expect(await otro.exists(`paciente:${suPar.id}:estudios`)).toBe(0);
+  });
+});
+
+// Fichas como las guardaba la versión anterior: edad sin fecha, `idEira`, y la paciente en el bloque
+// del año en que se guardó. Preparar() las pone al día sin perder ni inventar nada.
+describe('migración a edadEn e idExterno', () => {
+  const sinFecha = paciente({ id: 'vieja-sin-fecha', nombre: 'Amalia', apellidoPaterno: 'Zurita', apellidoMaterno: 'Peña', edad: 47, creada: '2024-03-10T18:00:00Z' });
+  const conNacimiento = paciente({ id: 'vieja-con-fecha', nombre: 'Berta', apellidoPaterno: 'Zurita', nacimiento: '1980-05-05' });
+  const unida = paciente({ id: 'vieja-ya-unida', nombre: 'Carla', apellidoPaterno: 'Zurita', edad: 60, creada: '2024-03-10T18:00:00Z' });
+  const sinEdad = paciente({ id: 'vieja-sin-edad', nombre: 'Dora', apellidoPaterno: 'Yáñez' });
+  const altas = [sinFecha, conNacimiento, unida, sinEdad].map(alta);
+  const LISTAS = ['seguimiento-v1', 'vectores-v1', 'patologia-v1', 'comunidades-v1'].map((x) => `migracion:${x}`);
+  const anios = async () => Object.fromEntries((await Promise.all((await otro.keys('bloque:ap-anio:*')).sort().map(async (k) => [k, (await otro.smembers(k)).sort()] as const))));
+
+  async function montar() {
+    await vaciar();
+    for (const k of LISTAS) await otro.set(k, 'ya'); // solo se prueba esta
+    await sync(...altas);
+    for (const [id, ext] of [[sinFecha.id, 'X-1'], [conNacimiento.id, 'X-2'], [unida.id, 'X-3']]) await otro.multi().hdel(`paciente:${id}`, 'edadEn', 'idExterno', 'version').hset(`paciente:${id}`, 'idEira', ext!).exec();
+    await otro.multi().hset(`paciente:${unida.id}`, 'fusionadaEn', sinFecha.id).srem('pacientes', unida.id).exec();
+    // Sincronizada en 2026 y corregida en 2027: quedaba en los bloques de esos años, no en el suyo.
+    for (const k of await otro.keys('bloque:ap-anio:*')) await otro.multi().del(k).exec();
+    await otro.sadd('bloque:ap-anio:sur:1979', sinFecha.id, unida.id);
+    await otro.sadd('bloque:ap-anio:sur:1980', sinFecha.id, conNacimiento.id, 'ya-no-existe');
+    await otro.hset('conflicto:c-viejo', {
+      id: 'c-viejo', pacienteId: sinFecha.id, autor: 'enf-1', dispositivo: 'tel-1', versionBase: '1', versionActual: '2', motivo: 'version-distinta', creado: '2025-07-01T18:00:00.000Z',
+      propuesto: JSON.stringify({ edad: 48, idEira: 'X-9' }), actual: JSON.stringify({ edad: 47, idEira: 'X-1' }),
+    });
+    await otro.zadd('conflictos', 1, 'c-viejo');
+  }
+
+  it('fecha la edad el día del alta, renombra el campo y rehace los bloques sin huérfanas', async () => {
+    await montar();
+    // Antes de migrar ya se lee bien.
+    expect(await get(`/api/pacientes/${sinFecha.id}`)).toMatchObject({ edad: 47, edadEn: '2024-03-10', idExterno: 'X-1', version: 1 });
+    await preparar();
+    const f = await foto();
+    expect(f[`paciente:${sinFecha.id}`]).toMatchObject({ edad: '47', edadEn: '2024-03-10', idExterno: 'X-1', version: '1' });
+    expect(f[`paciente:${unida.id}`]).toMatchObject({ edad: '60', edadEn: '2024-03-10', idExterno: 'X-3', fusionadaEn: sinFecha.id });
+    expect(f[`paciente:${conNacimiento.id}`]).toMatchObject({ nacimiento: '1980-05-05', idExterno: 'X-2' });
+    for (const p of [conNacimiento, sinEdad]) expect(f[`paciente:${p.id}`]).not.toHaveProperty('edadEn');
+    expect(JSON.stringify(f)).not.toContain('"idEira"');
+    expect(await anios()).toEqual({ 'bloque:ap-anio:sur:1977': [sinFecha.id], 'bloque:ap-anio:sur:1980': [conNacimiento.id] });
+    expect((await get('/api/conflictos'))[0].campos).toEqual([
+      { campo: 'edad', propuesto: 48, actual: 47, alRecibir: 47 }, { campo: 'idExterno', propuesto: 'X-9', actual: 'X-1', alRecibir: 'X-1' },
+      { campo: 'edadEn', propuesto: '2025-07-01', actual: '2024-03-10', alRecibir: null },
+    ]);
+    // Repetirla, también sin su bandera, no cambia nada.
+    await preparar();
+    await otro.del('migracion:edad-v1');
+    await preparar();
+    expect(await foto()).toEqual(f);
+  });
+
+  it('una caída en cualquier escritura se completa al volver a arrancar', async () => {
+    await montar();
+    await preparar();
+    const esperado = await foto();
+    let n = 1;
+    for (; ; n++) {
+      await montar();
+      const revivir = caerEn(n);
+      const r = await preparar().then(() => 'bien', () => 'cayó');
+      if (!revivir()) break;
+      if (r === 'cayó') expect(await otro.exists('migracion:edad-v1'), `caída en la escritura ${n}`).toBe(0);
+      await preparar();
+      expect(await foto(), `caída en la escritura ${n}`).toEqual(esperado);
+    }
+    expect(n).toBeGreaterThan(6);
+  }, 120_000); // arranca la API dos veces por cada escritura
+
+  it('una corrección que entra a media migración no se pisa', async () => {
+    await montar();
+    let cruzo = false;
+    (valkey as any).sendCommand = (cmd: any, stream: any) => {
+      if (cruzo || cmd.name !== 'eval' || !cmd.args.some((x: unknown) => String(x) === `paciente:${sinFecha.id}`)) return enviarOriginal(cmd, stream);
+      cruzo = true;
+      sync(act(sinFecha.id, { edad: 50, edadEn: '2026-11-30', nombre: 'Amelia' })).then(() => enviarOriginal(cmd, stream), (e) => cmd.reject(e));
+      return cmd.promise;
+    };
+    try { await preparar(); } finally { (valkey as any).sendCommand = enviarOriginal; }
+    expect(cruzo).toBe(true);
+    expect(await otro.hgetall(`paciente:${sinFecha.id}`)).toMatchObject({ edad: '50', edadEn: '2026-11-30', nombre: 'Amelia', idExterno: 'X-1', version: '2' });
+    expect(await anios()).toEqual({ 'bloque:ap-anio:sur:1976': [sinFecha.id], 'bloque:ap-anio:sur:1980': [conNacimiento.id] });
+  });
+
+  it('reenviar lo que se mandó antes del cambio cuenta como repetido, con el nombre y la fecha que sea', async () => {
+    const p = { ...sinFecha, idEira: 'X-1' }, { idEira: _, ...resto } = p;
+    await sync(alta(p), act(p.id, { edad: 48, idEira: 'X-2' }));
+    // Lo que anotaba la versión anterior, campo por campo y en su orden.
+    const vieja = (o: object) => huellaDe(JSON.stringify(o));
+    const anterior = { id: p.id, folio: p.folio, nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno, edad: p.edad, comunidad: p.comunidad, consentimiento: p.consentimiento, creadaPor: p.creadaPor, creada: p.creada, idEira: 'X-1' };
+    expect(await otro.hget('huellas', `alta:${p.id}`)).toBe(vieja(anterior));
+    const c = act(p.id, { apellidoMaterno: 'Paz', idEira: 'X-3' }, 2);
+    await sync(c);
+    expect(await otro.get(`sync:envio:${c.llave}`)).toContain(`v2:${vieja({ pacienteId: p.id, campos: { apellidoMaterno: 'Paz', idEira: 'X-3' }, versionBase: 2, autor: 'enf-1' })}:`);
+
+    const antes = await foto();
+    const v1 = async (...eventos: Ev[]) => ((await (await post(coord, '/api/sync', { protocolo: 1, dispositivo: 'tel-1', eventos })).json()) as any).resultados.map((r: any) => r.estado);
+    expect(await sync(alta(p))).toMatchObject({ aplicados: 0, repetidos: 1 });
+    expect(await v1(alta({ ...resto, idExterno: 'X-1' }), alta({ ...resto, idExterno: 'X-1', edadEn: '2024-03-10' }), { ...c, actualizacion: { ...(c.actualizacion as object), campos: { apellidoMaterno: 'Paz', idExterno: 'X-3' } } })).toEqual(['repetido', 'repetido', 'repetido']);
+    expect(await foto()).toEqual(antes); // ni un rastro de «contenido distinto»
+    // Otra fecha sí es otro contenido.
+    await v1(alta({ ...resto, idExterno: 'X-1', edadEn: '2025-03-10' }));
+    expect(Object.keys((await foto()).huellas).filter((k) => k.startsWith('distinto:'))).toHaveLength(1);
   });
 });

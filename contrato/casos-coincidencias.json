@@ -50,6 +50,7 @@
     {"hoy": 2026, "paciente": {"nombre": "Leticia", "apellidoPaterno": "Ramírez"}, "esperado": ["ap:rami"]},
     {"hoy": 2026, "paciente": {"nombre": "Leticia", "apellidoPaterno": "de la O", "apellidoMaterno": "Paz", "edad": 40}, "esperado": ["ap:o", "am:pas", "ap-anio:o:1986"]},
     {"hoy": 2028, "paciente": {"nombre": "Leticia", "apellidoPaterno": "de la O", "apellidoMaterno": "Paz", "edad": 40}, "esperado": ["ap:o", "am:pas", "ap-anio:o:1988"]},
+    {"hoy": 2028, "paciente": {"nombre": "Leticia", "apellidoPaterno": "de la O", "apellidoMaterno": "Paz", "edad": 40, "edadEn": "2026-12-20"}, "esperado": ["ap:o", "am:pas", "ap-anio:o:1986"]},
     {"hoy": 2026, "paciente": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "nacimiento": "01/08/1986"}, "esperado": ["ap:rami"]}
   ],
   "comparar": [
@@ -294,19 +295,17 @@
     },
     {
       "id": "edad-dos-anios-despues-del-alta", "hoy": 2026,
-      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 47, "comunidad": "Tuxpan"},
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 47, "edadEn": "2024-06-15", "comunidad": "Tuxpan"},
       "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "nacimiento": "1977-08-01", "comunidad": "Tuxpan"},
-      "puntaje": 0.75, "posible": false,
-      "razones": ["nombre parecido", "apellido paterno parecido", "misma comunidad"],
-      "defecto": "La edad se guarda sin la fecha en que se tomó: el año de nacimiento se recorre cada año y la paciente deja de coincidir consigo misma."
+      "puntaje": 1, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma edad (±1 año)", "misma comunidad"]
     },
     {
       "id": "edad-contra-edad-dos-anios-despues", "hoy": 2026,
-      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 47, "comunidad": "Tuxpan"},
-      "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 49, "comunidad": "Tuxpan"},
-      "puntaje": 0.75, "posible": false,
-      "razones": ["nombre parecido", "apellido paterno parecido", "misma comunidad"],
-      "defecto": "El mismo defecto con dos edades: 47 dichos en 2024 y 49 dichos en 2026 son la misma señora."
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 47, "edadEn": "2024-06-15", "comunidad": "Tuxpan"},
+      "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 49, "edadEn": "2026-06-15", "comunidad": "Tuxpan"},
+      "puntaje": 1, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma edad (±1 año)", "misma comunidad"]
     }
   ]
 }

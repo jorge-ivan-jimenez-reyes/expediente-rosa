@@ -10,7 +10,7 @@ const completo = {
 };
 const paciente = {
   id: 'p-1', folio: 'F-1', nombre: 'Ana', apellidoPaterno: 'Robles', apellidoMaterno: 'Díaz', nacimiento: '1980-06-15', comunidad: 'Tuxpan', municipio: 'Tuxpan, Jalisco',
-  consentimiento: '2026-11-21', creadaPor: 'enf-1', creada: '2026-11-21', version: 1, campoNuevo: 'x',
+  consentimiento: '2026-11-21', consentimientoVersion: 'demo-1', firmaGuardada: true, creadaPor: 'enf-1', creada: '2026-11-21', version: 1, campoNuevo: 'x',
   estudios: [completo, { ...completo, id: 'e-2', tipo: 'mastografia' }], visitas: [{ id: 'v-1', pacienteId: 'p-1', fecha: '2026-11-21', comunidad: 'Tuxpan', registradaPor: 'enf-1' }],
 };
 
@@ -27,7 +27,12 @@ describe('vista por rol', () => {
       id: 'p-1', folio: 'F-1', nombre: 'Ana', apellidoPaterno: 'Robles', apellidoMaterno: 'Díaz', edad: 45, comunidad: 'Tuxpan', estudios: [pap],
     });
     expect(vista('patologia', 'paciente', paciente, '2026-06-15')).toMatchObject({ edad: 46 });
-    expect(vista('patologia', 'paciente', { ...paciente, edad: 50 })).toMatchObject({ edad: 50 });
+    // La edad que se muestra es la de hoy: manda la fecha de nacimiento y, si no hay, la registrada más los años que pasaron.
+    expect(vista('patologia', 'paciente', { ...paciente, edad: 50, edadEn: '2026-06-15' }, '2026-06-15')).toMatchObject({ edad: 46 });
+    const { nacimiento: ___, ...sinFecha } = paciente;
+    const vieja = vista('patologia', 'paciente', { ...sinFecha, edad: 50, edadEn: '2026-06-15' }, '2028-06-15');
+    expect(vieja.edad).toBe(52);
+    expect(vieja).not.toHaveProperty('edadEn');
     expect(vista('patologia', 'paciente', { id: 'p-1' })).toEqual({ id: 'p-1' });
   });
 

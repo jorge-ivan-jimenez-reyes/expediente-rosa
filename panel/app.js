@@ -1152,7 +1152,7 @@
     if (esTelefono(a)) return h('span', { class: 'autor telefono' }, `Teléfono ${a}`);
     return h('b', { class: 'autor', title: f.dispositivo && f.dispositivo !== a ? `Desde ${f.dispositivo}` : null }, a);
   }
-  const CAMPOS = { nombre: 'nombre', apellidoPaterno: 'apellido paterno', apellidoMaterno: 'apellido materno', nacimiento: 'fecha de nacimiento', edad: 'edad', comunidad: 'comunidad', municipio: 'municipio', entidadNacimiento: 'entidad de nacimiento', idEira: 'folio de la organización', telefono: 'teléfono', curp: 'CURP' };
+  const CAMPOS = { nombre: 'nombre', apellidoPaterno: 'apellido paterno', apellidoMaterno: 'apellido materno', nacimiento: 'fecha de nacimiento', edad: 'edad', comunidad: 'comunidad', municipio: 'municipio', entidadNacimiento: 'entidad de nacimiento', idExterno: 'folio de la organización', idEira: 'folio de la organización', edadEn: 'fecha de la edad', telefono: 'teléfono', curp: 'CURP' };
   const enLista = (xs) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} y ${xs[xs.length - 1]}`);
 
   // La frase de una fila. `ctx.folio(f)` pinta el folio de la paciente; `ctx.otra(f)` el de la otra ficha;
