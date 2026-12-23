@@ -75,22 +75,28 @@ struct ColaView: View {
     @ViewBuilder private var perdidos: some View {
         if !sync.perdidos.isEmpty {
             Tarjeta(espacio: Tema.Espacio.m) {
-                Text("El servidor ya no los tiene · \(sync.perdidos.count)").font(.seccion).accessibilityAddTraits(.isHeader)
-                Text("Se recuperó de un respaldo que no los traía. En este teléfono ya no está el resultado: hay que registrarlos otra vez.")
+                Text("El servidor los pudo perder · \(sync.perdidos.count)").font(.seccion).accessibilityAddTraits(.isHeader)
+                Text("Se recuperó de un respaldo. En este teléfono ya no está el resultado: hay que pedírselo a quien los capturó.")
                     .font(.nota).foregroundStyle(Tema.secundario)
                 ForEach(sync.perdidos) { r in
+                    let quien = sync.nombre(de: r) ?? "Paciente que no está en este teléfono"
                     Divider()
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(r.paciente).font(.cuerpo.weight(.semibold))
-                        Text("Estudio: \(r.estudio) · \(Fechas.dia(r.fecha, .dateTime.day().month(.abbreviated).year()))").font(.nota).foregroundStyle(Tema.secundario)
-                        Text("Lo capturó \(r.registradoPor)").font(.nota).foregroundStyle(Tema.secundario)
+                        Text(quien).font(.cuerpo.weight(.semibold))
+                        Group {
+                            Text("Estudio del \(Fechas.dia(r.fecha, .dateTime.day().month(.abbreviated).year()))")
+                            Text("Lo capturó \(r.capturo ?? "una cuenta que no se apuntó") y lo subió \(r.subio ?? "una cuenta que no se apuntó")")
+                            Text(r.enConflicto ? "Había chocado con otro estudio. Coordinación tiene que ver si sigue en Conflictos; si no está, hay que registrarlo otra vez."
+                                               : "El servidor ya no lo tiene. Hay que registrarlo otra vez.")
+                        }
+                        .font(.nota).foregroundStyle(Tema.secundario)
                     }
                     .accessibilityElement(children: .combine)
                     Button("Ya quedó avisado") {
                         do { try sync.darPorVisto(r) } catch { self.error = error.localizedDescription }
                     }
                     .buttonStyle(.borderless).font(.cuerpo.weight(.semibold)).tint(Tema.rosa).frame(minHeight: Tema.toque)
-                    .accessibilityHint("Quita de la lista el estudio de \(r.paciente)")
+                    .accessibilityHint("Quita de la lista el estudio de \(quien)")
                 }
             }
         }

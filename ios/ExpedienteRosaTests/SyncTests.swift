@@ -273,8 +273,7 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(recibo.id, e.id)
 
         // Como si el servidor se hubiera restaurado: a uno lo tiene y al otro no.
-        let otro = ReciboEstudio(de: EstudioDTO(id: UUID().uuidString, pacienteId: p.id, tipo: "papanicolaou", fecha: ISO.texto(.now), resultado: nil,
-                                                nota: nil, registradoPor: "medica"), paciente: "Eufrosina Prueba", fecha: .now)
+        let otro = ReciboEstudio(id: UUID().uuidString, pacienteId: p.id, fecha: .now, capturo: "medica", subio: "enfermera", enConflicto: false)
         ctx.insert(otro)
         try XCTUnwrap(try ctx.fetch(FetchDescriptor<EstadoSync>()).first).epoca = "otra"
         try ctx.save()

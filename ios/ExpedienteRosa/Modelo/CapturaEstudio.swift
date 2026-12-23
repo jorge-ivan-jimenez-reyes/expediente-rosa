@@ -14,8 +14,13 @@ struct CapturaEstudio: Equatable {
     private(set) var conducta: Conducta?
     var nota = ""
     private var origen: [Campo: Origen] = [:]
-    /// Lo que cada lectura puso en la nota, y el tipo que había antes de ella.
-    private var notaDe: [Fuente: String] = [:]
+    /// La nota sin lo leído, y lo que puso cada lectura. Si juntas ya no dan `nota`, alguien la cambió y toda es suya.
+    private var escrito = ""
+    private var leidas: [Leida] = []
+    private struct Leida: Equatable { var de: Fuente; var texto: String }
+    private var notaArmada: String { ([escrito] + leidas.map(\.texto)).filter { !$0.limpio.isEmpty }.joined(separator: "\n") }
+    private static let conserva = "la nota conserva lo que se había leído antes, porque alguien la cambió"
+    /// El tipo que había antes de cada lectura.
     private var tipoAntes: [Fuente: TipoEstudio] = [:]
     private var dudas: [Fuente: [String]] = [:]
     private var avisos: [String] = []
@@ -85,7 +90,7 @@ struct CapturaEstudio: Equatable {
 
     /// Reemplaza todo lo que había propuesto la lectura anterior de la misma fuente.
     mutating func aplicar(_ r: EstudioLeido, de f: Fuente) {
-        avisos = []
+        avisos.removeAll { $0 != Self.conserva }
         retirar(f)
         dudas[f] = r.porRevisar
         if let t = r.tipo, t != tipo {
@@ -97,7 +102,11 @@ struct CapturaEstudio: Equatable {
         if r.referida { proponer(conducta: .referencia, .leido(f)) }
         if let x = r.resultado { proponer(resultado: x, .leido(f)) }
         if r.contradice, origen[.resultado] != .mano { resultado = .pendiente; origen[.resultado] = nil }
-        if let n = r.nota { nota = nota.limpio.isEmpty ? n : nota + "\n" + n; notaDe[f] = n }
+        if let n = r.nota {
+            if nota != notaArmada { escrito = nota; leidas = [] }
+            leidas.append(Leida(de: f, texto: n))
+            nota = notaArmada
+        }
     }
 
     // MARK: Internos
@@ -141,17 +150,14 @@ struct CapturaEstudio: Equatable {
     private mutating func retirar(_ f: Fuente) {
         let suyo = Origen.leido(f)
         dudas[f] = nil
-        if let n = notaDe[f] {
-            // Solo sus renglones, y los últimos: antes o en medio puede haber algo igual escrito a mano.
-            var renglones = "\n" + nota + "\n"
-            if let suyos = renglones.range(of: "\n" + n + "\n", options: [.backwards, .literal]) {
-                renglones.replaceSubrange(suyos, with: "\n")
-                nota = renglones.limpio
-                notaDe[f] = nil
-            } else if nota.contains(n) {
-                avisar("la nota conserva lo que se había leído antes, porque se escribió en el mismo renglón")
+        if leidas.contains(where: { $0.de == f }) {
+            // Solo si nadie tocó la nota se sabe cuáles renglones son suyos.
+            if nota == notaArmada {
+                leidas.removeAll { $0.de == f }
+                nota = notaArmada
             } else {
-                notaDe[f] = nil
+                escrito = nota; leidas = []
+                avisar(Self.conserva)
             }
         }
         if origen[.clasificacion] == suyo { clasificacion = ""; origen[.clasificacion] = nil; quitarPropuesto() }

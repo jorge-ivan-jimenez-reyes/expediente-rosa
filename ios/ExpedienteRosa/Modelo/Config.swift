@@ -32,6 +32,8 @@ enum Config {
     /// Esta cuenta no puede ver resultados, así que tampoco se le quedan guardados.
     static var sinResultados: Bool { UserDefaults.standard.string(forKey: "rol") == Rol.enfermeria.rawValue }
 
+    static var coordina: Bool { UserDefaults.standard.string(forKey: "rol") == Rol.coordinadora.rawValue }
+
     /// Quién captura, para la bitácora: «Rocío (Enfermería)». Sin nombre: «Enfermería · a1b2».
     static var autor: String {
         let d = UserDefaults.standard

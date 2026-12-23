@@ -91,7 +91,7 @@ struct JornadaView: View {
             }
             if sync.colaAtorada { atorada }
             if !sync.perdidos.isEmpty {
-                Label(sync.perdidos.count == 1 ? "El servidor perdió 1 estudio que hay que registrar otra vez" : "El servidor perdió \(sync.perdidos.count) estudios que hay que registrar otra vez",
+                Label(sync.perdidos.count == 1 ? "El servidor pudo perder 1 estudio. Hay que revisarlo" : "El servidor pudo perder \(sync.perdidos.count) estudios. Hay que revisarlos",
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.nota).foregroundStyle(Tema.rojo)
             }

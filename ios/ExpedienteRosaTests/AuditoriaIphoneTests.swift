@@ -443,10 +443,11 @@ extension AuditoriaIphoneTests {
         let s = try telefono()
         _ = try await subidoPorEnfermeria(s)
         let r = try XCTUnwrap(try recibos(s).first)
-        XCTAssertEqual(r.id, try estudios(s).first?.id); XCTAssertEqual(r.pacienteId, "p-1"); XCTAssertEqual(r.paciente, "María Zacarías")
-        XCTAssertEqual(r.registradoPor, "medica-1 (Médico)")
-        let todo = Mirror(reflecting: r).children.map { "\($0.value)" }.joined()
-        for x in ["HSIL", "anormal", "lesión", "referencia"] { XCTAssertFalse(todo.contains(x)) }
+        XCTAssertEqual(r.id, try estudios(s).first?.id); XCTAssertEqual(r.pacienteId, "p-1")
+        XCTAssertEqual(r.capturo, "medica-1"); XCTAssertEqual(r.subio, "enf-1"); XCTAssertFalse(r.enConflicto)
+        // Los campos que tiene, no lo que enseña `Mirror`: de un modelo de SwiftData no enseña ningún valor.
+        XCTAssertEqual(Set(try XCTUnwrap(Schema(Esquema.modelos).entitiesByName["ReciboEstudio"]).attributes.map(\.name)),
+                       ["id", "pacienteId", "fecha", "capturo", "subio", "confirmadoEn", "enConflicto", "porRevisar", "falta"])
         XCTAssertTrue(s.perdidos.isEmpty)
     }
 
@@ -457,7 +458,8 @@ extension AuditoriaIphoneTests {
         servidor.restaurar(respaldo)
         try await s.sincronizar()
         XCTAssertEqual(s.perdidos.map(\.pacienteId), ["p-1"])
-        XCTAssertTrue(s.aviso?.contains("Papanicolaou de María Zacarías") == true, s.aviso ?? "sin aviso")
+        XCTAssertTrue(s.aviso?.contains("1 estudio que salió de este teléfono") == true, s.aviso ?? "sin aviso")
+        XCTAssertFalse(s.aviso?.contains("María") == true)
         s.aviso = nil
         try recibos(s).first?.confirmadoEn = .distantPast
         try s.contexto.save()
@@ -673,7 +675,8 @@ extension AuditoriaIphoneTests {
         c.aplicar(EstudioLeido(nota: "dolor"), de: .dictado)
         c.nota += "\nmucho dolor"
         c.aplicar(EstudioLeido(nota: "otra"), de: .dictado)
-        XCTAssertEqual(c.nota, "dolor\nmucho dolor\notra")
+        XCTAssertEqual(c.nota, "dolor\ndolor\nmucho dolor\notra", "alguien la tocó: no se borra nada")
+        XCTAssertFalse(c.porRevisar.isEmpty)
     }
 
     /// Si la persona siguió escribiendo en ese renglón ya es suyo: se queda y se le avisa.
@@ -693,11 +696,11 @@ extension AuditoriaIphoneTests {
         func buscada(_ nombre: String = "Ana", _ paterno: String = "Ficticia", edad: String? = nil, comunidad: String = "Prueba") -> NuevaPaciente {
             hoja.completar(NuevaPaciente(nombre: nombre, apellidoPaterno: paterno, edad: Int(edad ?? hoja.edad), comunidad: comunidad))
         }
-        let alta = DatosAlta(buscada("Anna")).paciente   // corregir una letra no la hace otra
+        let alta = DatosAlta(buscada()).paciente
         XCTAssertEqual(alta.nacimiento, "1980-05-01"); XCTAssertNil(alta.edad); XCTAssertEqual(alta.municipio, "Tonila")
         XCTAssertNil(buscada(edad: "30").nacimiento, "la edad que se escribió manda")
         XCTAssertEqual(buscada(edad: "30").edad, 30)
-        XCTAssertNil(buscada("Berta", "Otra").nacimiento, "ya es otra persona"); XCTAssertNil(buscada("Berta", "Otra").municipio)
+        for otra in [buscada("Berta", "Otra"), buscada("Anna"), buscada("Ana", "Otra")] { XCTAssertNil(otra.nacimiento, "ya puede ser otra persona"); XCTAssertNil(otra.municipio) }
         XCTAssertNil(buscada(comunidad: "Otra").municipio, "el municipio era de la otra comunidad")
     }
 }

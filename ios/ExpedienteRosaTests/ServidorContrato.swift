@@ -90,7 +90,7 @@ final class ServidorContrato: @unchecked Sendable {
         var p = p
         let suyos = { (tipo: String) in
             self.base.registros.values.filter { $0["pacienteId"] as? String == p["id"] as? String && $0["_tipo"] as? String == tipo }
-                .map { r in r.filter { $0.key != "_tipo" } }.sorted { ($0["id"] as! String) < ($1["id"] as! String) }
+                .map { r in r.filter { !$0.key.hasPrefix("_") } }.sorted { ($0["id"] as! String) < ($1["id"] as! String) }
         }
         p["estudios"] = suyos("estudio"); p["visitas"] = suyos("visita")
         return p
@@ -135,9 +135,13 @@ final class ServidorContrato: @unchecked Sendable {
                     p["version"] = (p["version"] as! Int) + 1
                     base.pacientes[id] = p
                 }
+            } else if let ya = base.registros[dato["id"] as! String] {
+                // El mismo id con otro contenido no reemplaza al que estaba.
+                if ya["_contenido"] as? String == contenido { r["estado"] = "repetido" } else { r.merge(conflicto()) { $1 } }
             } else {
                 var x = dato
                 x["_tipo"] = tipo
+                x["_contenido"] = contenido
                 if r["redirigidoA"] != nil { x["fichaOriginal"] = x["pacienteId"]; x["pacienteId"] = id }
                 base.registros[dato["id"] as! String] = x
             }

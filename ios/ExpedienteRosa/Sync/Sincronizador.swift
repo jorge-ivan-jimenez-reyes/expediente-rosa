@@ -38,8 +38,11 @@ final class Sincronizador {
     private(set) var fallaEnvio: ErrorSync?
     /// Lo que el servidor no ha aceptado. Sigue guardado; se corrige, se reintenta o se descarta en `ColaView`.
     private(set) var rechazados: [EnCola] = []
-    /// Estudios que salieron de aquí, el servidor perdió al restaurarse y ya no se pueden volver a mandar.
-    private(set) var perdidos: [ReciboEstudio] = []
+    /// Estudios que salieron de aquí, el servidor perdió al restaurarse y ya no se pueden volver a mandar. Solo los de
+    /// esta cuenta, o todos si es de coordinación, y ninguno mientras falte preguntar si está.
+    var perdidos: [ReciboEstudio] { recibosQueFaltan.filter(meToca) }
+    private var recibosQueFaltan: [ReciboEstudio] = []
+    private func meToca(_ r: ReciboEstudio) -> Bool { r.falta && !r.porRevisar && r.puedeVerlo(Config.login, coordina: Config.coordina) }
     /// Sube cada vez que cambia la cola, para que las pantallas la vuelvan a leer.
     private(set) var cambiosCola = 0
     /// Por qué no se pudieron bajar las uniones y separaciones. nil si salió bien.
@@ -158,7 +161,7 @@ final class Sincronizador {
         guard !colaSinLeer else { return }
         pendientes = n
         rechazados = repositorioDeLectura.cola(soloRechazados: true)
-        perdidos = (try? contexto.fetch(FetchDescriptor<ReciboEstudio>(predicate: #Predicate { $0.falta }, sortBy: [SortDescriptor(\.fecha)]))) ?? perdidos
+        recibosQueFaltan = (try? contexto.fetch(FetchDescriptor<ReciboEstudio>(predicate: #Predicate { $0.falta }, sortBy: [SortDescriptor(\.fecha)]))) ?? recibosQueFaltan
     }
 
     /// Sin `alCambiar`: leer la cola no la cambia.
@@ -631,19 +634,19 @@ final class Sincronizador {
                 }
             }
             ev?.antes = nil
-            if let e = dto.estudio, let ev, Config.sinResultados { try olvidarLoClinico(de: e, ev) }
+            if let e = dto.estudio, let ev, Config.sinResultados { try olvidarLoClinico(de: e, ev, enConflicto: x.estado == .conflicto) }
         }
         return (suma, rechazados)
     }
 
     /// Enfermería subió un estudio que capturó alguien más: ya llegó, así que aquí no se queda lo que no puede ver.
-    private func olvidarLoClinico(de e: EstudioDTO, _ ev: EventoPendiente) throws {
+    private func olvidarLoClinico(de e: EstudioDTO, _ ev: EventoPendiente, enConflicto: Bool) throws {
         let id = e.id
         for local in try contexto.fetch(FetchDescriptor<Estudio>(predicate: #Predicate { $0.id == id })) { local.quitarLoClinico() }
         let trae = e.nota != nil || e.clasificacion != nil || e.conducta != nil || (e.resultado ?? "pendiente") != "pendiente"
         guard ev.original != nil || (trae && !repositorioDeLectura.esMio(ev, autor: e.registradoPor)) else { return }
-        let quien = try uniones.ficha(e.pacienteId)?.nombreCompleto ?? "Sin nombre"
-        contexto.insert(ReciboEstudio(de: e, paciente: quien, fecha: Fechas.leer(e.fecha) ?? ev.creado))
+        contexto.insert(ReciboEstudio(id: e.id, pacienteId: e.pacienteId, fecha: Fechas.leer(e.fecha) ?? ev.creado,
+                                      capturo: ev.login, subio: Config.login, enConflicto: enConflicto))
         contexto.delete(ev)
     }
 
@@ -802,26 +805,31 @@ final class Sincronizador {
     }
 
     /// De lo que ya no se puede volver a mandar, pregunta si el servidor lo conserva después de restaurarse. Lo que no
-    /// esté se avisa una vez y se queda a la vista. Si no se puede preguntar, se intenta en la siguiente.
+    /// esté se avisa una vez y se queda a la vista. Lo que no se pueda preguntar se intenta en la siguiente.
     private func revisarRecibos() async {
         let sesion = api.token(), base = cambioDeBase
-        var faltan: [String] = []
-        defer { if !faltan.isEmpty { aviso = [aviso, Self.perdio(faltan)].compactMap { $0 }.joined(separator: "\n\n") } }
+        var faltan = 0
+        defer { if faltan > 0 { aviso = [aviso, Self.perdio(faltan)].compactMap { $0 }.joined(separator: "\n\n") } }
+        let revisar: [(id: String, paciente: String, enConflicto: Bool)]
         do {
-            let revisar = try contexto.fetch(FetchDescriptor<ReciboEstudio>(predicate: #Predicate { $0.porRevisar || $0.falta }, sortBy: [SortDescriptor(\.fecha)]))
-                .map { (id: $0.id, paciente: $0.pacienteId) }
-            for (id, paciente) in revisar {
-                let esta = try await tiene(estudio: id, de: paciente)
+            revisar = try contexto.fetch(FetchDescriptor<ReciboEstudio>(predicate: #Predicate { $0.porRevisar || $0.falta }, sortBy: [SortDescriptor(\.fecha)]))
+                .map { ($0.id, $0.pacienteId, $0.enConflicto) }
+        } catch { fallaDecisiones = error.localizedDescription; return }
+        for (id, paciente, enConflicto) in revisar {
+            do {
+                // Del que chocó, el servidor tiene otro con el mismo id: encontrarlo no dice que siga la propuesta.
+                let esta = enConflicto ? false : try await tiene(estudio: id, de: paciente)
                 guard api.token() == sesion, cambioDeBase == base else { return }
                 // Mientras contestaba pudieron darlo por visto.
                 guard let r = try contexto.fetch(FetchDescriptor<ReciboEstudio>(predicate: #Predicate { $0.id == id })).first else { continue }
                 let nuevo = !esta && !r.falta
                 r.falta = !esta; r.porRevisar = false
                 try guardar()
-                if nuevo { faltan.append("\(r.estudio) de \(r.paciente)") }
+                if nuevo, meToca(r) { faltan += 1 }
+            } catch {
+                fallaDecisiones = error.localizedDescription
+                guard api.token() == sesion, enLinea else { return }
             }
-        } catch {
-            fallaDecisiones = error.localizedDescription
         }
     }
 
@@ -835,10 +843,9 @@ final class Sincronizador {
         return false
     }
 
-    private static func perdio(_ r: [String]) -> String {
-        "El servidor ya no tiene " + (r.count == 1 ? "un estudio que salió" : "\(r.count) estudios que salieron") + " de este teléfono: "
-            + r.prefix(3).joined(separator: ", ") + (r.count > 3 ? " y \(r.count - 3) más" : "")
-            + ". Aquí ya no está el resultado. Avísale a quien lo capturó para que lo registre otra vez. Queda anotado en «Por mandar»."
+    private static func perdio(_ n: Int) -> String {
+        "Al recuperarse, el servidor pudo perder " + (n == 1 ? "1 estudio que salió" : "\(n) estudios que salieron")
+            + " de este teléfono. Aquí ya no está el resultado. En «Por mandar» dice " + (n == 1 ? "cuál" : "cuáles") + " y qué hacer."
     }
 
     /// Lo confirmado hace más de 7 días ya no hace falta, ni la copia local de su firma. Se llama solo después de ver
@@ -930,12 +937,13 @@ final class Sincronizador {
     private func empezarCon(_ servidor: String) throws {
         let e = try estado()
         e.servidor = servidor; e.epoca = nil; e.cursor = nil; e.comunidades = [:]; e.organizacion = nil; e.logo = nil; e.pares = nil
-        for r in try contexto.fetch(FetchDescriptor<ReciboEstudio>(predicate: #Predicate { !$0.falta })) { contexto.delete(r) }
+        for r in try contexto.fetch(FetchDescriptor<ReciboEstudio>()) { contexto.delete(r) }
         try guardar()
         servidorAjeno = nil
         organizacion = .neutra; logo = nil
         jornadas = []; preparacion = [:]; errorJornadas = nil
         guardarJornadas()
+        actualizarPendientes()
     }
 
     /// Cambia de servidor y sale de la cuenta: hay que entrar en el nuevo. Con registros sin mandar no se puede.
@@ -1038,8 +1046,12 @@ final class Sincronizador {
         actualizarPendientes()
     }
 
+    /// De quién es, solo si su ficha ya está en este teléfono: el recibo no guarda el nombre.
+    func nombre(de r: ReciboEstudio) -> String? { try? uniones.viva(de: r.pacienteId)?.nombreCompleto }
+
     /// Alguien ya se encargó: deja de avisarse.
     func darPorVisto(_ r: ReciboEstudio) throws {
+        guard meToca(r) else { throw ErrorSync.rechazado(403, "") }
         contexto.delete(r)
         try guardar()
         actualizarPendientes()

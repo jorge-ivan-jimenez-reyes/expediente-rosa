@@ -37,9 +37,11 @@ struct DatosHoja: Equatable {
         edad = (p.edad ?? Edad.mostrada(nacimiento: p.nacimiento, edad: nil, edadEn: nil)).map(String.init) ?? ""
     }
 
-    /// Lo que se buscó, con lo que además decía la hoja. Lo que se cambió a mano manda, y si ya es otra persona no pasa nada.
+    /// Lo que se buscó, con lo que además decía la hoja. Lo que se cambió a mano manda, y con otro nombre o apellido no pasa
+    /// nada: una hermana comparte casi todo.
     func completar(_ buscada: NuevaPaciente) -> NuevaPaciente {
-        guard buscada.nombre.limpio == nombre.limpio || buscada.apellidoPaterno.limpio == paterno.limpio else { return buscada }
+        guard buscada.nombre.limpio == nombre.limpio, buscada.apellidoPaterno.limpio == paterno.limpio,
+              (buscada.apellidoMaterno ?? "").limpio == materno.limpio else { return buscada }
         var p = buscada
         if p.edad.map(String.init) ?? "" == edad { p.nacimiento = nacimiento }
         if p.comunidad.limpio == comunidad.limpio || comunidad.limpio.isEmpty { p.municipio = municipio }

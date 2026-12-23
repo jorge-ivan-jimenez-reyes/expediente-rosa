@@ -226,27 +226,33 @@ final class EventoPendiente {
 }
 
 /// Queda en lugar de un estudio que subió una cuenta que no puede ver resultados: ese ya no se puede volver a mandar
-/// desde aquí. Sin nada clínico: solo sirve para saber si el servidor lo perdió al restaurar un respaldo.
+/// desde aquí. Sin nombre, tipo ni nada clínico: solo sirve para saber si el servidor lo perdió al restaurar un respaldo.
 @Model
 final class ReciboEstudio {
     @Attribute(.unique) var id: String   // el del estudio
     var pacienteId: String
-    var paciente: String                 // su nombre: la ficha se borra del teléfono al salir
-    var tipoRaw: String
     var fecha: Date
-    var registradoPor: String
+    /// Las cuentas de quien lo capturó y de quien lo subió. nil en los de antes de esta versión: los ve coordinación.
+    var capturo: String?
+    var subio: String?
     var confirmadoEn: Date
+    /// Lo que llegó fue una propuesta que chocó con otro registro. Que ese otro exista no dice nada de esta.
+    var enConflicto: Bool = false
     /// El servidor se restauró y todavía no se le ha preguntado si lo tiene.
     var porRevisar: Bool = false
     /// Ya se le preguntó y no lo tiene. No se borra hasta que aparezca o alguien lo dé por visto.
     var falta: Bool = false
 
-    init(de e: EstudioDTO, paciente: String, fecha: Date, confirmadoEn: Date = .now) {
-        id = e.id; pacienteId = e.pacienteId; self.paciente = paciente; tipoRaw = e.tipo
-        self.fecha = fecha; registradoPor = e.registradoPor; self.confirmadoEn = confirmadoEn
+    init(id: String, pacienteId: String, fecha: Date, capturo: String?, subio: String?, enConflicto: Bool, confirmadoEn: Date = .now) {
+        self.id = id; self.pacienteId = pacienteId; self.fecha = fecha; self.capturo = capturo; self.subio = subio
+        self.enConflicto = enConflicto; self.confirmadoEn = confirmadoEn
     }
 
-    var estudio: String { TipoEstudio(rawValue: tipoRaw)?.nombre ?? tipoRaw.capitalizandoPrimera }
+    /// Quien lo capturó, quien lo subió o coordinación.
+    func puedeVerlo(_ login: String?, coordina: Bool) -> Bool {
+        guard let login else { return false }
+        return coordina || login == capturo || login == subio
+    }
 }
 
 /// Lo que el teléfono sabe del servidor. Un solo renglón, en el mismo archivo que las pacientes para que el cursor
