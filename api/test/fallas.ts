@@ -46,7 +46,7 @@ export function inyectar(valkey: Valkey, otro: Valkey) {
   async function foto() {
     const out: Record<string, unknown> = {};
     for (const k of (await otro.keys('*')).sort()) {
-      if (/^(usuario|sesion|dispositivo|limite):/.test(k)) continue; // de quien entra, no del evento
+      if (/^(usuario|sesion|dispositivo|limite):|^epoca$/.test(k)) continue; // de quien entra o de la base, no del evento
       const t = await otro.type(k);
       if (t === 'string') out[k] = await otro.get(k);
       else if (t === 'hash') out[k] = Object.fromEntries(Object.entries(await otro.hgetallBuffer(k)).map(([c, v]) => [c, c === 'v' ? v.toString('hex') : v.toString()]).sort());

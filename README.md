@@ -199,7 +199,8 @@ Todo va bajo `/api`. El detalle de cada respuesta está en [`SPEC.md`](SPEC.md#e
 | `GET /pacientes?comunidad=` · `GET /pacientes/:id` | «Bajar» antes de salir; una paciente con visitas y estudios |
 | `GET /buscar?nombre=&apellidoPaterno=&edad=&comunidad=` | Coincidencias con puntaje y razones (valkey-search o sets por bloque) |
 | `GET /duplicados` · `POST /duplicados/resolver` | Cola de posibles duplicados; unir o separar |
-| `GET /conflictos` · `POST /conflictos/:id/resolver` | Cambios hechos sobre una versión vieja de la ficha |
+| `GET /conflictos` · `POST /conflictos/:id/resolver` | Lo que chocó: cambios sobre una versión vieja, o el mismo registro con otro contenido |
+| `GET /decisiones` | Uniones y separaciones en orden, para los teléfonos |
 | `GET /seguimiento` · `POST /seguimiento/:id/atendido` | Anormales pendientes, vencidos primero; a enfermería, todo lo que falta avisar |
 | `GET /patologia` · `POST /estudios/:id/interpretacion` · `POST /estudios/:id/avisado` | Papanicolaous por interpretar, resultado Bethesda y aviso a la paciente |
 | `GET /resumen?estado=&comunidad=` | Personas, estudios y anormales por estado y comunidad |

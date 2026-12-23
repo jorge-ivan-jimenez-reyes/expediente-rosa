@@ -99,13 +99,14 @@ Si la ficha nombrada ya se unió, un campo se aplica en la viva solo si la viva 
 
 ### Uniones y separaciones
 
-`GET /decisiones?desde=<cursor>&limite=500` (enfermería, médico y coordinación) → `{ epoca, decisiones: [{ cursor, tipo: 'unir' | 'separar', a, b, cuando }], cursor, hayMas }`, de la más vieja a la más nueva. Sin `desde`, desde el principio. En `unir` queda `a`. Solo trae ids. La decisión y su renglón en esta lista se escriben juntos o no se escriben. `cursor` es opaco; si la lista viene vacía, es el mismo `desde`.
+`GET /decisiones?desde=<cursor>&limite=500` (enfermería, médico y coordinación) → `{ epoca, decisiones: [{ cursor, tipo: 'unir' | 'separar', a, b, cuando }], cursor, hayMas }`, de la más vieja a la más nueva. Sin `desde`, desde el principio. En `unir` queda `a`. Solo trae ids. La decisión y su renglón en esta lista se escriben juntos o no se escriben. `cursor` es opaco; si la lista viene vacía, es el mismo `desde`. Un `desde` que no es un cursor válido, o que va más allá del último renglón, contesta 400 `{ error, reiniciar: true }`: el cliente olvida el cursor y empieza de cero.
 
 El cliente, en cada sincronización, pide desde su último cursor y aplica las que tocan fichas que tiene:
 
 - `unir`: `b` apunta a `a`; sus estudios, visitas y lo que siga en la cola se ven en `a`. Lo que está en la cola viaja con su id original: el servidor redirige. Si no tiene `a`, la pide con `GET /pacientes/:id`.
 - `separar`: el par deja de proponerse.
 - El cursor se guarda en la misma transacción que las decisiones aplicadas. Aplicar dos veces la misma no cambia nada.
+- Si llega un `tipo` que el cliente no conoce, no avanza el cursor y pide actualizar la app.
 - Si una decisión tomada en el teléfono choca con la del servidor, vale la del servidor y se avisa a quien la tomó.
 
 Al unir, cada estudio, visita y consentimiento que se mueve guarda `fichaOriginal`, para que una unión equivocada se pueda deshacer.
@@ -118,6 +119,8 @@ Al unir, cada estudio, visita y consentimiento que se mueve guarda `fichaOrigina
 - Si `epoca` cambia, vuelve a poner esos eventos en la cola, olvida su cursor y sus `ETag`, y baja todo de nuevo. El servidor contesta `repetido` a lo que sí tenía.
 - Mientras quede algo en la cola no borra ninguna ficha porque el servidor no la conozca.
 - Al salir de la cuenta los confirmados se borran con lo demás.
+
+Valkey: llave `epoca`, un UUID. La API lo crea al arrancar si falta y lo lee en cada respuesta; quien restaura un respaldo tiene que poner otro.
 
 ### Consentimiento
 
@@ -156,9 +159,10 @@ Sesión: `POST /sesion` con `{ usuario, contrasena }` → `{ token, cuenta: { lo
 
 | Método y ruta | Devuelve |
 |---|---|
-| `POST /sync` | Con `protocolo: 1`, `{ protocolo, resultados[], posiblesDuplicados[] }`: ver «Protocolo 1». Sin él, `{ aplicados, repetidos, posiblesDuplicados[], conflictos[] }`, para la app ya instalada |
+| `POST /sync` | Con `protocolo: 1`, `{ protocolo, epoca, resultados[], posiblesDuplicados[] }`: ver «Protocolo 1». Sin él, `{ aplicados, repetidos, posiblesDuplicados[], conflictos[] }`, para la app ya instalada |
 | `GET /pacientes?comunidad=` · `GET /pacientes/:id` | Paciente(s) con `estudios[]` (nota y consentimiento ya descifrados), según el rol. La lista sin `comunidad`, o con puros espacios, responde 400 `{ error }` a enfermería y médico; coordinación recibe todas |
 | `GET /duplicados` · `POST /duplicados/resolver` | Cola de pares `{ llave, puntaje, razones, a, b }` · `{ ok }`. Body `{ a, b, decision: 'unir' \| 'separar' }`; al unir queda `a`. 400 si son la misma, 404 si alguna no existe, 409 si `a` ya se unió a otra o `b` a una distinta, si se quiere unir un par que alguien ya marcó como distinto y no volvió a la cola, o separar uno que ya se unió; repetir la misma decisión responde 200 y no cambia nada. Detalle en «Unir dos fichas» |
+| `GET /decisiones?desde=&limite=500` | Ver «Uniones y separaciones». 400 si `limite` no va de 1 a 500. Lo distinto de `b` lo hereda `a` al unirlas, y sale como otro `separar`, salvo que ese par siga en la cola. Valkey: stream `decisiones`. Al arrancar por primera vez se llena con las decisiones anteriores, con la fecha de la bitácora o, si no está ahí, la de ese arranque |
 | `GET /seguimiento?comunidad=` | Estudios `anormal` sin atender, vencidos primero: `[{ estudioId, tipo, fecha, fechaLimite, vencido, diasRestantes, paciente{id, folio, nombre, apellidos, comunidad} }]`. Límite = fecha del estudio + 15 días. Valkey: sorted set `seguimiento`. Enfermería recibe otra lista: todos los estudios `interpretado` sin avisar, normales y anormales, por fecha de toma: `[{ estudioId, tipo, fecha, etapa, paciente }]` |
 | `POST /seguimiento/:estudioId/atendido` | `{ ok }` y lo saca de la lista; 404 si no estaba |
 | `GET /jornada/:comunidad?dia=AAAA-MM-DD` | Conteo del día (CDMX): `{ comunidad, dia, altas, estudios, porTipo{…}, anormales, duplicados }`. Enfermería no recibe `anormales`. Valkey: hash `jornada:<comunidad>:<día>` |
@@ -166,8 +170,8 @@ Sesión: `POST /sesion` con `{ usuario, contrasena }` → `{ token, cuenta: { lo
 | `GET /buscar?nombre=&apellidoPaterno=&apellidoMaterno=&edad=&nacimiento=&comunidad=&k=10` | `{ motor: 'valkey-search' \| 'bloques', resultados: [{ paciente, puntaje, razones, posible, distancia? }] }`. Con `valkey-bundle` (demo) usa KNN de valkey-search; si no (producción), los sets de bloque |
 | `GET /estadisticas` | `{ pacientes, duplicadosPendientes, eventos, seguimientoPendiente, seguimientoVencido }` |
 | `GET /salud` | `{ ok, valkey, cifrado }` |
-| `GET /conflictos` | (Reto 1) Actualizaciones que no se aplicaron, más viejas primero: `[{ id, pacienteId, autor, dispositivo, creado, motivo: 'version-distinta' \| 'paciente-no-existe', versionBase, versionActual, campos: [{ campo, propuesto, actual, alRecibir }], paciente{id, folio, nombre, apellidoPaterno, apellidoMaterno, comunidad} }]`. Valkey: hash `conflicto:<id>` + sorted set `conflictos` (score = fecha) |
-| `POST /conflictos/:id/resolver` | (Reto 1) Body `{ decision: 'aceptar' \| 'rechazar', autor? }` → `{ ok, version? }`. Aceptar aplica lo propuesto encima de lo actual y sube `version`; 404 si ya no está pendiente; 409 si la paciente no existe |
+| `GET /conflictos` | Lo que no se aplicó, más viejo primero: `[{ id, tipo, pacienteId, autor, dispositivo, creado, motivo: 'version-distinta' \| 'paciente-no-existe' \| 'contenido-distinto' \| 'ficha-unida', versionBase, versionActual, campos: [{ campo, propuesto, actual, alRecibir }], paciente{id, folio, nombre, apellidoPaterno, apellidoMaterno, comunidad} }]`. En un alta, `campos` trae los que se pueden corregir y eran distintos al llegar; como puede quedar vacío (cambió el folio, por ejemplo), también trae `propuesto` y `actual` completos. En lo que no es corrección, `versionBase` es 0. `propuesto` es `null` si está cifrado con otra `CLAVE_DATOS`. Valkey: hash `conflicto:<id>`, con lo propuesto y lo que había, cifrados salvo en una corrección, + sorted set `conflictos` (score = fecha) |
+| `POST /conflictos/:id/resolver` | Body `{ decision: 'aceptar' \| 'rechazar' }` → `{ ok, version? }`. Lo que cambia, la bitácora y el cierre entran juntos. Aceptar campos los pone encima de lo actual y sube `version`; aceptar un estudio o una visita lo agrega con el id del conflicto, y con las reglas del rol que lo subió (ver «Qué se acepta de un teléfono»). El conflicto resuelto no caduca. 404 si ya no está pendiente; 409 si la paciente no existe; 503 si la `CLAVE_DATOS` actual no puede abrir lo propuesto |
 | `GET /bitacora?limite=50&pacienteId=` | (Reto 1) Stream `eventos` con XREVRANGE, más nuevo primero (limite 1–500): `[{ id, cuando, tipo, autor, dispositivo, pacienteId, otraPacienteId?, estudioId?, visitaId?, conflictoId?, campos?, version?, sincronizo? }]`. En lo que llegó por `/sync`, `autor` es quien capturó según el teléfono y `sincronizo` el login de la cuenta que lo subió. `tipo`: alta, estudio, visita, actualizacion, conflicto, conflicto-aceptar, conflicto-rechazar, duplicado-unir, duplicado-separar, seguimiento-atendido. Sin datos clínicos: ni resultados, ni clasificación, ni notas, ni valores de campos (solo sus nombres) |
 
 Cifrado en reposo: `consentimiento` y `nota` van con AES-256-GCM si hay `CLAVE_DATOS` (32 bytes base64); sin ella se guardan en claro y la API lo avisa en el log. La nota que queda en `declarado` se cifra igual.
@@ -196,7 +200,7 @@ Enfermería puede marcar el aviso con `POST /estudios/:id/avisado`; la respuesta
 - **Papanicolaou de médico o coordinación:** con resultado, por ejemplo de una hoja anterior, se acepta. `interpretado` o `avisado` sin resultado va a la cola de patología.
 - **Los demás estudios subidos por enfermería** conservan su resultado: el teléfono puede ser compartido con el médico.
 
-Cola, seguimiento, contadores y tablero salen del estudio ya ajustado. Un reenvío se reconoce por lo que se recibió, así que cuenta como repetido aunque lo suba otra cuenta.
+Cola, seguimiento, contadores y tablero salen del estudio ya ajustado. Un reenvío se reconoce por la huella de lo que se recibió, así que cuenta como repetido aunque lo suba otra cuenta. Si se guardó antes de que hubiera huellas, se compara con lo guardado, y ante la duda queda en conflicto. Sin `protocolo`, lo mismo con otro contenido también queda en conflicto: cuenta en `repetidos` y sale en `conflictos`.
 
 ### Protocolo 1
 
@@ -214,8 +218,8 @@ Unir `b` en `a` es un solo script: pasan a `a` los estudios, las visitas, el seg
 
 Los teléfonos pueden seguir mandando cosas con el id de `b`. Todo va a la ficha viva, siguiendo `fusionadaEn` hasta la última:
 
-- **Estudios y visitas** se guardan con el `pacienteId` de la ficha viva y cuentan en su comunidad.
-- **Correcciones:** `versionBase` se compara con la versión de `b`, que es la que el teléfono conoce. Si coincide, los campos se aplican en la viva y sube la versión de las dos. Si no, queda un conflicto sobre la viva. `conflictos` en la respuesta de `/sync` conserva el `pacienteId` que mandó el teléfono.
+- **Estudios y visitas** se guardan con el `pacienteId` de la ficha viva y cuentan en su comunidad. Como los que se mueven al unir, llevan `fichaOriginal`; tras varias uniones queda la primera.
+- **Correcciones:** `versionBase` se compara con la versión de `b`, que es la que el teléfono conoce. Si coincide, y cada campo vale hoy en la viva lo mismo que en `b`, se aplican en la viva y sube la versión de las dos. Si no, queda un conflicto sobre la viva: `version-distinta` o `ficha-unida`. Los datos de `b` no cambian. `conflictos` en la respuesta de `/sync` conserva el `pacienteId` que mandó el teléfono.
 - **Conflictos de `b` que ya estaban pendientes** se muestran y se aceptan sobre la viva.
 - **Bitácora:** `pacienteId` es la ficha viva y `otraPacienteId`, la que nombró el teléfono.
 - **Reenvíos** de lo que `b` recibió antes de unirse cuentan como repetidos.

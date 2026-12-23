@@ -11,6 +11,8 @@ export type Declarado = Partial<Pick<TEstudio, 'resultado' | 'clasificacion' | '
 export type TEstudioGuardado = TEstudio & {
   interpretadoPor?: string; interpretadoEn?: string; cedula?: string; avisadoPor?: string; avisadoEn?: string;
   declarado?: Declarado;
+  /** La ficha que nombró el teléfono, si se unió a otra. Con esto se puede deshacer una unión equivocada. */
+  fichaOriginal?: string;
 };
 
 // Brigada: el papanicolaou se toma en campo y lo interpreta un patólogo después.
