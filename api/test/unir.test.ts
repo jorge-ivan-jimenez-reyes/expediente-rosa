@@ -185,7 +185,7 @@ describe('las firmas al unir', () => {
     expect(await unir(d, a)).toBe(200);
     expect((await firmas(d)).map((x: any) => [x.pacienteId, x.fichaOriginal])).toEqual([[d.id, a.id], [d.id, b.id]]);
     // Reenviar la de antes de unirse es un repetido, y una nueva con el id de b queda en la viva.
-    const tarde = consentimiento(b.id, { aceptado: '2026-11-25' });
+    const tarde = consentimiento(b.id, { aceptado: '2026-11-22' });
     expect(await firmar(con(deLaB), con(tarde))).toMatchObject([{ estado: 'repetido', redirigidoA: d.id }, { estado: 'aplicado', redirigidoA: d.id }]);
     expect((await firmas(d)).at(-1)).toMatchObject({ id: tarde.id, pacienteId: d.id, fichaOriginal: b.id });
   });

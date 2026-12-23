@@ -785,12 +785,12 @@ describe('migración a edadEn e idExterno', () => {
     (valkey as any).sendCommand = (cmd: any, stream: any) => {
       if (cruzo || cmd.name !== 'eval' || !cmd.args.some((x: unknown) => String(x) === `paciente:${sinFecha.id}`)) return enviarOriginal(cmd, stream);
       cruzo = true;
-      sync(act(sinFecha.id, { edad: 50, edadEn: '2026-11-30', nombre: 'Amelia' })).then(() => enviarOriginal(cmd, stream), (e) => cmd.reject(e));
+      sync(act(sinFecha.id, { edad: 50, edadEn: '2026-11-20', nombre: 'Amelia' })).then(() => enviarOriginal(cmd, stream), (e) => cmd.reject(e));
       return cmd.promise;
     };
     try { await preparar(); } finally { (valkey as any).sendCommand = enviarOriginal; }
     expect(cruzo).toBe(true);
-    expect(await otro.hgetall(`paciente:${sinFecha.id}`)).toMatchObject({ edad: '50', edadEn: '2026-11-30', nombre: 'Amelia', idExterno: 'X-1', version: '2' });
+    expect(await otro.hgetall(`paciente:${sinFecha.id}`)).toMatchObject({ edad: '50', edadEn: '2026-11-20', nombre: 'Amelia', idExterno: 'X-1', version: '2' });
     expect(await anios()).toEqual({ 'bloque:ap-anio:sur:1976': [sinFecha.id], 'bloque:ap-anio:sur:1980': [conNacimiento.id] });
   });
 
@@ -824,12 +824,12 @@ describe('revisión independiente', () => {
   const incompletos = () => get('/api/seguimiento/incompletos');
 
   it.each(['1970-01-01', '2096-01-01'])('un reloj en %s no esconde que la señora ya estaba', async (dia) => {
-    const p = rosa();
+    const hoy = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' }).format(new Date()), p = rosa({ edadEn: hoy });
     await v1([alta(p)]);
     const mal = rosa({ edadEn: dia, creada: `${dia}T10:00:00Z` }), { edadEn: _, ...sinDia } = rosa({ creada: `${dia}T10:00:00Z` }) as any;
     expect((await v1([alta(mal)])).posiblesDuplicados).toMatchObject([{ con: p.id }]);
     expect((await sync(alta(sinDia))).posiblesDuplicados).toHaveLength(2); // sin protocolo ni edadEn
-    expect((await get(`/api/pacientes/${mal.id}`)).edadEn).toBe('2026-12-01'); // el día en que llegó
+    expect((await get(`/api/pacientes/${mal.id}`)).edadEn).toBe(hoy); // el día en que llegó
     expect(estados(await v1([alta(mal)]))).toEqual(['repetido']);
   });
 

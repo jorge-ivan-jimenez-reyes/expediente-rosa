@@ -332,7 +332,7 @@ describe('consentimiento', () => {
   it('la ficha dice qué versión firmó al final y si hay firma, sin la firma', async () => {
     const p = persona(), sin = persona();
     // Llegan al revés: vale la que se aceptó después.
-    await v1(alta(p), alta(sin), firmado(p.id, { aceptado: '2026-12-21T10:00:00Z' }), firmado(p.id, { version: 'demo-0', huellaTexto: huella('Texto anterior.'), aceptado: '2025-01-05' }));
+    await v1(alta(p), alta(sin), firmado(p.id, { aceptado: '2026-11-20T10:00:00Z' }), firmado(p.id, { version: 'demo-0', huellaTexto: huella('Texto anterior.'), aceptado: '2025-01-05' }));
     const enfermera = comoRol(raiz, valkey, 'enfermeria');
     const lista = await (await enfermera.request('/api/pacientes?comunidad=Firmas')).json() as any[];
     expect(lista.find((x) => x.id === p.id)).toMatchObject({ consentimientoVersion: 'demo-1', firmaGuardada: true });
