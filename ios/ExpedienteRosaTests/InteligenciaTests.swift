@@ -3,7 +3,7 @@ import XCTest
 @testable import ExpedienteRosa
 
 /// Carril D. Hojas ficticias en Hojas/ (dibujadas con un script; nombres inventados).
-/// Las pruebas con modelo se saltan si Foundation Models no está (simulador, iPhone sin Apple Intelligence).
+/// Aquí no se llama al modelo; esas pruebas están en ModeloRealTests.
 final class InteligenciaTests: XCTestCase {
     struct Esperado {
         var archivo: String
@@ -25,7 +25,7 @@ final class InteligenciaTests: XCTestCase {
                             (.mastografia, "2025-02-14", .normal)]),
     ]
 
-    func imagen(_ nombre: String) throws -> CGImage {
+    static func imagen(_ nombre: String) throws -> CGImage {
         let b = Bundle(for: InteligenciaTests.self)
         let url = try XCTUnwrap(b.url(forResource: nombre, withExtension: "png")
                                 ?? b.url(forResource: nombre, withExtension: "png", subdirectory: "Hojas"),
@@ -34,11 +34,9 @@ final class InteligenciaTests: XCTestCase {
         return try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, nil))
     }
 
-    // MARK: Sin modelo (corren siempre)
-
     func testVisionLeeLasTresHojas() async throws {
         for h in Self.hojas {
-            let texto = RevisionHoja.plegar(try await LectorTexto.leer(try imagen(h.archivo)))
+            let texto = RevisionHoja.plegar(try await LectorTexto.leer(try Self.imagen(h.archivo)))
             for palabra in [h.paterno, h.comunidad] {
                 XCTAssertTrue(RevisionHoja.aparece(palabra, en: texto), "\(h.archivo): Vision no leyó «\(palabra)»")
             }
@@ -73,6 +71,22 @@ final class InteligenciaTests: XCTestCase {
         XCTAssertNil(estudios[1].nota)
     }
 
+    func testUnResumenQueInventaNoSeMuestra() {
+        let mastografia = EstudioParaResumen(tipo: .mastografia, fecha: FechasIA.fecha("2026-12-23")!, resultado: .pendiente)
+        let ultrasonido = EstudioParaResumen(tipo: .ultrasonido, fecha: FechasIA.fecha("2024-03-12")!, resultado: .anormal, nota: "nódulo 1 cm")
+        // Salida real del modelo con una sola mastografía en el historial.
+        XCTAssertFalse(RevisionResumen.esFiel("""
+            Mastografía: 2026-12-23, resultado pendiente
+            Pruebas de sangre: 2026-11-15, ningún resultado anormal
+            Examen de orina: 2026-11-05, ningún resultado anormal
+            """, a: [mastografia]))
+        XCTAssertTrue(RevisionResumen.esFiel("Mastografía: 2026-12-23, resultado pendiente", a: [mastografia]))
+        XCTAssertFalse(RevisionResumen.esFiel("Mastografía: 2026-12-23, resultado normal", a: [mastografia]), "cambió el resultado")
+        XCTAssertFalse(RevisionResumen.esFiel("Mastografía: 2025-12-23, pendiente", a: [mastografia]), "cambió la fecha")
+        XCTAssertFalse(RevisionResumen.esFiel("Mastografía pendiente", a: [mastografia, ultrasonido]), "calló el anormal")
+        XCTAssertTrue(RevisionResumen.esFiel("Ultrasonido del 2024-03-12 anormal, nódulo de 1 cm\nMastografía pendiente", a: [mastografia, ultrasonido]))
+    }
+
     func testSinModeloTodoDevuelveNil() async throws {
         try XCTSkipIf(Inteligencia.disponible, "Hay modelo: esta prueba es para el respaldo sin modelo")
         let hoja = await Inteligencia.interpretarHoja(texto: "Nombre: Ana Pérez")
@@ -82,50 +96,5 @@ final class InteligenciaTests: XCTestCase {
         XCTAssertNil(dictado)
         let resumen = await Inteligencia.resumir(datos: [EstudioParaResumen(tipo: .mastografia, fecha: .now, resultado: .normal)])
         XCTAssertNil(resumen)
-    }
-
-    // MARK: Con modelo (se saltan si no está)
-
-    func testLeerHojasConModelo() async throws {
-        try XCTSkipUnless(Inteligencia.disponible, "Foundation Models no disponible: \(Inteligencia.motivo)")
-        for h in Self.hojas {
-            let hoja = try await Inteligencia.leerHoja(try imagen(h.archivo))
-            let p = try XCTUnwrap(hoja.paciente, "\(h.archivo): el modelo no devolvió paciente")
-            XCTAssertEqual(p.nombre, h.nombre, h.archivo)
-            XCTAssertEqual(p.apellidoPaterno, h.paterno, h.archivo)
-            XCTAssertEqual(p.apellidoMaterno, h.materno, h.archivo)
-            XCTAssertEqual(p.nacimiento, h.nacimiento, h.archivo)
-            XCTAssertEqual(p.edad, h.edad, h.archivo)
-            XCTAssertEqual(p.comunidad, h.comunidad, h.archivo)
-            XCTAssertEqual(hoja.estudios.count, h.estudios.count, h.archivo)
-            for (leido, (tipo, fecha, resultado)) in zip(hoja.estudios, h.estudios) {
-                XCTAssertEqual(leido.tipo, tipo, h.archivo)
-                XCTAssertEqual(FechasIA.texto(leido.fecha), fecha, h.archivo)
-                XCTAssertEqual(leido.resultado, resultado, h.archivo)
-            }
-        }
-    }
-
-    func testDictadoConModelo() async throws {
-        try XCTSkipUnless(Inteligencia.disponible, "Foundation Models no disponible: \(Inteligencia.motivo)")
-        let dictado = await Inteligencia.dictarEstudio("mastografía normal, regresa en un año")
-        let e = try XCTUnwrap(dictado)
-        XCTAssertEqual(e.tipo, .mastografia)
-        XCTAssertEqual(e.resultado, .normal)
-    }
-
-    func testResumenYExplicacionConModelo() async throws {
-        try XCTSkipUnless(Inteligencia.disponible, "Foundation Models no disponible: \(Inteligencia.motivo)")
-        let resumido = await Inteligencia.resumir(datos: [
-            EstudioParaResumen(tipo: .ultrasonido, fecha: FechasIA.fecha("2024-03-12")!, resultado: .anormal, nota: "nódulo 1 cm"),
-            EstudioParaResumen(tipo: .mastografia, fecha: FechasIA.fecha("2022-11-05")!, resultado: .normal),
-        ])
-        let resumen = try XCTUnwrap(resumido)
-        XCTAssertLessThanOrEqual(resumen.split(whereSeparator: \.isNewline).count, 3)
-        let q = NuevaPaciente(nombre: "Ma. Guadalupe", apellidoPaterno: "Hdz", apellidoMaterno: "López", edad: 49, comunidad: "Metlatónoc")
-        let c = NuevaPaciente(nombre: "María Guadalupe", apellidoPaterno: "Hernández", apellidoMaterno: "López", edad: 47, comunidad: "Metlatónoc")
-        let explicado = await Inteligencia.explicar(buscada: q, candidata: c, puntaje: 0.91, razones: ["misma comunidad"])
-        let linea = try XCTUnwrap(explicado)
-        XCTAssertEqual(linea.split(whereSeparator: \.isNewline).count, 1)
     }
 }

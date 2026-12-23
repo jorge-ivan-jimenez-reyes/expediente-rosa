@@ -16,9 +16,12 @@ enum Tema {
     /// Fondo suave para marcar algo seleccionado o la línea de la IA.
     static let rosaSuave = dinamico(0xFCE4EF, 0x3D1029)
 
-    static let verde = dinamico(0x1B7A43, 0x4CD787)
+    static let verde = dinamico(0x17693A, 0x4CD787)
     static let ambar = dinamico(0x9A5700, 0xFFB340)
     static let rojo = dinamico(0xC42B2B, 0xFF7070)
+
+    /// Texto de apoyo: etiquetas, ayudas, fechas. El gris del sistema da 3.4:1 y al sol no se lee.
+    static let secundario = dinamico(0x55555C, 0xB4B4BA)
 
     /// Neutros: los del sistema, para que el modo oscuro y el alto contraste salgan solos.
     static let fondo = Color(.systemGroupedBackground)
@@ -91,7 +94,7 @@ enum Tema {
         }
     }
 
-    static func color(_ e: Etapa) -> Color { e == .interpretado ? rosa : .secondary }
+    static func color(_ e: Etapa) -> Color { e == .interpretado ? rosa : secundario }
 
     private static func dinamico(_ claro: UInt32, _ oscuro: UInt32) -> Color {
         Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: oscuro) : UIColor(hex: claro) })
@@ -230,7 +233,7 @@ struct LineaIA: View {
                 if let texto {
                     Text(texto).foregroundStyle(.primary).transition(.opacity)
                 } else {
-                    Text(esperando).foregroundStyle(.secondary)
+                    Text(esperando).foregroundStyle(Tema.secundario)
                 }
             }
             .font(.nota)
@@ -249,7 +252,7 @@ struct CampoTexto: View {
     var resaltado = false
     var body: some View {
         VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
-            Text(titulo).font(.nota).foregroundStyle(.secondary)
+            Text(titulo).font(.nota).foregroundStyle(Tema.secundario)
             TextField("", text: $texto)
                 .font(.cuerpo)
                 .keyboardType(teclado)

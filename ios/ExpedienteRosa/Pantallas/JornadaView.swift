@@ -6,8 +6,9 @@ struct JornadaView: View {
     @AppStorage("comunidad") private var comunidad = ""
     /// Entidad federativa de la jornada. Va en cada visita nueva junto con «comunidad · mes año».
     @AppStorage("estado") private var entidad = ""
+    #if DEBUG
     @AppStorage("api_url") private var apiURL = Config.apiURL.absoluteString
-    @State private var resultado: ResultadoSync?
+    #endif
     @State private var preparadas: Int?
     @State private var error: String?
     @State private var preparando = false
@@ -16,14 +17,13 @@ struct JornadaView: View {
     @State private var celebrando = false
 
     var body: some View {
-        @Bindable var sync = sync
         NavigationStack {
             ScrollView {
                 VStack(spacing: Tema.Espacio.l) {
                     ProximaJornada()
                     estado
                     QuienVeQue()
-                    if let resultado { tarjetaResultado(resultado) }
+                    if let r = sync.ultimoResultado { tarjetaResultado(r) }
                     if let error {
                         Label(error, systemImage: "exclamationmark.triangle.fill")
                             .font(.nota).foregroundStyle(Tema.rojo)
@@ -31,17 +31,15 @@ struct JornadaView: View {
                             .transition(.opacity)
                     }
                     preparar
-                    Tarjeta {
-                        Toggle("Simular sin señal", isOn: $sync.simularSinSenal.animation(Tema.resorte))
-                            .font(.cuerpo)
-                            .tint(Tema.ambar)
-                            .frame(minHeight: Tema.toque)
-                    }
+                    #if DEBUG
+                    simular
                     servidor
+                    #endif
                     ParaEIRA().padding(.top, Tema.Espacio.l)
                 }
                 .padding(Tema.Espacio.l)
-                .animation(Tema.resorte, value: resultado?.aplicados)
+                .animation(Tema.resorte, value: sync.ultimoResultado?.aplicados)
+                .animation(Tema.resorte, value: sync.colaAtorada)
                 .animation(Tema.resorte, value: error)
                 .animation(Tema.resorte, value: sync.proximasJornadas.count)
             }
@@ -59,7 +57,7 @@ struct JornadaView: View {
                 Spacer()
                 if let u = sync.ultimaSync {
                     Text("Última: \(u.formatted(.relative(presentation: .named)))")
-                        .font(.nota).foregroundStyle(.secondary)
+                        .font(.nota).foregroundStyle(Tema.secundario)
                 }
             }
             HStack(alignment: .center, spacing: Tema.Espacio.s) {
@@ -69,7 +67,7 @@ struct JornadaView: View {
                         .contentTransition(.numericText(value: Double(sync.pendientes)))
                         .animation(Tema.resorte, value: sync.pendientes)
                     Text(sync.pendientes == 1 ? "registro por mandar" : "registros por mandar")
-                        .font(.cuerpo).foregroundStyle(.secondary)
+                        .font(.cuerpo).foregroundStyle(Tema.secundario)
                 }
                 .accessibilityElement(children: .combine)
                 Spacer(minLength: 0)
@@ -80,6 +78,7 @@ struct JornadaView: View {
                 }
             }
             .animation(Tema.resorte, value: estadoMascota)
+            if sync.colaAtorada { atorada }
             Button {
                 Task { await sincronizar() }
             } label: {
@@ -92,6 +91,34 @@ struct JornadaView: View {
             .tint(Tema.rosaRelleno)
             .disabled(!sync.enLinea || sync.sincronizando)
         }
+    }
+
+    /// Por qué no se mandó la cola, qué hacer y qué registros no aceptó el servidor.
+    private var atorada: some View {
+        VStack(alignment: .leading, spacing: Tema.Espacio.s) {
+            if let falla = sync.fallaEnvio {
+                Label(falla.localizedDescription, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Tema.rojo)
+                Text(falla.queHacer)
+            }
+            if !sync.rechazados.isEmpty {
+                Label(sync.rechazados.count == 1 ? "1 registro no se pudo mandar" : "\(sync.rechazados.count) registros no se pudieron mandar",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Tema.rojo)
+                ForEach(sync.rechazados) { r in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(r.quien) · \(r.que)").fontWeight(.semibold)
+                        Text(r.motivo).foregroundStyle(Tema.secundario)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                Text("Avisa a coordinación con estos nombres.")
+            }
+            Text("Siguen guardados en este teléfono. No borres la app.").foregroundStyle(Tema.secundario)
+        }
+        .font(.nota)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .transition(.opacity)
     }
 
     /// La mascota solo aparece cuando tiene algo que decir: sincroniza, no hay señal, salió bien, o aún no hay jornadas.
@@ -109,7 +136,10 @@ struct JornadaView: View {
                 Tarjeta {
                     Text("Preparar jornada").font(.seccion)
                     Text("Baja al teléfono las pacientes de la comunidad antes de salir.")
-                        .font(.nota).foregroundStyle(.secondary)
+                        .font(.nota).foregroundStyle(Tema.secundario)
+                    if let e = sync.errorJornadas, sync.enLinea {
+                        Label(e, systemImage: "exclamationmark.triangle.fill").font(.nota).foregroundStyle(Tema.rojo)
+                    }
                     camposPreparar
                 }
             } else {
@@ -120,7 +150,7 @@ struct JornadaView: View {
                     } label: {
                         Text("Otra comunidad").font(.cuerpo).foregroundStyle(.primary)
                     }
-                    .tint(.secondary)
+                    .tint(Tema.secundario)
                     .frame(minHeight: Tema.toque)
                 }
             }
@@ -154,7 +184,7 @@ struct JornadaView: View {
 
     private var selectorEstado: some View {
         VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
-            Text("Estado").font(.nota).foregroundStyle(.secondary)
+            Text("Estado").font(.nota).foregroundStyle(Tema.secundario)
             Picker("Estado", selection: $entidad) {
                 Text("Sin elegir").tag("")
                 Divider()
@@ -163,7 +193,7 @@ struct JornadaView: View {
                 ForEach(Entidades.todas.dropFirst(3), id: \.self) { Text($0).tag($0) }
             }
             .pickerStyle(.menu)
-            .tint(entidad.isEmpty ? .secondary : .primary)
+            .tint(entidad.isEmpty ? Tema.secundario : Color.primary)
             .font(.cuerpo)
             .frame(maxWidth: .infinity, minHeight: Tema.toque, alignment: .leading)
             .padding(.horizontal, Tema.Espacio.xs)
@@ -179,6 +209,12 @@ struct JornadaView: View {
                 cifra(r.repetidos, "ya estaban")
                 cifra(r.posiblesDuplicados.count, "a revisar")
             }
+            if let n = r.conflictos?.count, n > 0 {
+                Label(n == 1 ? "1 corrección espera a coordinación: otro teléfono cambió antes esos datos."
+                             : "\(n) correcciones esperan a coordinación: otro teléfono cambió antes esos datos.",
+                      systemImage: "arrow.triangle.branch")
+                    .font(.nota).foregroundStyle(Tema.ambar)
+            }
         }
         .transition(.opacity)
     }
@@ -186,10 +222,21 @@ struct JornadaView: View {
     private func cifra(_ valor: Int, _ etiqueta: String) -> some View {
         VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
             Text("\(valor)").font(.seccion).monospacedDigit().contentTransition(.numericText())
-            Text(etiqueta).font(.nota).foregroundStyle(.secondary)
+            Text(etiqueta).font(.nota).foregroundStyle(Tema.secundario)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+
+    #if DEBUG
+    private var simular: some View {
+        @Bindable var sync = sync
+        return Tarjeta {
+            Toggle("Simular sin señal", isOn: $sync.simularSinSenal.animation(Tema.resorte))
+                .font(.cuerpo)
+                .tint(Tema.ambar)
+                .frame(minHeight: Tema.toque)
+        }
     }
 
     private var servidor: some View {
@@ -213,21 +260,17 @@ struct JornadaView: View {
             } label: {
                 Text("Servidor").font(.cuerpo).foregroundStyle(.primary)
             }
-            .tint(.secondary)
+            .tint(Tema.secundario)
             .frame(minHeight: Tema.toque)
         }
     }
+    #endif
 
     private func sincronizar() async {
-        error = nil
-        do {
-            let r = try await sync.sincronizar()
-            withAnimation(Tema.resorteLogro) { resultado = r }
-            exito += 1
-            celebrar()
-        } catch {
-            self.error = error.localizedDescription
-        }
+        // Si falla, el motivo sale en `atorada` (o arriba, si hay que volver a entrar).
+        guard (try? await sync.sincronizar()) != nil, !sync.colaAtorada else { return }
+        exito += 1
+        celebrar()
     }
 
     private func celebrar() {
@@ -262,14 +305,14 @@ struct QuienVeQue: View {
         Tarjeta(espacio: Tema.Espacio.xs) {
             Text("Quién ve qué").font(.seccion)
             Text("Entraste como \(nombre). Lo que registres va con tu nombre en la bitácora.")
-                .font(.nota).foregroundStyle(.secondary)
+                .font(.nota).foregroundStyle(Tema.secundario)
                 .padding(.bottom, Tema.Espacio.s)
             ForEach(Rol.allCases) { r in
                 HStack(alignment: .center, spacing: Tema.Espacio.m) {
                     Image(systemName: r.icono).foregroundStyle(Tema.rosa).frame(width: 24)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(r.nombre).font(.cuerpo.weight(.semibold))
-                        Text(r.permisos).font(.nota).foregroundStyle(.secondary)
+                        Text(r.permisos).font(.nota).foregroundStyle(Tema.secundario)
                     }
                     Spacer(minLength: 0)
                     if rol == r { Text("Tú").font(.nota.weight(.bold)).foregroundStyle(Tema.rosa) }

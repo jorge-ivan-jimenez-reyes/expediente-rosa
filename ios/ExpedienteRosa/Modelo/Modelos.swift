@@ -93,6 +93,8 @@ final class Estudio {
     var etapa: Etapa? { get { etapaRaw.flatMap(Etapa.init(rawValue:)) } set { etapaRaw = newValue?.rawValue } }
     var conducta: Conducta? { get { conductaRaw.flatMap(Conducta.init(rawValue:)) } set { conductaRaw = newValue?.rawValue } }
     var tipo: TipoEstudio { get { TipoEstudio(rawValue: tipoRaw) ?? .exploracion } set { tipoRaw = newValue.rawValue } }
+    /// Ya se interpretó, pero lo bajó una cuenta que no recibe resultados.
+    var resultadoSinBajar: Bool { resultado == .pendiente && (etapa == .interpretado || etapa == .avisado) }
     var resultado: Resultado { get { Resultado(rawValue: resultadoRaw) ?? .pendiente } set { resultadoRaw = newValue.rawValue } }
 
     init(id: String = UUID().uuidString, pacienteId: String, tipo: TipoEstudio, fecha: Date = .now,

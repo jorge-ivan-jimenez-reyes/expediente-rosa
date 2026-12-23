@@ -149,7 +149,7 @@ enum Inteligencia {
 
     // MARK: D3 resumir historial
 
-    /// Resumen de hasta tres líneas del historial. nil si no hay estudios o no hay modelo.
+    /// Resumen de hasta tres líneas del historial. nil si no hay estudios, no hay modelo o lo que escribió no cuadra con el historial.
     @MainActor
     static func resumir(_ estudios: [Estudio]) async -> String? {
         let datos = estudios.map { EstudioParaResumen(tipo: $0.tipo, fecha: $0.fecha, resultado: $0.resultado, nota: $0.nota) }
@@ -162,7 +162,7 @@ enum Inteligencia {
             "- \(FechasIA.texto(e.fecha)): \(e.tipo.nombre), resultado \(e.resultado.rawValue)"
                 + (e.nota.map { " (\($0))" } ?? "")
         }
-        return await unaRespuesta("Hoy es \(FechasIA.texto(.now)). Historial, del más reciente al más viejo:\n"
+        let resumen = await unaRespuesta("Hoy es \(FechasIA.texto(.now)). Historial, del más reciente al más viejo:\n"
                                   + renglones.joined(separator: "\n"),
                                   lineas: 3, en: "resumir", instrucciones: """
             Resumes el historial de tamizaje de una paciente para el médico de la jornada. \
@@ -170,6 +170,7 @@ enum Inteligencia {
             cualquier resultado anormal y si quedó algo pendiente. Solo usa los datos dados. \
             No des diagnósticos ni recomendaciones.
             """)
+        return resumen.flatMap { RevisionResumen.esFiel($0, a: datos) ? $0 : nil }
     }
 
     // MARK: D4 dictado

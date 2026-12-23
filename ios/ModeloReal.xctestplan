@@ -1,0 +1,25 @@
+{
+  "configurations": [
+    {
+      "id": "8E0B6F0A-1C5B-4B7E-9D57-0C4F5B0A1F01",
+      "name": "Normal",
+      "options": {}
+    }
+  ],
+  "defaultOptions": {
+    "testTimeoutsEnabled": true
+  },
+  "testTargets": [
+    {
+      "selectedTests": [
+        "ModeloRealTests"
+      ],
+      "target": {
+        "containerPath": "container:ExpedienteRosa.xcodeproj",
+        "identifier": "F66D6C185AC50B589307EF48",
+        "name": "ExpedienteRosaTests"
+      }
+    }
+  ],
+  "version": 1
+}

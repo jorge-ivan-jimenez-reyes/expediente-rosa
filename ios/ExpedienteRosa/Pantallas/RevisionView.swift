@@ -28,6 +28,11 @@ struct RevisionView: View {
                     }
                     .pickerStyle(.segmented)
                     if vacio && !cargando { sinNada }
+                    if let error, !vacio {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .font(.nota).foregroundStyle(Tema.rojo)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     switch seccion {
                     case .duplicados:
                         ForEach(pares) { par in
@@ -134,6 +139,7 @@ struct RevisionView: View {
     }
 
     private func resolver(_ par: ParDuplicado, unir: Bool) async {
+        error = nil
         do {
             if !enCaptura { try await sync.api.resolver(par, unir: unir) }
             withAnimation(Tema.resorte) { pares.removeAll { $0.id == par.id } }
@@ -144,6 +150,7 @@ struct RevisionView: View {
     }
 
     private func resolver(_ c: ConflictoDTO, aceptar: Bool) async {
+        error = nil
         do {
             if !enCaptura { try await sync.api.resolverConflicto(id: c.id, aceptar: aceptar) }
             withAnimation(Tema.resorte) { conflictos.removeAll { $0.id == c.id } }
@@ -158,22 +165,23 @@ struct RevisionView: View {
 struct TarjetaConflicto: View {
     var conflicto: ConflictoDTO
     var decidir: (Bool) -> Void
+    @State private var confirmar = false
 
     var body: some View {
         Tarjeta {
             VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
                 Text(conflicto.paciente?.nombreCompleto ?? "Paciente no encontrada").font(.seccion)
-                Text(subtitulo).font(.nota).foregroundStyle(.secondary)
+                Text(subtitulo).font(.nota).foregroundStyle(Tema.secundario)
             }
             VStack(spacing: Tema.Espacio.m) {
                 ForEach(conflicto.campos, id: \.campo) { c in
                     VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
-                        Text(CampoPaciente.nombre(c.campo)).font(.nota).foregroundStyle(.secondary)
+                        Text(CampoPaciente.nombre(c.campo)).font(.nota).foregroundStyle(Tema.secundario)
                         HStack(alignment: .firstTextBaseline, spacing: Tema.Espacio.s) {
                             Text(c.actual?.description ?? "—")
                                 .font(.cuerpo)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            Image(systemName: "arrow.right").font(.nota).foregroundStyle(.secondary)
+                            Image(systemName: "arrow.right").font(.nota).foregroundStyle(Tema.secundario)
                                 .accessibilityLabel("cambia a")
                             Text(c.propuesto?.description ?? "—")
                                 .font(.cuerpo.weight(.semibold)).foregroundStyle(Tema.rosa)
@@ -191,14 +199,25 @@ struct TarjetaConflicto: View {
                 }
                 .buttonStyle(.glass)
                 .tint(Tema.rosa)
-                Button { decidir(true) } label: {
+                Button { confirmar = true } label: {
                     Text("Aceptar").font(.seccion).frame(maxWidth: .infinity, minHeight: Tema.toque)
                 }
                 .buttonStyle(.glassProminent)
                 .tint(Tema.rosaRelleno)
                 .disabled(conflicto.paciente == nil)
+                .alert("¿Cambiar los datos de \(conflicto.paciente?.nombreCompleto ?? "la paciente")?", isPresented: $confirmar) {
+                    Button("Cancelar", role: .cancel) {}
+                    Button("Aceptar el cambio") { decidir(true) }
+                } message: {
+                    Text(cambios + "\nNo se puede deshacer desde aquí.")
+                }
             }
         }
+    }
+
+    private var cambios: String {
+        conflicto.campos.map { "\(CampoPaciente.nombre($0.campo)): \($0.actual?.description ?? "vacío") pasa a \($0.propuesto?.description ?? "vacío")." }
+            .joined(separator: "\n")
     }
 
     private var subtitulo: String {
@@ -220,7 +239,7 @@ struct ListaSeguimiento: View {
                 HStack(alignment: .center, spacing: Tema.Espacio.m) {
                     VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
                         Text(f.paciente.nombreCompleto).font(.cuerpo.weight(.semibold))
-                        Text(detalle(f)).font(.nota).foregroundStyle(.secondary)
+                        Text(detalle(f)).font(.nota).foregroundStyle(Tema.secundario)
                     }
                     Spacer(minLength: Tema.Espacio.s)
                     plazo(f)
@@ -246,6 +265,7 @@ struct ListaSeguimiento: View {
 struct TarjetaPar: View {
     var par: ParDuplicado
     var decidir: (Bool) -> Void
+    @State private var confirmar = false
 
     var body: some View {
         Tarjeta {
@@ -253,7 +273,7 @@ struct TarjetaPar: View {
                 AnilloPuntaje(puntaje: par.puntaje)
                 VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
                     Text("¿Es la misma persona?").font(.seccion)
-                    Text(par.razones.capitalizandoPrimera).font(.nota).foregroundStyle(.secondary)
+                    Text(par.razones.capitalizandoPrimera).font(.nota).foregroundStyle(Tema.secundario)
                 }
             }
             HStack(alignment: .top, spacing: Tema.Espacio.m) {
@@ -268,13 +288,24 @@ struct TarjetaPar: View {
                 }
                 .buttonStyle(.glass)
                 .tint(Tema.rosa)
-                Button { decidir(true) } label: {
+                Button { confirmar = true } label: {
                     Text("Unir").font(.seccion).frame(maxWidth: .infinity, minHeight: Tema.toque)
                 }
                 .buttonStyle(.glassProminent)
                 .tint(Tema.rosaRelleno)
+                .alert("¿Unir estos dos expedientes?", isPresented: $confirmar) {
+                    Button("Cancelar", role: .cancel) {}
+                    Button("Unir", role: .destructive) { decidir(true) }
+                } message: {
+                    Text("\(Self.quien(par.b)) pasa al expediente de \(Self.quien(par.a)). No se puede deshacer.")
+                }
             }
         }
+    }
+
+    private static func quien(_ p: PacienteDTO?) -> String {
+        guard let p else { return "la otra ficha" }
+        return [p.nombre, p.apellidoPaterno, p.apellidoMaterno].compactMap { $0 }.joined(separator: " ") + " (\(p.folio))"
     }
 
     /// Ficha de una paciente; lo que difiere de la otra va en rosa y negritas.
@@ -286,7 +317,7 @@ struct TarjetaPar: View {
                 campo(p.apellidoMaterno ?? "—", o?.apellidoMaterno ?? "—")
                 campo(Self.edad(p), o.map(Self.edad))
                 campo(p.comunidad, o?.comunidad)
-                Text(p.folio).font(.nota.monospaced()).foregroundStyle(.secondary).padding(.top, Tema.Espacio.xs)
+                Text(p.folio).font(.nota.monospaced()).foregroundStyle(Tema.secundario).padding(.top, Tema.Espacio.xs)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -9,28 +9,13 @@ struct AltaView: View {
 
     @Environment(Sincronizador.self) private var sync
     @Environment(\.dismiss) private var cerrar
-    @State private var nombre = ""
-    @State private var paterno = ""
-    @State private var materno = ""
-    @State private var comunidad = ""
-    @State private var municipio = ""
-    @State private var sabeFecha = false
-    @State private var nacimiento = Calendar.current.date(byAdding: .year, value: -40, to: .now)!
-    @State private var edad = 40
+    @State private var datos = DatosAlta()
     @State private var lienzo = PKCanvasView()
-    @State private var hayFirma = false
     @State private var guardada = false
     @State private var error: String?
     @State private var avisos = 0
 
-    private var faltan: [String] {
-        var f: [String] = []
-        if nombre.limpio.isEmpty { f.append("nombre") }
-        if paterno.limpio.isEmpty { f.append("apellido paterno") }
-        if comunidad.limpio.isEmpty { f.append("comunidad") }
-        if !hayFirma { f.append("firma") }
-        return f
-    }
+    private var faltan: [String] { datos.faltan }
     private var listo: Bool { faltan.isEmpty }
 
     var body: some View {
@@ -41,31 +26,36 @@ struct AltaView: View {
                     HStack(spacing: Tema.Espacio.m) {
                         Mascota(estado: .saluda, tamano: 52)
                         Text("Primera visita. Pedimos lo mínimo: nombre, edad, comunidad y su firma.")
-                            .font(.footnote).foregroundStyle(.secondary)
+                            .font(.footnote).foregroundStyle(Tema.secundario)
                         Spacer(minLength: 0)
                     }
                     Tarjeta {
-                        CampoTexto(titulo: "Nombre", texto: $nombre)
+                        CampoTexto(titulo: "Nombre", texto: $datos.nombre)
                         Renglon {
-                            CampoTexto(titulo: "Apellido paterno", texto: $paterno)
-                            CampoTexto(titulo: "Apellido materno", texto: $materno)
+                            CampoTexto(titulo: "Apellido paterno", texto: $datos.paterno)
+                            CampoTexto(titulo: "Apellido materno", texto: $datos.materno)
                         }
                         Renglon {
-                            CampoTexto(titulo: "Comunidad", texto: $comunidad)
-                            CampoTexto(titulo: "Municipio", texto: $municipio)
+                            CampoTexto(titulo: "Comunidad", texto: $datos.comunidad)
+                            CampoTexto(titulo: "Municipio", texto: $datos.municipio)
                         }
-                        Toggle("Sabe su fecha de nacimiento", isOn: $sabeFecha.animation(Tema.resorte))
+                        Toggle("Sabe su fecha de nacimiento", isOn: $datos.sabeFecha.animation(Tema.resorte))
                             .font(.cuerpo)
                             .tint(Tema.rosaRelleno)
                             .frame(minHeight: Tema.toque)
-                        if sabeFecha {
-                            DatePicker("Nacimiento", selection: $nacimiento, in: ...Date.now, displayedComponents: .date)
-                                .font(.cuerpo)
-                                .frame(minHeight: Tema.toque)
+                        if datos.sabeFecha {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(datos.nacimiento == nil ? "Nacimiento: mueve la rueda hasta su fecha" : "Nacimiento")
+                                    .font(.nota).foregroundStyle(datos.nacimiento == nil ? Tema.ambar : Tema.secundario)
+                                DatePicker("Nacimiento", selection: Binding { datos.nacimiento ?? Self.dondeEmpiezaLaRueda } set: { datos.nacimiento = $0 },
+                                           in: ...Date.now, displayedComponents: .date)
+                                    .datePickerStyle(.wheel)
+                                    .labelsHidden()
+                                    .frame(maxWidth: .infinity)
+                            }
                         } else {
-                            Stepper("Edad: \(edad) años", value: $edad, in: 12...110)
-                                .font(.cuerpo)
-                                .frame(minHeight: Tema.toque)
+                            CampoTexto(titulo: "Edad", texto: $datos.edad, teclado: .numberPad)
+                                .frame(maxWidth: 104)
                         }
                     }
                     .id("datos")
@@ -74,7 +64,7 @@ struct AltaView: View {
                         Text("Consentimiento").font(.seccion)
                         Text(Consentimiento.texto)
                             .font(.cuerpo)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Tema.secundario)
                         firma
                     }
                     .id("firma")
@@ -117,39 +107,39 @@ struct AltaView: View {
             .sensoryFeedback(.success, trigger: guardada)
           }
         }
-        .onAppear(perform: precargar)
+        .onAppear { datos = DatosAlta(inicial) }
     }
 
     private var firma: some View {
         VStack(alignment: .trailing, spacing: Tema.Espacio.s) {
             ZStack(alignment: .bottomLeading) {
-                LienzoFirma(lienzo: $lienzo, hayFirma: $hayFirma)
+                LienzoFirma(lienzo: $lienzo, hayFirma: $datos.hayFirma)
                     .frame(height: 160)
                     .background(Tema.campo, in: .rect(cornerRadius: Tema.Radio.campo))
                     .overlay {
                         RoundedRectangle(cornerRadius: Tema.Radio.campo)
-                            .strokeBorder(hayFirma ? Tema.rosa : Color.secondary.opacity(0.5),
-                                          style: StrokeStyle(lineWidth: 1.5, dash: hayFirma ? [] : [6]))
+                            .strokeBorder(datos.hayFirma ? Tema.rosa : Tema.secundario.opacity(0.5),
+                                          style: StrokeStyle(lineWidth: 1.5, dash: datos.hayFirma ? [] : [6]))
                     }
-                if !hayFirma {
+                if !datos.hayFirma {
                     Text("Firma de la paciente")
-                        .font(.nota).foregroundStyle(.secondary)
+                        .font(.nota).foregroundStyle(Tema.secundario)
                         .padding(Tema.Espacio.m)
                         .allowsHitTesting(false)
                 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(hayFirma ? "Firma capturada" : "Espacio para la firma de la paciente")
-            if hayFirma {
+            .accessibilityLabel(datos.hayFirma ? "Firma capturada" : "Espacio para la firma de la paciente")
+            if datos.hayFirma {
                 Button("Borrar firma", systemImage: "arrow.uturn.backward") {
-                    lienzo.drawing = PKDrawing(); hayFirma = false
+                    lienzo.drawing = PKDrawing(); datos.hayFirma = false
                 }
                 .font(.nota)
                 .frame(minHeight: Tema.toque)
                 .tint(Tema.rosa)
             }
         }
-        .animation(Tema.resorte, value: hayFirma)
+        .animation(Tema.resorte, value: datos.hayFirma)
     }
 
     private func irAFalta(_ lector: ScrollViewProxy) {
@@ -158,19 +148,12 @@ struct AltaView: View {
         withAnimation(Tema.resorte) { lector.scrollTo(destino, anchor: destino == "firma" ? .bottom : .top) }
     }
 
-    private func precargar() {
-        nombre = inicial.nombre; paterno = inicial.apellidoPaterno; materno = inicial.apellidoMaterno ?? ""
-        comunidad = inicial.comunidad; municipio = inicial.municipio ?? ""
-        if let n = inicial.nacimiento, let f = FechasIA.fecha(n) { sabeFecha = true; nacimiento = f }
-        if let e = inicial.edad { edad = e }
-    }
+    /// Solo es la posición inicial de la rueda; no se guarda hasta que la muevan.
+    private static let dondeEmpiezaLaRueda = Calendar.current.date(byAdding: .year, value: -40, to: .now)!
 
     private func guardar() {
         guard listo else { return }
-        let p = NuevaPaciente(
-            nombre: nombre.limpio, apellidoPaterno: paterno.limpio, apellidoMaterno: materno.limpio.nilSiVacio,
-            nacimiento: sabeFecha ? FechasIA.texto(nacimiento) : nil, edad: sabeFecha ? nil : edad,
-            comunidad: comunidad.limpio, municipio: municipio.limpio.nilSiVacio)
+        let p = datos.paciente
         do {
             let nueva = try sync.repositorio.alta(p, firma: lienzo.drawing.dataRepresentation())
             withAnimation(Tema.resorteLogro) { guardada = true }
@@ -181,6 +164,47 @@ struct AltaView: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+/// Lo escrito en el alta. Empieza vacío: un valor puesto por la app se guardaría como si lo hubiera dicho la paciente.
+struct DatosAlta: Equatable {
+    var nombre = "", paterno = "", materno = "", comunidad = "", municipio = ""
+    var edad = ""
+    var sabeFecha = false
+    var nacimiento: Date?
+    var hayFirma = false
+
+    static let edades = 12...110
+
+    init() {}
+
+    init(_ p: NuevaPaciente) {
+        nombre = p.nombre; paterno = p.apellidoPaterno; materno = p.apellidoMaterno ?? ""
+        comunidad = p.comunidad; municipio = p.municipio ?? ""
+        edad = p.edad.map(String.init) ?? ""
+        nacimiento = p.nacimiento.flatMap(FechasIA.fecha)
+        sabeFecha = nacimiento != nil
+    }
+
+    var faltan: [String] {
+        var f: [String] = []
+        if nombre.limpio.isEmpty { f.append("nombre") }
+        if paterno.limpio.isEmpty { f.append("apellido paterno") }
+        if comunidad.limpio.isEmpty { f.append("comunidad") }
+        if sabeFecha {
+            if nacimiento == nil { f.append("fecha de nacimiento") }
+        } else if !(Int(edad.limpio).map(Self.edades.contains) ?? false) {
+            f.append("edad")
+        }
+        if !hayFirma { f.append("firma") }
+        return f
+    }
+
+    var paciente: NuevaPaciente {
+        NuevaPaciente(nombre: nombre.limpio, apellidoPaterno: paterno.limpio, apellidoMaterno: materno.limpio.nilSiVacio,
+                      nacimiento: sabeFecha ? nacimiento.map(FechasIA.texto) : nil, edad: sabeFecha ? nil : Int(edad.limpio),
+                      comunidad: comunidad.limpio, municipio: municipio.limpio.nilSiVacio)
     }
 }
 
@@ -234,7 +258,7 @@ struct Guardada: View {
                     }
                     .scaleEffect(aparece ? 1 : 0.6)
                 Text("Guardada").font(.titulo)
-                Text("Se manda cuando haya señal").font(.cuerpo).foregroundStyle(.secondary)
+                Text("Se manda cuando haya señal").font(.cuerpo).foregroundStyle(Tema.secundario)
             }
         }
         .transition(.opacity)
