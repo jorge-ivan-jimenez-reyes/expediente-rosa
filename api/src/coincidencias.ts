@@ -16,7 +16,7 @@ export function normalizar(texto: string): string {
     .normalize('NFD').replace(/[̀-ͯ]/g, '')
     .replace(/[^a-z.\s]/g, ' ')
     .split(/\s+/)
-    .map((p) => (p in APODOS ? APODOS[p] : p.replace(/\.$/, '')))
+    .map((p) => (Object.hasOwn(APODOS, p) ? APODOS[p] : p.replace(/\.$/, '')))
     .map((p) => p.replace(/^hdz$/, 'hernandez').replace(/^glz$/, 'gonzalez').replace(/^mtz$/, 'martinez').replace(/^rdz$/, 'rodriguez'))
     .filter((p) => p && !PARTICULAS.has(p))
     .join(' ');
