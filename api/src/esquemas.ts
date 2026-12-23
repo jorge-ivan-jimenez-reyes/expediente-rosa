@@ -1,0 +1,70 @@
+// Lo que manda un teléfono a POST /api/sync. De aquí sale contrato/sync.schema.json (`pnpm contrato`).
+// JSON Schema no sabe de `refine`: donde hay uno, `meta` dice lo mismo para los clientes que no son TypeScript.
+import { z } from 'zod';
+
+// Datos mínimos: lo justo para reconocer a la paciente y seguir sus estudios.
+export const Paciente = z.object({
+  id: z.string().min(8),
+  folio: z.string(),
+  nombre: z.string().min(1),
+  apellidoPaterno: z.string().min(1),
+  apellidoMaterno: z.string().optional(),
+  nacimiento: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  edad: z.number().int().min(0).max(120).optional(),
+  comunidad: z.string().min(1),
+  municipio: z.string().optional(),
+  consentimiento: z.string(), // fecha ISO en que la paciente aceptó
+  creadaPor: z.string(),
+  creada: z.string(),
+  // Reto 1 (formato oficial de EIRA): opcionales.
+  entidadNacimiento: z.string().min(1).optional(),
+  idEira: z.string().min(1).optional(),
+});
+export const Estudio = z.object({
+  id: z.string(),
+  pacienteId: z.string(),
+  tipo: z.enum(['mastografia', 'ultrasonido', 'papanicolaou', 'exploracion']),
+  fecha: z.string(),
+  resultado: z.enum(['pendiente', 'normal', 'anormal']).default('pendiente'),
+  nota: z.string().max(500).optional(),
+  registradoPor: z.string(),
+  // Reto 1: opcionales. clasificacion es texto libre («BI-RADS 4», «Bethesda: LSIL»).
+  visitaId: z.string().optional(),
+  clasificacion: z.string().max(100).optional(),
+  conducta: z.enum(['rutina-1-anio', 'mastografia-tamizaje', 'imagen-complementaria', 'evaluacion-6-meses', 'referencia']).optional(),
+  // Brigada: en qué paso va el estudio. Si no viene, se deduce (ver etapaDe).
+  etapa: z.enum(['tomado', 'en-laboratorio', 'interpretado', 'avisado']).optional(),
+});
+const fechaISO = z.string().refine((s) => !Number.isNaN(Date.parse(s)), 'fecha ISO inválida')
+  .meta({ pattern: '^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])', description: 'ISO 8601, con o sin hora' });
+export const Visita = z.object({
+  id: z.string().min(1),
+  pacienteId: z.string(),
+  fecha: fechaISO,
+  comunidad: z.string().min(1),
+  motivo: z.string().max(200).optional(),
+  registradaPor: z.string(),
+  // Brigada: entidad federativa de la jornada («Jalisco») y nombre de la jornada.
+  estado: z.string().min(1).max(60).optional(),
+  jornada: z.string().min(1).max(120).optional(),
+});
+// Campos de la paciente que se pueden corregir después del alta (no id, folio ni consentimiento).
+const Editables = Paciente.pick({
+  nombre: true, apellidoPaterno: true, apellidoMaterno: true, nacimiento: true, edad: true,
+  comunidad: true, municipio: true, entidadNacimiento: true, idEira: true,
+}).partial();
+export const CamposEditables = Editables.refine((o) => Object.values(o).some((v) => v !== undefined), 'campos vacío')
+  .meta({ anyOf: Object.keys(Editables.shape).map((campo) => ({ required: [campo] })) });
+export const Actualizacion = z.object({
+  pacienteId: z.string(),
+  campos: CamposEditables,
+  versionBase: z.number().int().min(1),
+  autor: z.string(),
+});
+export const Evento = z.discriminatedUnion('tipo', [
+  z.object({ llave: z.string(), tipo: z.literal('alta'), paciente: Paciente }),
+  z.object({ llave: z.string(), tipo: z.literal('estudio'), estudio: Estudio }),
+  z.object({ llave: z.string(), tipo: z.literal('visita'), visita: Visita }),
+  z.object({ llave: z.string(), tipo: z.literal('actualizacion'), actualizacion: Actualizacion }),
+]);
+export const Sync = z.object({ dispositivo: z.string(), eventos: z.array(Evento).max(500) });

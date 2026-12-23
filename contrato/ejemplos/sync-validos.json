@@ -1,0 +1,108 @@
+[
+  {
+    "id": "alta-completa",
+    "peticion": {
+      "dispositivo": "telefono-1",
+      "eventos": [
+        {
+          "llave": "0b7f5d2e-8c1a-4f7e-9a51-2d6c1e0f4a11",
+          "tipo": "alta",
+          "paciente": {
+            "id": "paciente-0001", "folio": "F-0001", "nombre": "María Ficticia", "apellidoPaterno": "Núñez", "apellidoMaterno": "Peña",
+            "nacimiento": "1979-03-02", "edad": 47, "comunidad": "Comunidad Ficticia", "municipio": "Municipio Ficticio",
+            "consentimiento": "2026-11-21T10:00:00Z", "creadaPor": "enfermeria-1", "creada": "2026-11-21T10:00:00Z",
+            "entidadNacimiento": "Jalisco", "idEira": "X-1"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "alta-minima",
+    "peticion": {
+      "dispositivo": "telefono-1",
+      "eventos": [
+        {
+          "llave": "0b7f5d2e-8c1a-4f7e-9a51-2d6c1e0f4a12",
+          "tipo": "alta",
+          "paciente": {
+            "id": "paciente-0002", "folio": "F-0002", "nombre": "Rosa", "apellidoPaterno": "Ficticia", "comunidad": "Comunidad Ficticia",
+            "consentimiento": "2026-11-21T10:00:00Z", "creadaPor": "enfermeria-1", "creada": "2026-11-21T10:00:00Z"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "jornada-con-los-cuatro-eventos",
+    "peticion": {
+      "dispositivo": "telefono-1",
+      "eventos": [
+        {
+          "llave": "0b7f5d2e-8c1a-4f7e-9a51-2d6c1e0f4a13",
+          "tipo": "alta",
+          "paciente": {
+            "id": "paciente-0003", "folio": "F-0003", "nombre": "Elena", "apellidoPaterno": "Ficticia", "edad": 0, "comunidad": "Comunidad Ficticia",
+            "consentimiento": "2026-11-21T10:00:00Z", "creadaPor": "enfermeria-1", "creada": "2026-11-21T10:00:00Z"
+          }
+        },
+        {
+          "llave": "0b7f5d2e-8c1a-4f7e-9a51-2d6c1e0f4a14",
+          "tipo": "visita",
+          "visita": {
+            "id": "visita-0003", "pacienteId": "paciente-0003", "fecha": "2026-11-21T10:05:00Z", "comunidad": "Comunidad Ficticia",
+            "motivo": "tamizaje", "registradaPor": "enfermeria-1", "estado": "Jalisco", "jornada": "Comunidad Ficticia · noviembre 2026"
+          }
+        },
+        {
+          "llave": "0b7f5d2e-8c1a-4f7e-9a51-2d6c1e0f4a15",
+          "tipo": "estudio",
+          "estudio": {
+            "id": "estudio-0003", "pacienteId": "paciente-0003", "tipo": "mastografia", "fecha": "2026-11-21", "resultado": "normal",
+            "nota": "nota ficticia «con acentos» 🌸", "registradoPor": "medico-1", "visitaId": "visita-0003", "clasificacion": "BI-RADS 1",
+            "conducta": "rutina-1-anio", "etapa": "interpretado"
+          }
+        },
+        {
+          "llave": "0b7f5d2e-8c1a-4f7e-9a51-2d6c1e0f4a16",
+          "tipo": "actualizacion",
+          "actualizacion": { "pacienteId": "paciente-0003", "campos": { "edad": 41, "apellidoMaterno": "Peña" }, "versionBase": 1, "autor": "enfermeria-1" }
+        }
+      ]
+    }
+  },
+  {
+    "id": "sin-eventos",
+    "peticion": { "dispositivo": "telefono-1", "eventos": [] }
+  },
+  {
+    "id": "campos-de-mas-y-resultado-por-omision",
+    "nota": "El servidor pone `pendiente` si falta el resultado y descarta sin avisar lo que no conoce. `leida` es lo que queda.",
+    "peticion": {
+      "dispositivo": "telefono-1",
+      "eventos": [
+        {
+          "llave": "0b7f5d2e-8c1a-4f7e-9a51-2d6c1e0f4a17",
+          "tipo": "estudio",
+          "estudio": {
+            "id": "estudio-0004", "pacienteId": "paciente-0003", "tipo": "papanicolaou", "fecha": "2026-11-21T10:10:00Z", "registradoPor": "enfermeria-1",
+            "interpretadoPor": "patologia-1"
+          }
+        }
+      ]
+    },
+    "leida": {
+      "dispositivo": "telefono-1",
+      "eventos": [
+        {
+          "llave": "0b7f5d2e-8c1a-4f7e-9a51-2d6c1e0f4a17",
+          "tipo": "estudio",
+          "estudio": {
+            "id": "estudio-0004", "pacienteId": "paciente-0003", "tipo": "papanicolaou", "fecha": "2026-11-21T10:10:00Z", "registradoPor": "enfermeria-1",
+            "resultado": "pendiente"
+          }
+        }
+      ]
+    }
+  }
+]

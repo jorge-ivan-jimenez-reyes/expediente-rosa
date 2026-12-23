@@ -13,73 +13,11 @@ import { cifrar, descifrar, cifradoActivo } from './cifrado';
 import { guardarVector, hayModuloSearch, crearIndice, knn, llaveVector } from './busqueda';
 import { existsSync } from 'node:fs';
 import { armar, revisar, llamarModelo, type Fuente, type BitacoraA } from './asistente';
+import { Sync, type Actualizacion, type CamposEditables, type Estudio, type Paciente, type Visita } from './esquemas';
 
 export const valkey = new Valkey(process.env.VALKEY_URL ?? 'redis://localhost:6379');
 
 // --- Esquemas ---------------------------------------------------------------
-// Datos mínimos: lo justo para reconocer a la paciente y seguir sus estudios.
-const Paciente = z.object({
-  id: z.string().min(8),
-  folio: z.string(),
-  nombre: z.string().min(1),
-  apellidoPaterno: z.string().min(1),
-  apellidoMaterno: z.string().optional(),
-  nacimiento: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-  edad: z.number().int().min(0).max(120).optional(),
-  comunidad: z.string().min(1),
-  municipio: z.string().optional(),
-  consentimiento: z.string(), // fecha ISO en que la paciente aceptó
-  creadaPor: z.string(),
-  creada: z.string(),
-  // Reto 1 (formato oficial de EIRA): opcionales.
-  entidadNacimiento: z.string().min(1).optional(),
-  idEira: z.string().min(1).optional(),
-});
-const Estudio = z.object({
-  id: z.string(),
-  pacienteId: z.string(),
-  tipo: z.enum(['mastografia', 'ultrasonido', 'papanicolaou', 'exploracion']),
-  fecha: z.string(),
-  resultado: z.enum(['pendiente', 'normal', 'anormal']).default('pendiente'),
-  nota: z.string().max(500).optional(),
-  registradoPor: z.string(),
-  // Reto 1: opcionales. clasificacion es texto libre («BI-RADS 4», «Bethesda: LSIL»).
-  visitaId: z.string().optional(),
-  clasificacion: z.string().max(100).optional(),
-  conducta: z.enum(['rutina-1-anio', 'mastografia-tamizaje', 'imagen-complementaria', 'evaluacion-6-meses', 'referencia']).optional(),
-  // Brigada: en qué paso va el estudio. Si no viene, se deduce (ver etapaDe).
-  etapa: z.enum(['tomado', 'en-laboratorio', 'interpretado', 'avisado']).optional(),
-});
-const fechaISO = z.string().refine((s) => !Number.isNaN(Date.parse(s)), 'fecha ISO inválida');
-const Visita = z.object({
-  id: z.string().min(1),
-  pacienteId: z.string(),
-  fecha: fechaISO,
-  comunidad: z.string().min(1),
-  motivo: z.string().max(200).optional(),
-  registradaPor: z.string(),
-  // Brigada: entidad federativa de la jornada («Jalisco») y nombre de la jornada.
-  estado: z.string().min(1).max(60).optional(),
-  jornada: z.string().min(1).max(120).optional(),
-});
-// Campos de la paciente que se pueden corregir después del alta (no id, folio ni consentimiento).
-const CamposEditables = Paciente.pick({
-  nombre: true, apellidoPaterno: true, apellidoMaterno: true, nacimiento: true, edad: true,
-  comunidad: true, municipio: true, entidadNacimiento: true, idEira: true,
-}).partial().refine((o) => Object.values(o).some((v) => v !== undefined), 'campos vacío');
-const Actualizacion = z.object({
-  pacienteId: z.string(),
-  campos: CamposEditables,
-  versionBase: z.number().int().min(1),
-  autor: z.string(),
-});
-const Evento = z.discriminatedUnion('tipo', [
-  z.object({ llave: z.string(), tipo: z.literal('alta'), paciente: Paciente }),
-  z.object({ llave: z.string(), tipo: z.literal('estudio'), estudio: Estudio }),
-  z.object({ llave: z.string(), tipo: z.literal('visita'), visita: Visita }),
-  z.object({ llave: z.string(), tipo: z.literal('actualizacion'), actualizacion: Actualizacion }),
-]);
-const Sync = z.object({ dispositivo: z.string(), eventos: z.array(Evento).max(500) });
 type TPaciente = z.infer<typeof Paciente>;
 type TEstudio = z.infer<typeof Estudio>;
 type TVisita = z.infer<typeof Visita>;
