@@ -62,7 +62,9 @@
   };
   const plural = (k, uno, varios) => `${n(k)} ${k === 1 ? uno : varios}`;
   const TIPO_ESTUDIO = { mastografia: 'Mastografía', ultrasonido: 'Ultrasonido', papanicolaou: 'Papanicolaou', exploracion: 'Exploración' };
-  const ESTADOS = ['Jalisco', 'Oaxaca', 'Guerrero'];
+  // Nombre, logo y estados de la organización: GET /api/organizacion.
+  let org = { nombre: '', estados: [] };
+  const logoOrg = (alto, alt) => (org.logo ? h('img', { src: org.logo, alt, height: String(alto) }) : null);
   const reducido = matchMedia('(prefers-reduced-motion: reduce)');
   // Mascota (panel/mascota.js). Decorativa; si el archivo no cargó, el panel sigue igual.
   const mascota = (estado, opciones) => (window.Mascota ? window.Mascota.crear(estado, opciones) : null);
@@ -205,8 +207,8 @@
   }
   // Logo del cliente, aparte del logo propio.
   const cliente = () => h('div', { class: 'cliente' },
-    h('img', { src: '/panel/eira-logo.png', alt: 'EIRA', width: '78', height: '28' }),
-    h('span', {}, 'Movimiento Rosa'));
+    logoOrg(28, org.nombre) || h('b', {}, org.nombre),
+    org.nombreLegal ? h('span', {}, org.nombreLegal) : null);
 
   function marcarCuenta(vista, k) {
     const a = $(`.nav a[data-vista="${vista}"]`);
@@ -337,7 +339,7 @@
     const filtros = { estado: q.estado || '', comunidad: q.comunidad || '' };
     let resumen = null, cerrado = false, fuentes = [], sondeo = null, recarga = null;
 
-    const selEstado = h('select', { 'aria-label': 'Estado' }, h('option', { value: '' }, 'Todos'), ESTADOS.map((e) => h('option', { value: e, selected: e === filtros.estado }, e)));
+    const selEstado = h('select', { 'aria-label': 'Estado' }, h('option', { value: '' }, 'Todos'), org.estados.map((e) => h('option', { value: e, selected: e === filtros.estado }, e)));
     const selComunidad = h('select', { 'aria-label': 'Comunidad' });
     const quitar = h('button', { class: 'boton quieto', type: 'button', onclick: () => ir('tablero') }, 'Quitar filtros');
     selEstado.addEventListener('change', () => ir('tablero', { estado: selEstado.value }));
@@ -460,7 +462,7 @@
     const porComunidad = !!filtros.estado;
     const filas = porComunidad
       ? (r.porComunidad || []).map((c) => ({ id: c.comunidad, etiqueta: c.comunidad, valor: c.personas, extra: c, elegida: c.comunidad === filtros.comunidad, ir: () => ir('tablero', { estado: c.estado, comunidad: c.comunidad }) }))
-      : ESTADOS.map((nombre) => {
+      : [...new Set([...org.estados, ...(r.porEstado || []).map((x) => x.estado).filter((e) => e !== 'Sin estado')])].map((nombre) => {
           const c = (r.porEstado || []).find((x) => x.estado === nombre) || { estado: nombre, personas: 0, estudios: 0, anormales: 0, pendientesPatologia: 0 };
           return { id: nombre, etiqueta: nombre, valor: c.personas, extra: c, elegida: false, ir: () => ir('tablero', { estado: nombre }) };
         });
@@ -857,7 +859,7 @@
     }
 
     function formulario() {
-      const estados = [...new Set([...ESTADOS, ...comunidades.map((c) => c.estado)])].sort((a, b) => a.localeCompare(b, 'es'));
+      const estados = [...new Set([...org.estados, ...comunidades.map((c) => c.estado)])].sort((a, b) => a.localeCompare(b, 'es'));
       const selEstado = h('select', { name: 'estado', required: true },
         h('option', { value: '' }, 'Elige un estado'), estados.map((e) => h('option', { value: e }, e)));
       const lista = h('datalist', { id: 'comunidades-sugeridas' });
@@ -1717,14 +1719,14 @@
 
   // ---------- Arranque ----------
   // Igual al de la app (ios/.../Arranque.swift): fondo rosa, la mascota salta y saluda,
-  // «Para EIRA Movimiento Rosa A.C.» abajo, y a 1 s se desvanece (0.35 s) hacia lo que hay debajo.
+  // «Para» y la organización abajo, y a 1 s se desvanece (0.35 s) hacia lo que hay debajo.
   // Todo con animaciones CSS; al terminar se quita. Decorativo: el contenido de abajo ya está listo.
-  const arranqueListo = new Promise((listo) => {
+  const arrancar = () => new Promise((listo) => {
     const cara = mascota('saluda', { tamano: 160, sobreRosa: true });
     if (!cara) return listo();
     const capa = h('div', { class: 'arranque', 'aria-hidden': 'true' },
       cara,
-      h('div', { class: 'para' }, h('b', {}, 'Para'), h('img', { src: '/panel/eira-logo.png', alt: '', width: '95', height: '34' }), h('small', {}, 'Movimiento Rosa A.C.')));
+      h('div', { class: 'para' }, h('b', {}, 'Para'), logoOrg(34, '') || h('b', {}, org.nombre), org.nombreLegal ? h('small', {}, org.nombreLegal) : null));
     let quitada = false;
     const quitar = () => { if (quitada) return; quitada = true; capa.remove(); listo(); };
     capa.addEventListener('animationend', (ev) => { if (ev.target === capa) quitar(); });
@@ -1737,6 +1739,11 @@
   const barraEl = $('#barra');
   if (window.ResizeObserver) new ResizeObserver(() => document.documentElement.style.setProperty('--alto-barra', `${barraEl.offsetHeight}px`)).observe(barraEl);
 
-  window.addEventListener('hashchange', mostrar);
-  mostrar();
+  let arranqueListo;
+  fetch('/api/organizacion').then((r) => (r.ok ? r.json() : null), () => null).then((o) => {
+    if (o) org = o;
+    arranqueListo = org.nombre ? arrancar() : Promise.resolve();
+    window.addEventListener('hashchange', mostrar);
+    mostrar();
+  });
 })();

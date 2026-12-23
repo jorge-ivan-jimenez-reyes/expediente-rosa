@@ -15,6 +15,7 @@ import { secureHeaders } from 'hono/secure-headers';
 import { Sync, type Actualizacion, type CamposEditables, type Estudio, type Evento, type Paciente, type Visita } from './esquemas';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
 import { clave, claveComunidad } from './texto';
+import { leerOrganizacion } from './organizacion';
 import { decidirSeguimiento, estaIncompleto, type Seguimiento } from './reglas';
 import { cifrar, descifrar, sePuedeDescifrar, cifradoActivo, huellaDe } from './cifrado';
 import { guardarVector, camposVector, hayModuloSearch, crearIndice, knn, llaveVector } from './busqueda';
@@ -496,9 +497,9 @@ async function aplicarActualizacion(a: TActualizacion, origen: Origen): Promise<
 type Entorno = { Bindings: Partial<HttpBindings>; Variables: { cuenta: Cuenta; token: string } };
 const app = new Hono<Entorno>().basePath('/api');
 
-// Todo /api pide sesión, salvo estas dos. Una ruta nueva queda cerrada por omisión
+// Todo /api pide sesión, salvo estas. Una ruta nueva queda cerrada por omisión
 // (lo comprueba test/sesion.test.ts recorriendo app.routes).
-const PUBLICAS = new Set(['GET /api/salud', 'POST /api/sesion']);
+const PUBLICAS = new Set(['GET /api/salud', 'GET /api/organizacion', 'POST /api/sesion']);
 const COOKIE = 'sesion';
 
 /** De quién es la petición, o null. Único punto donde se decide la identidad: para usar otro proveedor se cambia esto. */
@@ -538,6 +539,8 @@ const quien = (c: { get: (k: 'cuenta') => Cuenta }) => c.get('cuenta').nombre;
 /** Lo mismo para la bitácora, con el login: dos personas pueden llamarse igual. */
 const firma = (c: { get: (k: 'cuenta') => Cuenta }) => ({ autor: quien(c), login: c.get('cuenta').login });
 
+const ORGANIZACION = leerOrganizacion();
+app.get('/organizacion', (c) => c.json(ORGANIZACION));
 app.get('/salud', async (c) => c.json({ ok: true, valkey: await valkey.ping(), cifrado: cifradoActivo() }));
 
 const Entrar = z.object({ usuario: z.string().trim().min(1).max(80), contrasena: z.string().min(1).max(200) });

@@ -52,7 +52,7 @@ afterAll(async () => {
 
 describe('sin sesión', () => {
   it('toda ruta de /api pide sesión, salvo salud y entrar', async () => {
-    const publicas = new Set(['GET /api/salud', 'POST /api/sesion']);
+    const publicas = new Set(['GET /api/salud', 'GET /api/organizacion', 'POST /api/sesion']);
     const rutas = raiz.routes.filter((r) => r.method !== 'ALL' && r.path.startsWith('/api/'));
     expect(rutas.length).toBeGreaterThan(20);
     for (const r of rutas) {
