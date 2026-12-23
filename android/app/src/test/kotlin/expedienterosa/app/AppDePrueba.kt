@@ -30,6 +30,7 @@ class AppDePrueba : AppRosa() {
 
     /** Como si el proceso hubiera muerto: otra conexión sobre los mismos archivos. */
     fun reiniciar() {
+        repeat(200) { if (_telefono?.sync?.value?.trabajando == true) Thread.sleep(25) }
         _telefono?.base?.close()
         _telefono = null
     }

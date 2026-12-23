@@ -53,6 +53,7 @@ android {
         warningsAsErrors = true
         // Las versiones se suben a propósito, no porque salió otra.
         disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion", "OldTargetApi")
+        disable += "ModifierParameter" // solo estilo: el orden de los parámetros
     }
 }
 

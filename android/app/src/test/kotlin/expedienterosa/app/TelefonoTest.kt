@@ -118,6 +118,16 @@ class TelefonoTest {
         enFondo { assertEquals(0, telefono.almacen.fichas().size) }
     }
 
+    @Test fun `si a la misma persona le cambian el rol, no conserva los resultados que bajó`() = runBlocking {
+        telefono.entrar("medico-1", "x")
+        telefono.capturar { estudio(alta(NuevaPaciente("Rosa", "Ficticia", edad = "52", comunidad = "C"), expedienterosa.nucleo.ServidorFalso.ORGANIZACION, Firma.de("dedo", listOf(listOf(0f to 0f, 1f to 1f)))).id, NuevoEstudio(TipoEstudio.MASTOGRAFIA)) }
+        telefono.ponerAlDia()
+        val entrada = """{"token":"t-nuevo","cuenta":{"login":"medico-1","nombre":"Persona Ficticia","rol":"enfermeria"}}"""
+        servidor.enVezDe = { if (it.ruta == "/sesion") 200 to entrada else null }
+        telefono.entrar("medico-1", "x")
+        enFondo { assertEquals(0, telefono.base.tablas().idsEstudio().size) }
+    }
+
     @Test fun `patología no entra desde el teléfono`() = runBlocking {
         try {
             telefono.entrar("patologia-1", "x")
@@ -127,6 +137,20 @@ class TelefonoTest {
         }
         assertFalse(telefono.haySesion())
         assertTrue(servidor.sesiones.isEmpty())
+    }
+
+    @Test fun `sin espacio no se guarda a medias, se dice, y la app no se cierra`() = runBlocking {
+        telefono.entrar("enfermeria-1", "x")
+        enFondo { telefono.base.openHelper.writableDatabase.query("PRAGMA max_page_count = 1").use { it.moveToFirst() } }
+        val largo = "x".repeat(200_000)
+        try {
+            telefono.capturar { alta(NuevaPaciente("Rosa", largo, edad = "52", comunidad = "C"), expedienterosa.nucleo.ServidorFalso.ORGANIZACION, Firma.de("dedo", listOf(listOf(0f to 0f, 1f to 1f)))) }
+            fail()
+        } catch (f: Falla) {
+            assertEquals(TipoFalla.TELEFONO_LLENO, f.tipo)
+        }
+        enFondo { assertEquals(0, telefono.almacen.fichas().size) }
+        assertEquals(0, cola().size)
     }
 
     @Test fun `el token queda cifrado y uno dañado solo pide volver a entrar`() {

@@ -98,7 +98,11 @@ interface Tablas {
 data class EnCola(
     val llave: String, val tipo: String, val pacienteId: String, val creado: Long, val estado: EstadoEvento,
     val motivo: String?, val reintentable: Boolean, val conflictoId: String?,
-)
+) {
+    val falta get() = estado != EstadoEvento.CONFIRMADO
+    /** El servidor ya la vio, o el teléfono no la puede leer, y no va a entrar sola. */
+    val rechazada get() = falta && motivo != null
+}
 
 @Database(entities = [FilaFicha::class, FilaEstudio::class, FilaVisita::class, FilaEvento::class, FilaAjuste::class], version = 1)
 abstract class Base : RoomDatabase() {

@@ -1,5 +1,6 @@
 package expedienterosa.app.datos
 
+import android.database.SQLException
 import expedienterosa.nucleo.Ajuste
 import expedienterosa.nucleo.Captura
 import expedienterosa.nucleo.ClienteApi
@@ -9,6 +10,7 @@ import expedienterosa.nucleo.Ficha
 import expedienterosa.nucleo.Jornada
 import expedienterosa.nucleo.JsonContrato
 import expedienterosa.nucleo.Organizacion
+import expedienterosa.nucleo.PaginaDuplicados
 import expedienterosa.nucleo.Preparacion
 import expedienterosa.nucleo.PuestaAlDia
 import expedienterosa.nucleo.Rol
@@ -115,17 +117,20 @@ class Telefono(
     fun haySesion() = secretos.leer(ClienteApi.TOKEN) != null
 
     /** Necesita señal. Deja listo el texto de consentimiento, para que la primera alta pueda ser sin red. */
-    suspend fun entrar(usuario: String, contrasena: String) = withContext(hilo) {
+    suspend fun entrar(usuario: String, contrasena: String) = enDisco {
         val entrada = api.entrar(usuario.trim(), contrasena)
         if (entrada.cuenta.rolApp == null) {
             api.salir(entrada.token)
             throw Falla(TipoFalla.SIN_PERMISO, "Esta cuenta no usa el teléfono: entra desde el panel en la computadora.")
         }
-        // Otra persona, sin que la anterior saliera: lo que bajó para la anterior no es suyo.
+        // Otra persona, o la misma con otro rol, sin haber salido: lo que bajó para la cuenta anterior no es suyo.
         val anterior = almacen.leer<Cuenta>(CUENTA)
-        if (anterior != null && anterior.login != entrada.cuenta.login) sincronizador.borrarLoQueYaEstaEnElServidor()
-        secretos.guardar(ClienteApi.TOKEN, entrada.token)
+        val esOtra = anterior != null && (anterior.login != entrada.cuenta.login || anterior.rol != entrada.cuenta.rol)
+        // El token va al final: si la app muere a la mitad se vuelve a entrar, y nada queda a nombre de otra persona.
+        secretos.guardar(ClienteApi.TOKEN, null)
+        if (esOtra) sincronizador.borrarLoQueYaEstaEnElServidor()
         almacen.escribir(CUENTA, entrada.cuenta)
+        secretos.guardar(ClienteApi.TOKEN, entrada.token)
         try {
             sincronizador.bajarOrganizacion()
         } catch (_: Falla) {
@@ -135,8 +140,22 @@ class Telefono(
         programar()
     }
 
+    /** Para que la pantalla de entrar ya diga de quién es. Sin señal no pasa nada. */
+    suspend fun conocerOrganizacion() {
+        try {
+            enDisco { sincronizador.bajarOrganizacion() }
+        } catch (_: Falla) {
+        }
+    }
+
+    /** Pares que podrían ser la misma persona. Solo con señal: aquí no se guardan. */
+    suspend fun duplicados(cursor: String?): PaginaDuplicados = withContext(hilo) { api.duplicados(cursor) }
+
+    /** La decisión se toma en el servidor; al ponerse al día este teléfono la aprende igual que los demás. */
+    suspend fun resolver(a: String, b: String, unir: Boolean) = withContext(hilo) { api.resolver(a, b, unir) }
+
     /** Sale ya, aunque no haya señal. Lo que falta mandar se queda en el teléfono. */
-    suspend fun salir() = withContext(hilo) {
+    suspend fun salir() = enDisco {
         val token = secretos.leer(ClienteApi.TOKEN)
         almacen.enTransaccion {
             almacen.ponerAjuste(Ajuste.POR_BORRAR, "1")
@@ -148,18 +167,33 @@ class Telefono(
         _sync.update { it.copy(ultima = null) }
     }
 
-    suspend fun ponerAlDia(): PuestaAlDia = withContext(hilo) {
-        trabajando { sincronizador.ponerAlDia().also { r -> _sync.update { it.copy(ultima = r) } } }
+    suspend fun ponerAlDia(): PuestaAlDia = trabajando {
+        val r = try {
+            enDisco { sincronizador.ponerAlDia() }
+        } catch (f: Falla) {
+            PuestaAlDia(falla = f)
+        }
+        _sync.update { it.copy(ultima = r) }
+        r
     }
 
-    suspend fun prepararComunidad(comunidad: String, entidad: String): Int = withContext(hilo) {
+    suspend fun prepararComunidad(comunidad: String, entidad: String): Int = enDisco {
         trabajando {
             sincronizador.prepararComunidad(comunidad).also { almacen.ponerAjuste(Ajuste.ENTIDAD, entidad.ifBlank { null }) }
         }
     }
 
     /** Guarda algo capturado y pide que se mande cuando haya señal. */
-    suspend fun <T> capturar(bloque: Captura.() -> T): T = withContext(hilo) { captura.bloque().also { programar() } }
+    suspend fun <T> capturar(bloque: Captura.() -> T): T = enDisco { captura.bloque().also { programar() } }
+
+    /** Que se llene el teléfono es una falla más que se dice en pantalla, no algo que cierre la app. */
+    private suspend fun <T> enDisco(bloque: suspend () -> T): T = withContext(hilo) {
+        try {
+            bloque()
+        } catch (e: SQLException) {
+            throw Falla(TipoFalla.TELEFONO_LLENO, causa = e)
+        }
+    }
 
     private inline fun <T> trabajando(bloque: () -> T): T {
         _sync.update { it.copy(enCurso = it.enCurso + 1) }

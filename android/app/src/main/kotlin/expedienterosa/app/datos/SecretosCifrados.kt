@@ -5,7 +5,9 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import expedienterosa.nucleo.Falla
 import expedienterosa.nucleo.Secretos
+import expedienterosa.nucleo.TipoFalla
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -48,7 +50,7 @@ class SecretosCifrados(contexto: Context, private val clave: () -> SecretKey = :
             cifra.updateAAD(llave.toByteArray())
             editor.putString(llave, Base64.encodeToString(cifra.iv + cifra.doFinal(valor.toByteArray()), Base64.NO_WRAP))
         }
-        check(editor.commit()) { "No se pudo guardar la sesión" }
+        if (!editor.commit()) throw Falla(TipoFalla.TELEFONO_LLENO)
     }
 
     private companion object {
