@@ -4,8 +4,8 @@ import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 
-process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_REGLAS ?? new URL('/6', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
-if (!/\/6$/.test(process.env.VALKEY_URL)) throw new Error('estas pruebas limpian la base: la URL debe terminar en /6');
+process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_REGLAS ?? new URL('/5', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
+if (!/\/5$/.test(process.env.VALKEY_URL)) throw new Error('estas pruebas limpian la base: la URL debe terminar en /5');
 
 const { default: app, valkey, cerrar } = await import('../src/index');
 const { decidirSeguimiento, estaIncompleto, BETHESDA } = await import('../src/reglas');
