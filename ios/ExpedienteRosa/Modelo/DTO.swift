@@ -22,6 +22,7 @@ struct PacienteDTO: Codable, Sendable, Hashable {
     var visitas: [VisitaDTO]? = nil  // solo viene en GET /pacientes
     var edadEn: String? = nil     // «AAAA-MM-DD» en que tenía `edad`
     var fusionadaEn: String? = nil   // solo viene en GET /pacientes/:id de una ficha que ya se unió
+    var firmaGuardada: Bool? = nil   // el servidor tiene el trazo; no se manda
 }
 
 extension PacienteDTO {
@@ -37,7 +38,8 @@ extension PacienteDTO {
                   entidadNacimiento: try c.decodeIfPresent(String.self, forKey: .entidadNacimiento),
                   idExterno: try c.decodeIfPresent(String.self, forKey: .idExterno) ?? NombreViejo.idExterno(de: decoder),
                   version: try c.decodeIfPresent(Int.self, forKey: .version), visitas: try c.decodeIfPresent([VisitaDTO].self, forKey: .visitas),
-                  edadEn: try c.decodeIfPresent(String.self, forKey: .edadEn), fusionadaEn: try c.decodeIfPresent(String.self, forKey: .fusionadaEn))
+                  edadEn: try c.decodeIfPresent(String.self, forKey: .edadEn), fusionadaEn: try c.decodeIfPresent(String.self, forKey: .fusionadaEn),
+                  firmaGuardada: try c.decodeIfPresent(Bool.self, forKey: .firmaGuardada))
     }
 }
 
@@ -309,9 +311,12 @@ struct SeguimientoDTO: Codable, Sendable, Identifiable, Hashable {
     var tipo: String
     var fecha: String
     var motivo: String?
-    var fechaLimite: String
-    var vencido: Bool
-    var diasRestantes: Int
+    // Enfermería recibe a quién falta avisarle, sin resultado ni plazo.
+    var fechaLimite: String? = nil
+    var vencido: Bool? = nil
+    var diasRestantes: Int? = nil
+    /// Avisarle no la saca de la lista: falta que la atiendan.
+    var avisadoEn: String? = nil
     var paciente: PacienteCorta
     var id: String { estudioId }
 }

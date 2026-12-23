@@ -43,7 +43,8 @@ struct Repositorio {
          comunidadJornada: String? = UserDefaults.standard.string(forKey: "comunidad"),
          estadoJornada: String? = UserDefaults.standard.string(forKey: "estado"), formulario: Formulario = Formulario()) {
         self.formulario = formulario
-        self.contexto = contexto; self.autor = autor; self.alCambiar = alCambiar
+        // El servidor no acepta un registro sin quién lo hizo.
+        self.contexto = contexto; self.autor = autor.limpio.nilSiVacio ?? Config.dispositivo; self.alCambiar = alCambiar
         self.comunidadJornada = comunidadJornada?.limpio.nilSiVacio
         self.estadoJornada = estadoJornada?.limpio.nilSiVacio
     }
@@ -53,12 +54,14 @@ struct Repositorio {
         let f = DateFormatter()
         f.locale = Locale(identifier: "es_MX")
         f.dateFormat = "LLLL yyyy"
-        return "\(comunidad) · \(f.string(from: fecha))"
+        // La API acepta 120 letras y rechazaría la visita, no el estudio que cuelga de ella.
+        let mes = " · " + f.string(from: fecha)
+        return comunidad.prefix(120 - mes.count) + mes
     }
 
-    /// Visita nueva con la entidad y el nombre de la jornada en curso.
+    /// Visita nueva con la comunidad, la entidad y el nombre de la jornada en curso: donde se atendió, no donde vive.
     private func nuevaVisita(_ p: Paciente, fecha: Date, motivo: String?) -> Visita {
-        Visita(pacienteId: p.id, fecha: fecha, comunidad: p.comunidad, motivo: motivo, registradaPor: autor,
+        Visita(pacienteId: p.id, fecha: fecha, comunidad: comunidadJornada ?? p.comunidad, motivo: motivo, registradaPor: autor,
                estado: estadoJornada,
                jornada: Self.nombreJornada(comunidad: comunidadJornada ?? p.comunidad, fecha: fecha))
     }
@@ -115,7 +118,7 @@ struct Repositorio {
         var registros: [any PersistentModel] = []
         var eventos: [EventoPendiente] = []
         let delDia: Visita
-        if let ya = visita(de: p, dia: e.fecha) {
+        if let ya = try visita(de: p, dia: e.fecha) {
             delDia = ya
         } else {
             delDia = nuevaVisita(p, fecha: e.fecha, motivo: "jornada de tamizaje")
@@ -152,7 +155,7 @@ struct Repositorio {
         let p = viva(de: ficha)
         let motivo = motivo?.limpio.nilSiVacio
         if let motivo, motivo.count > 200 { throw Falla.motivoLargo }
-        if let ya = visita(de: p, dia: .now) { return ya }
+        if let ya = try visita(de: p, dia: .now) { return ya }
         let v = nuevaVisita(p, fecha: .now, motivo: motivo)
         try guardar([v], [EventoPendiente(tipo: "visita", payload: try JSONEncoder().encode(v.dto))])
         return v
@@ -166,10 +169,12 @@ struct Repositorio {
     /// la última que se sabe del servidor (solo la mueve el Sincronizador). Manda solo los campos que se
     /// pasan (los cambiados). Si en el servidor alguien más ya cambió a la paciente, no se aplica allá y
     /// queda en /conflictos para la coordinadora.
-    /// Si ya hay una corrección suya por mandar, se juntan en una: dos con la misma base chocarían entre sí.
+    /// Si ya hay una corrección suya por mandar, se juntan en una. La de otra persona va aparte, con su nombre.
+    /// `desde`: lo que se veía al empezar a escribir. Si mientras tanto bajó del servidor otro valor para uno de estos
+    /// campos, viaja con la versión de entonces y lo decide coordinación.
     /// Si el servidor no aceptó su alta, se corrige el alta. En una ficha que ya se unió se manda con el id que se
     /// tenía en pantalla: el servidor sabe a cuál va y si choca.
-    func actualizar(_ p: Paciente, campos: [String: ValorCampo]) throws {
+    func actualizar(_ p: Paciente, campos: [String: ValorCampo], desde: EdicionDatos? = nil) throws {
         var limpios: [String: ValorCampo] = [:]
         for (k, v) in campos {
             guard Self.camposEditables.contains(k) else { throw Falla.campoNoEditable(k) }
@@ -191,11 +196,12 @@ struct Repositorio {
         }
         guard !limpios.isEmpty else { throw Falla.sinCambios }
         if limpios["edad"] != nil { limpios["edadEn"] = .texto(Dia.hoy) }   // la edad siempre va con su fecha
-        if let ev = altaRechazada(de: p) { return try corregirAlta(ev, p, limpios) }
+        if let ev = try altaRechazada(de: p) { return try corregirAlta(ev, p, limpios) }
 
-        let previa = correccionPendiente(de: p)
+        let ultima = try correccionPendiente(de: p), previa = ultima?.dto.autor == autor ? ultima : nil
+        let sinCambiar = desde.map { d in limpios.keys.allSatisfy { d.vistos[$0] == .some(p.valor($0)) } } ?? true
         let a = ActualizacionDTO(pacienteId: p.id, campos: (previa?.dto.campos ?? [:]).merging(limpios) { $1 },
-                                 versionBase: previa?.dto.versionBase ?? p.version, autor: autor)
+                                 versionBase: ultima?.dto.versionBase ?? (sinCambiar ? p.version : desde!.version), autor: autor)
         let payload = try JSONEncoder().encode(a)
         let evento = previa?.evento ?? EventoPendiente(tipo: "actualizacion", payload: payload)
         let antes = p.instantanea, llaveAntes = evento.llave, payloadAntes = evento.payload, motivoAntes = evento.motivo
@@ -218,10 +224,11 @@ struct Repositorio {
         alCambiar?()
     }
 
-    private func correccionPendiente(de p: Paciente) -> (evento: EventoPendiente, dto: ActualizacionDTO)? {
+    /// La última por mandar, de quien sea.
+    private func correccionPendiente(de p: Paciente) throws -> (evento: EventoPendiente, dto: ActualizacionDTO)? {
         let d = FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.tipo == "actualizacion" && $0.confirmadoEn == nil },
                                                  sortBy: [SortDescriptor(\.creado, order: .reverse)])
-        for ev in (try? contexto.fetch(d)) ?? [] {
+        for ev in try contexto.fetch(d) {
             if let a = ev.dto?.actualizacion, a.pacienteId == p.id { return (ev, a) }
         }
         return nil
@@ -236,14 +243,14 @@ struct Repositorio {
     }
 
     /// Visita de la paciente en el mismo día (calendario del teléfono).
-    func visita(de p: Paciente, dia: Date) -> Visita? {
+    func visita(de p: Paciente, dia: Date) throws -> Visita? {
         let cal = Calendar.current
         let inicio = cal.startOfDay(for: dia)
         guard let fin = cal.date(byAdding: .day, value: 1, to: inicio) else { return nil }
         let id = p.id
         let d = FetchDescriptor<Visita>(predicate: #Predicate { $0.pacienteId == id && $0.fecha >= inicio && $0.fecha < fin },
                                         sortBy: [SortDescriptor(\.fecha)])
-        return try? contexto.fetch(d).first
+        return try contexto.fetch(d).first
     }
 
     /// Estudios de la paciente, el más reciente primero.

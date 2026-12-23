@@ -288,6 +288,11 @@ struct ClienteAPI: Sendable {
 
 /// Lee las fechas que manda el servidor: ISO 8601 con o sin milisegundos, o solo "YYYY-MM-DD".
 enum Fechas {
+    /// Para un estudio o una visita cuya fecha no se pudo leer: la más vieja, para que nunca pase por la de hoy.
+    static let sinLeer = Date.distantPast
+
+    static func dia(_ d: Date, _ formato: Date.FormatStyle) -> String { d <= sinLeer + 86_400 ? "Fecha sin leer" : d.formatted(formato) }
+
     static func leer(_ s: String?) -> Date? {
         guard let s, !s.isEmpty else { return nil }
         if let d = try? Date.ISO8601FormatStyle().parse(s) { return d }

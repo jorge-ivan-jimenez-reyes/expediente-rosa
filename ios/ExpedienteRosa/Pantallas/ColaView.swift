@@ -182,7 +182,7 @@ struct CorregirVisitaView: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("Fecha", value: visita.fecha.formatted(.dateTime.day().month(.wide).year()))
+                    LabeledContent("Fecha", value: Fechas.dia(visita.fecha, .dateTime.day().month(.wide).year()))
                     TextField("Comunidad", text: $comunidad)
                     TextField("Motivo", text: $motivo, axis: .vertical)
                 }

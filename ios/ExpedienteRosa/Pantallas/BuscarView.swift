@@ -501,6 +501,7 @@ private struct YaVinieron: View {
     private static let espanol = Locale(identifier: "es_MX")
 
     static func cuando(_ d: Date) -> String {
+        if d == Fechas.sinLeer { return "sin fecha" }
         let cal = Calendar.current
         let dias = cal.dateComponents([.day], from: cal.startOfDay(for: d), to: cal.startOfDay(for: .now)).day ?? 0
         switch dias {

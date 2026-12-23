@@ -49,6 +49,8 @@ final class Paciente {
     var consentimientoFirmado: Data? // trazo de la firma (PencilKit), solo en el teléfono
     var creadaPor: String
     var creada: Date
+    /// El servidor tiene el trazo de su firma. nil: todavía no lo ha dicho.
+    var firmaGuardada: Bool?
     var fusionadaEn: String?
     var entidadNacimiento: String?
     /// El número que le da la organización; cómo le dice sale de `Organizacion.etiquetas`.
@@ -66,6 +68,13 @@ final class Paciente {
     }
 
     var nombreCompleto: String { [nombre, apellidoPaterno, apellidoMaterno].compactMap { $0 }.joined(separator: " ") }
+
+    /// Lo que se sabe de su firma. Que haya fecha no quiere decir que haya firma.
+    var textoFirma: String {
+        guard let dia = consentimiento?.formatted(.dateTime.day().month(.abbreviated).year()) else { return "Sin fecha de firma" }
+        if consentimientoFirmado != nil || firmaGuardada == true { return "Firmó el \(dia)" }
+        return "Consentimiento del \(dia)" + (firmaGuardada == false ? ", sin firma guardada" : "")
+    }
 
     /// El día al que corresponde `edad`. Si no se guardó, el del alta: es lo que supone también el servidor.
     var edadDesde: String? { edad == nil ? nil : edadEn ?? Dia.texto(creada) }

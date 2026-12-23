@@ -6,52 +6,16 @@ struct EditarDatosView: View {
     let paciente: Paciente
     @Environment(Sincronizador.self) private var sync
     @Environment(\.dismiss) private var cerrar
-    @State private var nombre: String
-    @State private var paterno: String
-    @State private var materno: String
-    @State private var nacimiento: String
-    @State private var edad: String
-    @State private var comunidad: String
-    @State private var municipio: String
-    @State private var entidad: String
-    @State private var idExterno: String
+    @State private var datos: EdicionDatos
     @State private var error: String?
     @State private var guardado = false
-    /// La edad con la que se abrió: la de hoy, no la que dijo hace años.
-    private let edadInicial: Int?
 
     init(paciente: Paciente) {
         self.paciente = paciente
-        _nombre = State(initialValue: paciente.nombre)
-        _paterno = State(initialValue: paciente.apellidoPaterno)
-        _materno = State(initialValue: paciente.apellidoMaterno ?? "")
-        _nacimiento = State(initialValue: paciente.nacimiento ?? "")
-        edadInicial = paciente.nacimiento == nil ? paciente.edadActual : paciente.edad
-        _edad = State(initialValue: edadInicial.map(String.init) ?? "")
-        _comunidad = State(initialValue: paciente.comunidad)
-        _municipio = State(initialValue: paciente.municipio ?? "")
-        _entidad = State(initialValue: paciente.entidadNacimiento ?? "")
-        _idExterno = State(initialValue: paciente.idExterno ?? "")
+        _datos = State(initialValue: EdicionDatos(paciente))
     }
 
-    /// Campos distintos a los guardados. Un campo vaciado no viaja: la API no deja borrar.
-    private var cambios: [String: ValorCampo] {
-        var c: [String: ValorCampo] = [:]
-        func texto(_ k: String, _ nuevo: String, _ viejo: String?) {
-            let n = nuevo.limpio
-            if !n.isEmpty, n != (viejo ?? "") { c[k] = .texto(n) }
-        }
-        texto("nombre", nombre, paciente.nombre)
-        texto("apellidoPaterno", paterno, paciente.apellidoPaterno)
-        texto("apellidoMaterno", materno, paciente.apellidoMaterno)
-        texto("nacimiento", nacimiento, paciente.nacimiento)
-        texto("comunidad", comunidad, paciente.comunidad)
-        texto("municipio", municipio, paciente.municipio)
-        texto("entidadNacimiento", entidad, paciente.entidadNacimiento)
-        texto("idExterno", idExterno, paciente.idExterno)
-        if let n = Int(edad.limpio), n != edadInicial { c["edad"] = .numero(n) }
-        return c
-    }
+    private var cambios: [String: ValorCampo] { datos.cambios }
 
     private var formulario: Formulario { sync.organizacion.formulario }
 
@@ -59,19 +23,19 @@ struct EditarDatosView: View {
         NavigationStack {
             Form {
                 Section {
-                    campo("Nombre", $nombre)
-                    campo("Apellido paterno", $paterno)
-                    campo("Apellido materno", $materno)
+                    campo("Nombre", $datos.nombre)
+                    campo("Apellido paterno", $datos.paterno)
+                    campo("Apellido materno", $datos.materno)
                 } header: {
                     Text("Nombre").foregroundStyle(Tema.secundario)
                 }
                 Section {
-                    campo("Nacimiento", $nacimiento, ayuda: "AAAA-MM-DD", teclado: .numbersAndPunctuation)
-                    campo("Edad", $edad, teclado: .numberPad)
-                    if formulario.entidadNacimiento != .oculto { campo("Entidad de nacimiento", $entidad) }
-                    campo("Comunidad", $comunidad)
-                    if formulario.municipio != .oculto { campo("Municipio", $municipio) }
-                    if formulario.idExterno != .oculto { campo(sync.organizacion.etiquetas.idExterno, $idExterno, mayusculas: true) }
+                    campo("Nacimiento", $datos.nacimiento, ayuda: "AAAA-MM-DD", teclado: .numbersAndPunctuation)
+                    campo("Edad", $datos.edad, teclado: .numberPad)
+                    if formulario.entidadNacimiento != .oculto { campo("Entidad de nacimiento", $datos.entidad) }
+                    campo("Comunidad", $datos.comunidad)
+                    if formulario.municipio != .oculto { campo("Municipio", $datos.municipio) }
+                    if formulario.idExterno != .oculto { campo(sync.organizacion.etiquetas.idExterno, $datos.idExterno, mayusculas: true) }
                 } footer: {
                     Text("Solo se mandan los campos que cambies.").foregroundStyle(Tema.secundario)
                 }
@@ -91,7 +55,7 @@ struct EditarDatosView: View {
             .sensoryFeedback(.success, trigger: guardado)
             #if DEBUG
             .onAppear {
-                if ModoCaptura.pantalla == "editar", idExterno.isEmpty { idExterno = "PR-0142"; entidad = "Oaxaca" }
+                if ModoCaptura.pantalla == "editar", datos.idExterno.isEmpty { datos.idExterno = "PR-0142"; datos.entidad = "Oaxaca" }
             }
             #endif
         }
@@ -111,12 +75,46 @@ struct EditarDatosView: View {
 
     private func guardar() {
         do {
-            try sync.repositorio.actualizar(paciente, campos: cambios)
+            try sync.repositorio.actualizar(paciente, campos: cambios, desde: datos)
             guardado = true
             cerrar()
         } catch {
             withAnimation(Tema.resorte) { self.error = error.localizedDescription }
         }
+    }
+}
+
+/// Lo que se escribe en «Editar datos», y lo que había al abrirla: mientras está abierta puede bajar algo del servidor.
+@MainActor
+struct EdicionDatos {
+    var nombre: String, paterno: String, materno: String, nacimiento: String, edad: String
+    var comunidad: String, municipio: String, entidad: String, idExterno: String
+    /// La edad con la que se abrió: la de hoy, no la que dijo hace años.
+    private let edadInicial: Int?
+    let vistos: Paciente.Instantanea
+    let version: Int
+
+    init(_ p: Paciente) {
+        vistos = p.instantanea; version = p.version
+        nombre = p.nombre; paterno = p.apellidoPaterno; materno = p.apellidoMaterno ?? ""
+        nacimiento = p.nacimiento ?? ""
+        edadInicial = p.nacimiento == nil ? p.edadActual : p.edad
+        edad = edadInicial.map(String.init) ?? ""
+        comunidad = p.comunidad; municipio = p.municipio ?? ""; entidad = p.entidadNacimiento ?? ""; idExterno = p.idExterno ?? ""
+    }
+
+    /// Lo que se cambió. Un campo vaciado no viaja: la API no deja borrar.
+    var cambios: [String: ValorCampo] {
+        var c: [String: ValorCampo] = [:]
+        func texto(_ k: String, _ nuevo: String) {
+            let n = nuevo.limpio
+            if !n.isEmpty, n != ((vistos[k] ?? nil)?.description ?? "") { c[k] = .texto(n) }
+        }
+        texto("nombre", nombre); texto("apellidoPaterno", paterno); texto("apellidoMaterno", materno)
+        texto("nacimiento", nacimiento); texto("comunidad", comunidad); texto("municipio", municipio)
+        texto("entidadNacimiento", entidad); texto("idExterno", idExterno)
+        if let n = Int(edad.limpio), n != edadInicial { c["edad"] = .numero(n) }
+        return c
     }
 }
 

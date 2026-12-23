@@ -99,9 +99,9 @@ extension Repositorio {
         alCambiar?()
     }
 
-    func altaRechazada(de p: Paciente) -> EventoPendiente? {
+    func altaRechazada(de p: Paciente) throws -> EventoPendiente? {
         let d = FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.tipo == "alta" && $0.confirmadoEn == nil && $0.motivo != nil && !$0.reintentable })
-        return ((try? contexto.fetch(d)) ?? []).first { $0.dto?.pacienteId == p.id }
+        return try contexto.fetch(d).first { $0.dto?.pacienteId == p.id }
     }
 
     func corregirAlta(_ ev: EventoPendiente, _ p: Paciente, _ campos: [String: ValorCampo]) throws {

@@ -357,6 +357,8 @@ final class ServidorFalso: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var alRecibir: (@Sendable (_ eventos: [[String: Any]]) -> (Int, String))?
     /// Contesta todo, con cabeceras. Manda sobre lo demás.
     nonisolated(unsafe) static var alPedir: (@Sendable (URLRequest, Data) -> (Int, String, [String: String]))?
+    /// Detiene una respuesta ya calculada hasta que se suelte el semáforo, sin detener a las demás.
+    nonisolated(unsafe) static var detener: (@Sendable (_ ruta: String) -> DispatchSemaphore?)?
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -375,9 +377,13 @@ final class ServidorFalso: URLProtocol, @unchecked Sendable {
             (codigo, cuerpo) = (r.0, Data(r.1.utf8))
         }
         let r = HTTPURLResponse(url: request.url!, statusCode: codigo, httpVersion: nil, headerFields: cabeceras)!
-        client?.urlProtocol(self, didReceive: r, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: cuerpo)
-        client?.urlProtocolDidFinishLoading(self)
+        nonisolated(unsafe) let yo = self
+        let entregar: @Sendable () -> Void = { [cuerpo] in
+            yo.client?.urlProtocol(yo, didReceive: r, cacheStoragePolicy: .notAllowed)
+            yo.client?.urlProtocol(yo, didLoad: cuerpo)
+            yo.client?.urlProtocolDidFinishLoading(yo)
+        }
+        if let espera = Self.detener?(request.url!.path) { DispatchQueue.global().async { espera.wait(); entregar() } } else { entregar() }
     }
     override func stopLoading() {}
 

@@ -84,6 +84,11 @@ struct JornadaView: View {
                 }
             }
             .animation(Tema.resorte, value: estadoMascota)
+            if sync.colaSinLeer {
+                Label("\(Sincronizador.sinLeerCola) La cifra es la última que se supo. No borres la app; ciérrala y ábrela otra vez.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.nota).foregroundStyle(Tema.rojo)
+            }
             if sync.colaAtorada { atorada }
             if sync.pendientes > 0 {
                 NavigationLink { ColaView() } label: {
@@ -178,7 +183,7 @@ struct JornadaView: View {
             }
             .buttonStyle(.glass)
             .tint(Tema.rosa)
-            .disabled(!sync.enLinea || preparando)
+            .disabled(!sync.enLinea || preparando || comunidad.limpio.isEmpty)
         }
         if let preparadas {
             Label("\(preparadas) pacientes en el teléfono", systemImage: "checkmark.circle.fill")

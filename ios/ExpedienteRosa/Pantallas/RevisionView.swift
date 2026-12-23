@@ -111,7 +111,7 @@ struct RevisionView: View {
         let texto: String = switch seccion {
         case .duplicados: "Aquí aparecen las pacientes que dos teléfonos registraron por separado."
         case .conflictos: "Aquí aparece lo que chocó con un registro o un cambio de otro teléfono."
-        case .seguimiento: "Ningún estudio anormal espera atención."
+        case .seguimiento: rol == .enfermeria ? "Ninguna paciente espera que le avisen." : "Ningún estudio anormal espera atención."
         }
         return ContentUnavailableView {
             // La mascota no va en Seguimiento: ahí se habla de estudios anormales.
@@ -339,13 +339,14 @@ struct TarjetaConflicto: View {
     }
 }
 
-/// Anormales sin atender, vencidos primero (el servidor ya los manda en ese orden).
+/// Anormales sin atender, vencidos primero (el servidor ya los manda en ese orden). A enfermería le llegan las
+/// pacientes por avisar, sin resultado.
 struct ListaSeguimiento: View {
     var filas: [SeguimientoDTO]
 
     var body: some View {
         Tarjeta(espacio: 0) {
-            Text("Sin atender").font(.seccion).padding(.bottom, Tema.Espacio.s)
+            Text(filas.contains { $0.fechaLimite != nil } ? "Sin atender" : "Por avisar").font(.seccion).padding(.bottom, Tema.Espacio.s)
             ForEach(Array(filas.enumerated()), id: \.element.id) { i, f in
                 if i > 0 { Divider() }
                 HStack(alignment: .center, spacing: Tema.Espacio.m) {
@@ -354,7 +355,7 @@ struct ListaSeguimiento: View {
                         Text(detalle(f)).font(.nota).foregroundStyle(Tema.secundario)
                     }
                     Spacer(minLength: Tema.Espacio.s)
-                    plazo(f)
+                    if let dias = f.diasRestantes { plazo(dias, vencido: f.vencido == true) }
                 }
                 .padding(.vertical, Tema.Espacio.m)
                 .accessibilityElement(children: .combine)
@@ -363,12 +364,12 @@ struct ListaSeguimiento: View {
     }
 
     private func detalle(_ f: SeguimientoDTO) -> String {
-        [TipoEstudio(rawValue: f.tipo)?.nombre ?? f.tipo, f.motivo, f.paciente.comunidad].compactMap { $0 }.joined(separator: " · ")
+        [TipoEstudio(rawValue: f.tipo)?.nombre ?? f.tipo, f.motivo, f.paciente.comunidad, f.avisadoEn == nil ? nil : "ya se le avisó"].compactMap { $0 }.joined(separator: " · ")
     }
 
-    private func plazo(_ f: SeguimientoDTO) -> some View {
-        let d = abs(f.diasRestantes)
-        return f.vencido
+    private func plazo(_ dias: Int, vencido: Bool) -> some View {
+        let d = abs(dias)
+        return vencido
             ? Chip(texto: "Venció hace \(d) d", icono: "exclamationmark.triangle.fill", color: Tema.rojo)
             : Chip(texto: "Faltan \(d) d", icono: "clock.fill", color: Tema.ambar)
     }

@@ -30,6 +30,8 @@ final class Sincronizador {
     }
     /// Eventos guardados en el teléfono que el servidor aún no confirma.
     private(set) var pendientes: Int = 0
+    /// No se pudo leer la cola: `pendientes` es lo último que se supo.
+    private(set) var colaSinLeer = false
     private(set) var ultimaSync: Date?
     private(set) var sincronizando = false
     /// Por qué no se mandó la cola la última vez, también si se intentó sola. nil si salió bien.
@@ -102,6 +104,13 @@ final class Sincronizador {
     /// Fichas que el servidor dijo que ya se unieron a otra (`redirigidoA`), por aplicar junto con las decisiones.
     @ObservationIgnored private var redirigidas: [String: String] = [:]
 
+    /// Orden en que se pidieron las bajadas y se confirmó lo mandado. Una respuesta pedida antes de lo último que se
+    /// supo de una ficha ya no la toca.
+    @ObservationIgnored private var reloj = 0
+    @ObservationIgnored private var escrita: [String: Int] = [:]
+    @ObservationIgnored private var cambioDeBase = 0
+    private func marcar() -> Int { reloj += 1; return reloj }
+
     private var redDisponible = true
     @ObservationIgnored private let monitor: NWPathMonitor?
 
@@ -129,10 +138,16 @@ final class Sincronizador {
                     formulario: organizacion.formulario)
     }
 
+    static let sinLeerCola = "No se pudo leer lo que falta mandar."
+
     func actualizarPendientes() {
-        pendientes = (try? contexto.fetchCount(FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.confirmadoEn == nil }))) ?? 0
-        rechazados = repositorioDeLectura.cola(soloRechazados: true)
+        // Si el archivo no se puede leer, `fetchCount` no lanza: contesta `NSNotFound`.
+        let n = (try? contexto.fetchCount(FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.confirmadoEn == nil }))) ?? NSNotFound
+        colaSinLeer = n == NSNotFound
         cambiosCola += 1
+        guard !colaSinLeer else { return }
+        pendientes = n
+        rechazados = repositorioDeLectura.cola(soloRechazados: true)
     }
 
     /// Sin `alCambiar`: leer la cola no la cambia.
@@ -222,12 +237,16 @@ final class Sincronizador {
 
     private func bajar(comunidad: String) async throws -> Int {
         let sesion = api.token(), clave = Self.clave(comunidad)
-        let previa = try estado().comunidades[clave]
+        // Sin comunidad el servidor manda todo el padrón.
+        guard !clave.isEmpty else { throw Repositorio.Falla.faltaComunidad }
+        let previa = try estado().comunidades[clave], pedida = marcar()
         let r = try await api.pacientes(comunidad: comunidad, etag: previa?.etag)
         // Alguien salió mientras bajaba: ya no se guarda.
         guard api.token() == sesion else { throw ErrorSync.sesionVencida }
+        // Es de la base de antes del respaldo.
+        guard pedida > cambioDeBase else { return try await bajar(comunidad: comunidad) }
         guard let lista = r.lista else { return previa?.pacientes ?? 0 }   // 304: nada cambió
-        try importar(lista, de: comunidad, etag: r.etag)
+        try importar(lista, de: comunidad, etag: r.etag, pedida: pedida)
         return lista.count
     }
 
@@ -328,9 +347,9 @@ final class Sincronizador {
 
     /// Mete al teléfono las pacientes del servidor. Público para poder probarlo sin red. Nunca borra: que el servidor
     /// no mande una ficha puede ser un respaldo viejo, y aquí podría estar la única copia.
-    func importar(_ lista: [PacienteDTO], de comunidad: String? = nil, etag: String? = nil) throws {
+    func importar(_ lista: [PacienteDTO], de comunidad: String? = nil, etag: String? = nil, pedida: Int? = nil) throws {
         do {
-            let completa = try meter(lista)
+            let completa = try meter(lista, pedida: pedida ?? marcar())
             if let comunidad {
                 // Si a alguna no se le tocaron los datos porque tiene correcciones por mandar, sin ETag:
                 // un «nada cambió» la dejaría así para siempre.
@@ -343,8 +362,9 @@ final class Sincronizador {
         }
     }
 
-    /// Sin guardar. Devuelve false si a alguna le respetó sus correcciones por mandar.
-    private func meter(_ lista: [PacienteDTO]) throws -> Bool {
+    /// Sin guardar. Devuelve false si a alguna le respetó sus correcciones por mandar o algo más nuevo.
+    private func meter(_ todas: [PacienteDTO], pedida: Int) throws -> Bool {
+        let lista = todas.filter { escrita[$0.id, default: 0] <= pedida }
         let ids = lista.map(\.id)
         let existentes = try contexto.fetch(FetchDescriptor<Paciente>(predicate: #Predicate { ids.contains($0.id) }))
         var porId = Dictionary(existentes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -375,7 +395,9 @@ final class Sincronizador {
                 porId[d.id] = p
             }
             // Lo que manda el servidor gana; la firma (solo en el teléfono) no se toca.
+            escrita[d.id] = pedida
             p.folio = d.folio
+            if let hay = d.firmaGuardada { p.firmaGuardada = hay }
             if !conCambios.contains(d.id) {
                 p.nombre = d.nombre
                 p.apellidoPaterno = d.apellidoPaterno
@@ -399,12 +421,12 @@ final class Sincronizador {
 
             for e in d.estudios ?? [] {
                 let resultado = e.resultado.map { Resultado(rawValue: $0) ?? .pendiente }
-                let fecha = Fechas.leer(e.fecha) ?? .now
+                let fecha = Fechas.leer(e.fecha)
                 let conducta = e.conducta.flatMap(Conducta.init(rawValue:))
                 let etapa = e.etapa.flatMap(Etapa.init(rawValue:))
                 if let ya = estudioPorId[e.id] {
                     ya.pacienteId = viva ?? e.pacienteId; ya.tipoRaw = e.tipo
-                    ya.fecha = fecha; ya.registradoPor = e.registradoPor; ya.visitaId = e.visitaId
+                    ya.fecha = fecha ?? ya.fecha; ya.registradoPor = e.registradoPor; ya.visitaId = e.visitaId
                     // Sin resultado, el servidor recortó lo clínico: se queda lo que ya había en el teléfono.
                     if let resultado {
                         ya.resultado = resultado; ya.nota = e.nota == sinDescifrar ? ya.nota ?? e.nota : e.nota; ya.clasificacion = e.clasificacion; ya.conducta = conducta
@@ -415,7 +437,7 @@ final class Sincronizador {
                     if let por = e.interpretadoPor { ya.interpretadoPor = por }
                     if let en = Fechas.leer(e.interpretadoEn) { ya.interpretadoEn = en }
                 } else {
-                    let nuevo = Estudio(id: e.id, pacienteId: viva ?? e.pacienteId, tipo: .exploracion, fecha: fecha,
+                    let nuevo = Estudio(id: e.id, pacienteId: viva ?? e.pacienteId, tipo: .exploracion, fecha: fecha ?? Fechas.sinLeer,
                                         resultado: resultado ?? .pendiente, nota: e.nota, registradoPor: e.registradoPor,
                                         visitaId: e.visitaId, clasificacion: e.clasificacion, conducta: conducta,
                                         etapa: etapa, interpretadoPor: e.interpretadoPor,
@@ -428,15 +450,15 @@ final class Sincronizador {
             }
 
             for v in d.visitas ?? [] {
-                let fecha = Fechas.leer(v.fecha) ?? .now
+                let fecha = Fechas.leer(v.fecha)
                 if let ya = visitaPorId[v.id] {
-                    ya.pacienteId = viva ?? v.pacienteId; ya.fecha = fecha; ya.comunidad = v.comunidad
+                    ya.pacienteId = viva ?? v.pacienteId; ya.fecha = fecha ?? ya.fecha; ya.comunidad = v.comunidad
                     ya.motivo = v.motivo; ya.registradaPor = v.registradaPor
                     if let estado = v.estado { ya.estado = estado }
                     if let jornada = v.jornada { ya.jornada = jornada }
                     if let original = v.fichaOriginal { ya.fichaOriginal = original }
                 } else {
-                    let nueva = Visita(id: v.id, pacienteId: viva ?? v.pacienteId, fecha: fecha, comunidad: v.comunidad,
+                    let nueva = Visita(id: v.id, pacienteId: viva ?? v.pacienteId, fecha: fecha ?? Fechas.sinLeer, comunidad: v.comunidad,
                                        motivo: v.motivo, registradaPor: v.registradaPor, estado: v.estado, jornada: v.jornada)
                     nueva.fichaOriginal = v.fichaOriginal ?? (viva == nil ? nil : d.id)
                     contexto.insert(nueva)
@@ -444,7 +466,7 @@ final class Sincronizador {
                 }
             }
         }
-        return conCambios.isDisjoint(with: ids)
+        return conCambios.isDisjoint(with: ids) && lista.count == todas.count
     }
 
     // MARK: - Internos
@@ -472,6 +494,7 @@ final class Sincronizador {
 
     /// Lo que falta mandar y no espera a que alguien lo corrija, hasta `limite` registros o `pesoLote` bytes.
     private func siguienteLote(sin saltar: [String], hasta limite: Int) throws -> [EventoDTO] {
+        let saltar = try saltar + correccionesEnEspera()
         while true {
             var d = FetchDescriptor<EventoPendiente>(
                 predicate: #Predicate { $0.confirmadoEn == nil && ($0.motivo == nil || $0.reintentable) && !saltar.contains($0.llave) },
@@ -487,6 +510,22 @@ final class Sincronizador {
             if ilegibles { try guardar() }
             if !lote.isEmpty || !ilegibles { return lote }
         }
+    }
+
+    /// De cada paciente sale una corrección a la vez, en orden: la siguiente parte de la versión que deja la anterior.
+    /// Hay varias si las hicieron personas distintas o si las dejó la versión anterior de la app.
+    private func correccionesEnEspera() throws -> [String] {
+        var conUna: Set<String> = [], esperan: [String] = []
+        for ev in try correccionesPorMandar() where ev.motivo == nil || ev.reintentable {
+            guard let id = ev.dto?.pacienteId else { continue }
+            if !conUna.insert(id).inserted { esperan.append(ev.llave) }
+        }
+        return esperan
+    }
+
+    private func correccionesPorMandar() throws -> [EventoPendiente] {
+        try contexto.fetch(FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.tipo == "actualizacion" && $0.confirmadoEn == nil },
+                                                            sortBy: [SortDescriptor(\.creado)]))
     }
 
     /// Manda un lote y apunta lo que el servidor contestó de cada evento. Si lanza, la cola queda igual.
@@ -519,9 +558,12 @@ final class Sincronizador {
                 ev?.motivo = x.motivo
                 ev?.reintentable = x.reintentable ?? false
                 rechazados.append(dto.llave)
+                if ev?.reintentable == false, let a = dto.actualizacion { try noSeAplico(a) }
                 continue
             }
             ev?.confirmadoEn = .now
+            if let id = dto.pacienteId { escrita[id] = marcar() }
+            if dto.consentimiento != nil, x.estado != .conflicto { try dto.pacienteId.flatMap(uniones.ficha)?.firmaGuardada = true }
             ev?.motivo = nil
             switch x.estado {
             case .aplicado: suma.aplicados += 1
@@ -531,21 +573,39 @@ final class Sincronizador {
                 // El teléfono muestra lo propuesto; en el servidor sigue lo de antes.
                 try olvidarBajadas(y: dto.pacienteId.flatMap(uniones.ficha)?.comunidad)
             }
-            if let a = dto.actualizacion, x.estado != .conflicto { try avanzarVersion(a) }
+            if let a = dto.actualizacion {
+                if x.estado == .conflicto { try noSeAplico(a) } else { try avanzarVersion(a, desde: ev?.creado ?? .distantPast) }
+            }
         }
         return (suma, rechazados)
     }
 
     /// El servidor aplicó esta corrección: la ficha subió al menos una versión. Si mientras tanto capturaron otra sobre
     /// la misma base, parte de esta. Si alguien más la cambió, la siguiente chocará en vez de pisarlo.
-    private func avanzarVersion(_ a: ActualizacionDTO) throws {
+    private func avanzarVersion(_ a: ActualizacionDTO, desde: Date) throws {
         if let p = try uniones.ficha(a.pacienteId) { p.version = max(p.version, a.versionBase + 1) }
-        for ev in try contexto.fetch(FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.tipo == "actualizacion" && $0.confirmadoEn == nil })) {
+        // Una más vieja que no se aceptó no avanza: al reintentarla quedaría encima de esta.
+        for ev in try correccionesPorMandar() where ev.creado >= desde {
             guard var otra = ev.dto?.actualizacion, otra.pacienteId == a.pacienteId, otra.versionBase == a.versionBase else { continue }
             otra.versionBase += 1
-            ev.payload = try JSONEncoder().encode(otra)
-            ev.llave = UUID().uuidString
+            try cambiar(ev, a: otra)
         }
+    }
+
+    /// El servidor no aplicó esta corrección. La versión anterior de la app subía la versión al capturar, así que las
+    /// que siguen podrían coincidir por casualidad con el cambio de alguien más y pisarlo: parten de la misma que esta.
+    private func noSeAplico(_ a: ActualizacionDTO) throws {
+        if let p = try uniones.ficha(a.pacienteId) { p.version = min(p.version, a.versionBase) }
+        for ev in try correccionesPorMandar() {
+            guard var otra = ev.dto?.actualizacion, otra.pacienteId == a.pacienteId, otra.versionBase > a.versionBase else { continue }
+            otra.versionBase = a.versionBase
+            try cambiar(ev, a: otra)
+        }
+    }
+
+    private func cambiar(_ ev: EventoPendiente, a otra: ActualizacionDTO) throws {
+        ev.payload = try JSONEncoder().encode(otra)
+        ev.llave = UUID().uuidString
     }
 
     private func rechazar(_ llave: String, _ motivo: MotivoRechazo, reintentable: Bool) throws {
@@ -586,6 +646,7 @@ final class Sincronizador {
         e.epoca = epoca
         guard habia else { return false }
         e.cursor = nil
+        cambioDeBase = marcar()
         try olvidarBajadas()
         try uniones.soltarTodas()
         redirigidas = [:]; paresDecididos = []
@@ -618,12 +679,13 @@ final class Sincronizador {
             guard tipos.count == r.decisiones.count else { throw ErrorSync.decisionNueva }
 
             let pares = r.decisiones.filter { $0.tipo == RespuestaDecisiones.Tipo.unir.rawValue }.map { (a: $0.a, b: $0.b) } + redirigidas.map { (a: $0.value, b: $0.key) }
+            let pedida = marcar()
             let faltan = try await pedirLasQueFaltan(pares)
             guard api.token() == sesion else { throw ErrorSync.sesionVencida }
 
             // De aquí a `guardar` no hay esperas: entra la página entera con su cursor, o nada.
             do {
-                _ = try meter(faltan)
+                _ = try meter(faltan, pedida: pedida)
                 for (d, tipo) in zip(r.decisiones, tipos) {
                     paresDecididos.insert([d.a, d.b])
                     switch tipo {
@@ -720,7 +782,7 @@ final class Sincronizador {
             if e.servidor == nil { e.servidor = actual; try guardar() }
             guard let anterior = e.servidor, anterior != actual else { return }
             servidorAjeno = anterior
-            guard pendientes == 0 else { return }
+            guard pendientes == 0, !colaSinLeer else { return }
             try borrarSincronizado()
             try empezarCon(actual)
             Sesion.borrar()
@@ -745,6 +807,7 @@ final class Sincronizador {
         guard Self.nombre(base) != Self.nombre(cliente.base) else { return }
         guard !sincronizando, !preparandoProximas else { throw ErrorSync.enCurso }
         actualizarPendientes()
+        guard !colaSinLeer else { throw ErrorSync.telefono(Self.sinLeerCola) }
         guard pendientes == 0 else { throw ErrorSync.conPendientes(pendientes) }
         try empezarCon(Self.nombre(base))
         Sesion.borrar()
@@ -796,14 +859,29 @@ final class Sincronizador {
         let todos = try contexto.fetch(FetchDescriptor<EventoPendiente>())
         let confirmados = todos.filter { $0.confirmadoEn != nil }
         let eventos = todos.filter { $0.confirmadoEn == nil }.compactMap(\.dto)
+        // La ficha, el estudio o la visita es lo único que queda de un registro que ya no se puede leer.
+        let ilegibles = todos.filter { $0.confirmadoEn == nil && $0.dto == nil }.map { String(decoding: $0.payload, as: UTF8.self) }
         let firmaEnServidor = Set(confirmados.filter { $0.tipo == "consentimiento" }.compactMap { $0.dto?.pacienteId })
         var pacientes = Set(eventos.compactMap(\.pacienteId))
         // La ficha a la que se unió también: sin ella lo que falta mandar no se vería.
         for id in pacientes { if let viva = try uniones.viva(de: id) { pacientes.insert(viva.id) } }
-        let estudios = Set(eventos.compactMap(\.estudio?.id))
-        let visitas = Set(eventos.compactMap { $0.visita?.id ?? $0.estudio?.visitaId })
+        var estudios = Set(eventos.compactMap(\.estudio?.id))
+        var visitas = Set(eventos.compactMap { $0.visita?.id ?? $0.estudio?.visitaId })
+        let fichas = try contexto.fetch(FetchDescriptor<Paciente>())
+        if !ilegibles.isEmpty {
+            let suyos = try contexto.fetch(FetchDescriptor<Estudio>()), susVisitas = try contexto.fetch(FetchDescriptor<Visita>())
+            for texto in ilegibles {
+                var suyas = Set(fichas.map(\.id).filter(texto.contains))
+                suyas.formUnion(suyos.filter { texto.contains($0.id) }.map(\.pacienteId))
+                suyas.formUnion(susVisitas.filter { texto.contains($0.id) }.map(\.pacienteId))
+                // Con la paciente se queda todo lo suyo. Si ni eso se sabe, no se borra ninguna.
+                pacientes.formUnion(suyas.isEmpty ? Set(fichas.map(\.id)) : suyas)
+                for e in suyos where suyas.isEmpty || suyas.contains(e.pacienteId) { estudios.insert(e.id) }
+                for v in susVisitas where suyas.isEmpty || suyas.contains(v.pacienteId) { visitas.insert(v.id) }
+            }
+        }
 
-        let sobran = try contexto.fetch(FetchDescriptor<Paciente>()).filter { !pacientes.contains($0.id) }
+        let sobran = fichas.filter { !pacientes.contains($0.id) }
         for p in sobran where !firmaEnServidor.contains(p.id) {
             if let firma = p.consentimientoFirmado { try Firmas.guardar(firma, de: p.id) }
         }

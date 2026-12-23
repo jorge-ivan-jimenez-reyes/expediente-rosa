@@ -18,7 +18,7 @@ enum ResumenHistorial {
     }
 
     private static func renglon(_ e: Estudio, _ cual: String) -> String {
-        let dia = e.fecha.formatted(.dateTime.day().month(.abbreviated).year().locale(Locale(identifier: "es_MX")))
+        let dia = Fechas.dia(e.fecha, .dateTime.day().month(.abbreviated).year().locale(Locale(identifier: "es_MX")))
         let dice = e.resultadoSinBajar
             ? "ya tiene resultado, pero no está en este teléfono"
             : [e.resultado.rawValue, e.clasificacion].compactMap { $0?.nilSiVacio }.joined(separator: ", ")

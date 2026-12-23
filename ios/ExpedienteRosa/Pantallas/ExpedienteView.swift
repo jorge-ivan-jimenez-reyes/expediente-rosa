@@ -108,7 +108,7 @@ struct ExpedienteView: View {
             HStack(spacing: Tema.Espacio.s) {
                 Text(paciente.folio).monospaced()
                 Text("·")
-                Text(paciente.consentimiento.map { "Firmó el \($0.formatted(.dateTime.day().month(.abbreviated).year()))" } ?? "Sin fecha de firma")
+                Text(paciente.textoFirma)
             }
             .font(.nota).foregroundStyle(Tema.secundario)
             .padding(.top, Tema.Espacio.xs)
@@ -192,7 +192,7 @@ struct BloqueVisita: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Tema.Espacio.m) {
             HStack(alignment: .firstTextBaseline, spacing: Tema.Espacio.s) {
-                Text(grupo.fecha.formatted(.dateTime.day().month(.wide).year()))
+                Text(Fechas.dia(grupo.fecha, .dateTime.day().month(.wide).year()))
                     .font(.cuerpo.weight(.semibold))
                 if Calendar.current.isDateInToday(grupo.fecha) { Chip(texto: "Hoy") }
                 Spacer()
