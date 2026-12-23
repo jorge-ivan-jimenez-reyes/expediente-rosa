@@ -62,7 +62,8 @@ Estrategia contenida: neutros del sistema + un solo acento rosa. Los colores de 
 | Normal / Anormal / Pendiente | checkmark.circle.fill / exclamationmark.triangle.fill / clock.fill |
 | Mastografía / Ultrasonido / Papanicolaou / Exploración | circle.circle / waveform / testtube.2 / hand.raised |
 | Etapa: Tomado / En laboratorio / Interpretado / Avisada (gris; rosa solo «Interpretado», falta avisar) | tray / flask / checkmark.seal / bell |
-| Escrito por la IA del teléfono | apple.intelligence (solo ahí) |
+| Datos que separó la IA del teléfono | apple.intelligence (solo ahí) |
+| Algo que no se leyó o hay que revisar (ámbar, siempre con texto) | exclamationmark.triangle.fill |
 | Señal | antenna.radiowaves.left.and.right(.slash) |
 
 Un ícono acompaña a una acción o a un estado. No hay íconos de adorno en títulos.
@@ -77,7 +78,8 @@ Un ícono acompaña a una acción o a un estado. No hay íconos de adorno en tí
 | Máximo un texto de ayuda por pantalla | «Baja al teléfono las pacientes de la comunidad antes de salir.» |
 | Un botón deshabilitado dice qué falta | «Falta: firma» |
 | Español de México, de tú, sin signos de admiración ni emojis | |
-| La IA se nombra solo donde escribe algo | Resumen, explicación de coincidencia, hoja leída, dictado |
+| La IA se nombra solo donde participa | Hoja leída |
+| Lo que no se leyó se dice, no se rellena | Resultado sin leer · Revisa: tipo, resultado |
 
 ## Logo
 

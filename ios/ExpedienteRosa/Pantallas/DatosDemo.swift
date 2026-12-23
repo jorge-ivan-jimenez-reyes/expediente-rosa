@@ -108,4 +108,13 @@ extension Repositorio {
         try alta(p, firma: .demo, texto: Organizacion.demo.consentimiento!)
     }
 }
+
+extension HojaLeida {
+    /// ModoCaptura arma su hoja de muestra con `NuevoEstudio`.
+    init(textoCrudo: String, paciente: NuevaPaciente?, estudios: [NuevoEstudio]) {
+        self.init(textoCrudo: textoCrudo, paciente: paciente, estudios: estudios.map {
+            EstudioDeHoja(tipo: $0.tipo, fecha: $0.fecha, resultado: $0.resultado, clasificacion: $0.clasificacion, renglon: "\($0.tipo.nombre): \($0.resultado.rawValue)")
+        }, conModelo: true)
+    }
+}
 #endif

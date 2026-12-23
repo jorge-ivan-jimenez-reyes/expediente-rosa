@@ -24,7 +24,7 @@ El reto pide demostrar cuatro cosas: alta de una paciente ficticia, búsqueda co
 
 ## Qué hay en el repositorio
 
-- **App de iPhone y iPad** (`ios/`): SwiftUI y SwiftData en iOS 26. Funciona completa sin señal. Vision lee las hojas de papel en español y Foundation Models, el modelo de Apple que corre dentro del teléfono, explica coincidencias, resume el historial y ayuda a leer las hojas. Roles en la app: Enfermería, Médico y Coordinación. En iPad gira a cualquier orientación y el contenido queda en una columna centrada.
+- **App de iPhone y iPad** (`ios/`): SwiftUI y SwiftData en iOS 26. Funciona completa sin señal. Vision lee las hojas de papel en español y Foundation Models, el modelo de Apple que corre dentro del teléfono, solo separa los datos de la paciente en hojas de cualquier formato; lo demás son reglas y plantillas. Roles en la app: Enfermería, Médico y Coordinación. En iPad gira a cualquier orientación y el contenido queda en una columna centrada.
 - **API** (`api/`): Hono sobre Node 24 con Valkey. Junta lo que mandan las brigadas, detecta duplicados entre teléfonos y lleva el seguimiento de anormales, las jornadas programadas y la bitácora. La imagen `valkey/valkey-bundle` trae valkey-search, que la API usa para buscar pacientes por similitud del nombre.
 - **Panel web** (`panel/`): HTML, CSS y JavaScript sin build, servido por la misma API en `/panel`. Coordinación ve el tablero por estado y comunidad, programa jornadas, lleva el seguimiento de anormales, revisa la bitácora y le pregunta al asistente. Patología ve los papanicolaous por interpretar y captura el resultado Bethesda.
 - **Asistente** (`asistente/`): binario Swift opcional, apagado por defecto, que usa Foundation Models en la Mac de la API para redactar las respuestas del asistente de coordinación.
@@ -127,13 +127,13 @@ Dos grupos de la app van aparte:
 ```bash
 # contra una API de pruebas con las cuentas de la demo; deja pacientes ficticias en ella
 TEST_RUNNER_API_PRUEBAS=http://localhost:8787/api TEST_RUNNER_CLAVE_PRUEBAS=<contraseña de la demo> xcodebuild test -scheme ExpedienteRosa -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:ExpedienteRosaTests/SyncTests
-# con el modelo de Apple; necesita Apple Intelligence y su respuesta cambia de una corrida a otra
+# con el modelo de Apple, en un iPhone con Apple Intelligence: el simulador dice que lo tiene y a veces falla
 xcodebuild test -scheme ExpedienteRosa -testPlan ModeloReal -destination 'platform=iOS Simulator,name=iPhone 17'
 ```
 
 ## Sin Apple Intelligence
 
-Todo funciona. Alta, búsqueda con coincidencias, historial, sincronización, duplicados, conflictos y lectura de hojas corren sin el modelo. Cuando Foundation Models está disponible agrega una línea que explica por qué dos fichas parecen la misma persona y un resumen de tres líneas del historial. La lectura de hojas usa Vision y reglas fijas para los formatos de EIRA: «Escanear» llena los datos de la paciente y «Escanear hoja», en el expediente, llena el estudio de hoy (tipo, BI-RADS o Bethesda, referencia y notas). Con el modelo, «Escanear» también saca los estudios previos y lee hojas con otro formato. Lo que no está escrito en el papel no se llena, y quien captura revisa antes de guardar.
+Todo funciona. Alta, búsqueda con coincidencias, historial, sincronización, duplicados, conflictos y lectura de hojas corren sin el modelo. Las razones de una coincidencia salen del motor, el resumen del historial es una plantilla con lo guardado y el dictado se lee con reglas y queda completo en la nota. La lectura de hojas usa Vision y reglas: «Escanear» saca los datos de la paciente y los estudios previos, y «Escanear hoja», en el expediente, llena el estudio de hoy (tipo, BI-RADS o Bethesda, referencia y notas). El modelo solo ayuda a separar nombre, edad y comunidad en hojas de otro formato, y lo que proponga se descarta si no está en el texto que leyó Vision. Lo que no está claro en el papel queda vacío y señalado, y quien captura revisa antes de guardar. Vision también se equivoca con letra a mano: por eso cada estudio leído muestra el renglón del que salió.
 
 ## Asistente de coordinación
 
@@ -180,7 +180,7 @@ Guarda esa llave: lo que se cifró con ella no se puede leer con otra.
 
 - **Datos mínimos.** Nombre, apellidos, edad o fecha de nacimiento y comunidad. No se piden dirección, teléfono ni CURP.
 - **Consentimiento firmado.** La Ley Federal de Protección de Datos Personales en Posesión de los Particulares (DOF, 20 de marzo de 2025) pide consentimiento expreso y por escrito para datos de salud. El texto lo pone cada organización y el teléfono lo guarda para usarlo sin señal; si nunca lo ha bajado, no se puede dar de alta. La paciente firma en la pantalla y sin firma no se guarda. El trazo viaja al servidor con la versión y la huella del texto que leyó; la copia del teléfono se borra a los 7 días de confirmada.
-- **IA en el teléfono y en la Mac.** Leer hojas, explicar coincidencias y resumir el historial no manda datos de salud a ningún servicio en la nube. El asistente del panel responde sin modelo; si se activa, usa el de Apple en la misma Mac que la API.
+- **IA en el teléfono y en la Mac.** Leer hojas no manda datos de salud a ningún servicio en la nube. El asistente del panel responde sin modelo; si se activa, usa el de Apple en la misma Mac que la API.
 - **Roles.** Enfermería captura y no ve resultados. Médico ve el historial y agrega estudios. Coordinación revisa duplicados, conflictos, seguimiento y bitácora. Patología ve la identificación de la paciente y sus papanicolaous. El rol sale de la cuenta con la que se entra y el servidor decide qué recibe: al teléfono de enfermería no le llegan resultados, solo qué estudios faltan por avisar. Si una cuenta de enfermería sube un papanicolaou ya con resultado, espera a patología y lo que decía el teléfono queda aparte. El detalle está en [`SPEC.md`](SPEC.md#qué-recibe-cada-rol).
 - **Nunca se fusiona solo.** El servidor propone posibles duplicados; unir dos expedientes lo decide una persona, y la ficha unida queda marcada, no se borra.
 - **Bitácora sin datos clínicos.** Registra quién hizo qué, cuándo, desde qué dispositivo y el folio de la paciente, sin resultados, clasificaciones, notas ni valores de campos. De las consultas al asistente guarda solo quién preguntó, sin la pregunta ni la respuesta.

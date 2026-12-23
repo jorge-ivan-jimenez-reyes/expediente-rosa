@@ -36,10 +36,12 @@ final class InteligenciaTests: XCTestCase {
 
     func testVisionLeeLasTresHojas() async throws {
         for h in Self.hojas {
-            let texto = RevisionHoja.plegar(try await LectorTexto.leer(try Self.imagen(h.archivo)))
+            let texto = try await LectorTexto.leer(try Self.imagen(h.archivo))
             for palabra in [h.paterno, h.comunidad] {
-                XCTAssertTrue(RevisionHoja.aparece(palabra, en: texto), "\(h.archivo): Vision no leyó «\(palabra)»")
+                XCTAssertNotNil(TextoClinico.copia(de: palabra, en: texto), "\(h.archivo): Vision no leyó «\(palabra)»")
             }
+            let leidos = RevisionHoja.estudios(en: texto).map { "\($0.tipo) \($0.fecha.map(FechasIA.texto) ?? "-") \($0.resultado?.rawValue ?? "-")" }
+            XCTAssertEqual(leidos, h.estudios.map { "\($0.0) \($0.1) \($0.2.rawValue)" }, h.archivo)
         }
     }
 
@@ -51,50 +53,225 @@ final class InteligenciaTests: XCTestCase {
             20/08/2023 Ultrasonido de mama: ANORMAL
             Dra. Itzel Romero
             """
-        // Salida real que dio el modelo en una corrida: nombre cortado, materno repetido,
-        // nacimiento inventado, fecha con día y mes volteados, ANORMAL como normal y la firma como nota.
-        let g = HojaGenerada(
-            paciente: PacienteGenerada(nombreTalCual: "Rosa Isela Vásquez", nombre: "Rosa", apellidoPaterno: "Vásquez",
-                                       apellidoMaterno: "Vásquez", nacimiento: "1970-05-11", edad: nil,
-                                       comunidad: "Huejuquilla", municipio: nil),
-            estudios: [EstudioGenerado(tipo: .mastografia, fecha: "2022-05-11", resultado: .normal, nota: "Mastografía - normal"),
-                       EstudioGenerado(tipo: .ultrasonido, fecha: "2023-08-20", resultado: .normal, nota: "Dra. Itzel Romero")])
-        let (p, estudios) = RevisionHoja.revisar(g, texto: texto)
+        // Salida real que dio el modelo en una corrida: nombre cortado, materno repetido y nacimiento inventado.
+        let g = PacienteGenerada(nombreTalCual: "Rosa Isela Vásquez", nombre: "Rosa", apellidoPaterno: "Vásquez",
+                                 apellidoMaterno: "Vásquez", nacimiento: "1970-05-11", edad: nil,
+                                 comunidad: "Huejuquilla", municipio: nil)
+        let p = RevisionHoja.paciente(g, texto: texto)
         XCTAssertEqual(p.nombre, "Rosa Isela")
         XCTAssertEqual(p.apellidoPaterno, "Vásquez")
         XCTAssertNil(p.apellidoMaterno)
         XCTAssertNil(p.nacimiento)
         XCTAssertEqual(p.edad, 52)
-        XCTAssertEqual(FechasIA.texto(estudios[0].fecha), "2022-11-05")
-        XCTAssertNil(estudios[0].nota)
-        XCTAssertEqual(estudios[1].resultado, .anormal)
-        XCTAssertNil(estudios[1].nota)
+        let estudios = RevisionHoja.estudios(en: texto)
+        XCTAssertEqual(estudios.map(\.tipo), [.mastografia, .ultrasonido])
+        XCTAssertEqual(estudios.map(\.resultado), [.normal, .anormal])
+        XCTAssertEqual(estudios.map { $0.fecha.map(FechasIA.texto) }, ["2022-11-05", "2023-08-20"])
+        XCTAssertFalse(estudios[1].renglon.contains("Itzel"), "la firma no es parte del estudio")
     }
 
-    func testUnResumenQueInventaNoSeMuestra() {
-        let mastografia = EstudioParaResumen(tipo: .mastografia, fecha: FechasIA.fecha("2026-12-23")!, resultado: .pendiente)
-        let ultrasonido = EstudioParaResumen(tipo: .ultrasonido, fecha: FechasIA.fecha("2024-03-12")!, resultado: .anormal, nota: "nódulo 1 cm")
-        // Salida real del modelo con una sola mastografía en el historial.
-        XCTAssertFalse(RevisionResumen.esFiel("""
-            Mastografía: 2026-12-23, resultado pendiente
-            Pruebas de sangre: 2026-11-15, ningún resultado anormal
-            Examen de orina: 2026-11-05, ningún resultado anormal
-            """, a: [mastografia]))
-        XCTAssertTrue(RevisionResumen.esFiel("Mastografía: 2026-12-23, resultado pendiente", a: [mastografia]))
-        XCTAssertFalse(RevisionResumen.esFiel("Mastografía: 2026-12-23, resultado normal", a: [mastografia]), "cambió el resultado")
-        XCTAssertFalse(RevisionResumen.esFiel("Mastografía: 2025-12-23, pendiente", a: [mastografia]), "cambió la fecha")
-        XCTAssertFalse(RevisionResumen.esFiel("Mastografía pendiente", a: [mastografia, ultrasonido]), "calló el anormal")
-        XCTAssertTrue(RevisionResumen.esFiel("Ultrasonido del 2024-03-12 anormal, nódulo de 1 cm\nMastografía pendiente", a: [mastografia, ultrasonido]))
+    // MARK: Hoja: nada que no esté en el papel
+
+    func testUnEstudioUnaFechaYUnaNotaQueNoEstanEnElPapelNoEntran() {
+        let papel = "Nombre: Ana Ruiz Pérez\nEdad: 52\nComunidad: Tuxpan\nMastografía 12/03/2026 normal"
+        let e = RevisionHoja.estudios(en: papel)
+        XCTAssertEqual(e, [EstudioDeHoja(tipo: .mastografia, fecha: FechasIA.fecha("2026-03-12"), resultado: .normal,
+                                         renglon: "Mastografía 12/03/2026 normal")])
     }
 
-    func testSinModeloTodoDevuelveNil() async throws {
-        try XCTSkipIf(Inteligencia.disponible, "Hay modelo: esta prueba es para el respaldo sin modelo")
-        let hoja = await Inteligencia.interpretarHoja(texto: "Nombre: Ana Pérez")
-        XCTAssertEqual(hoja.textoCrudo, "Nombre: Ana Pérez")
-        XCTAssertNil(hoja.paciente)
-        let dictado = await Inteligencia.dictarEstudio("mastografía normal")
-        XCTAssertNil(dictado)
-        let resumen = await Inteligencia.resumir(datos: [EstudioParaResumen(tipo: .mastografia, fecha: .now, resultado: .normal)])
-        XCTAssertNil(resumen)
+    func testLoQueLaHojaNoDiceClaroQuedaVacio() throws {
+        func uno(_ renglon: String) throws -> EstudioDeHoja { try XCTUnwrap(RevisionHoja.estudios(en: renglon).first, renglon) }
+        XCTAssertNil(try uno("Mastografía 12/03/2026 no es anormal").resultado)
+        XCTAssertNil(try uno("Mastografía 12/03/2026 normal ( ) anormal ( )").resultado, "dice las dos")
+        XCTAssertNil(try uno("Mastografía 12/03/2026 normal?").resultado)
+        XCTAssertNil(try uno("Exploración 12/03/2026 mama derecha normal").resultado, "solo habla de un lado")
+        XCTAssertNil(try uno("Mastografía 12/03/2026 benigno").resultado, "traducirlo a normal es interpretar")
+        XCTAssertNil(try uno("Mastografía 12/03/2026 normal BI-RADS 4").resultado, "se contradice")
+        XCTAssertNil(try uno("Mastografía normal").fecha, "no se le pone la de hoy ni la de otro renglón")
+        XCTAssertNil(try uno("Mastografía 31/02/2026 normal").fecha, "ese día no existe")
+        XCTAssertNil(try uno("Mastografía normal, próxima cita 12/03/2090").fecha, "todavía no llega")
+        XCTAssertEqual(try uno("Mastografía 12/03/2026 BI-RADS 4").clasificacion, "BI-RADS 4")
+        XCTAssertNil(try uno("Mastografía 12/03/2026 BI-RADS 4 o 5").clasificacion)
+    }
+
+    func testElResultadoDeUnEstudioNoPasaAlDeJunto() {
+        let abajo = RevisionHoja.estudios(en: "Mastografía 12/03/2026\nUltrasonido 13/03/2026 anormal")
+        XCTAssertEqual(abajo.map(\.resultado), [nil, .anormal])
+        let mismo = RevisionHoja.estudios(en: "Mastografía 12/03/2026 normal   Ultrasonido 13/03/2026 anormal")
+        XCTAssertEqual(mismo.map(\.tipo), [.mastografia, .ultrasonido])
+        XCTAssertEqual(mismo.map(\.resultado), [.normal, .anormal])
+        XCTAssertEqual(mismo.map { $0.fecha.map(FechasIA.texto) }, ["2026-03-12", "2026-03-13"])
+    }
+
+    func testLoImpresoEnElFormatoNoEsUnEstudio() {
+        XCTAssertEqual(RevisionHoja.estudios(en: """
+            JORNADA DE MASTOGRAFÍA 12/03/2026
+            16. A la exploración se observa 1. Cuello sano 2. Cuello anormal 3. Lesión
+            23. Conducta a seguir 1. Rutina en un año 2. Mastografía de tamizaje 3. Referencia
+            Próxima mastografía: 12/03/2026
+            Mastografía 12/03/2026 no se hizo
+            """), [])
+    }
+
+    func testLosDatosDeLaPacienteSalenJuntosDelPapel() {
+        func leida(_ g: PacienteGenerada, _ t: String) -> NuevaPaciente { RevisionHoja.paciente(g, texto: t) }
+        let papel = "Nombre: Mariana Solís\nMunicipio: San Pedro\nCalle: Tuxpan\nNacida en 1952\nMastografía 03/02/1998 normal"
+        let p = leida(PacienteGenerada(nombreTalCual: "Ana Solís", nombre: "Ana", apellidoPaterno: "Solís", apellidoMaterno: nil,
+                                       nacimiento: "1998-02-03", edad: 52, comunidad: "San Tuxpan", municipio: nil), papel)
+        XCTAssertEqual(p.nombre, "", "«Ana» solo está dentro de «Mariana»")
+        XCTAssertEqual(p.comunidad, "", "las palabras están, pero no juntas")
+        XCTAssertNil(p.edad, "52 es parte de 1952")
+        XCTAssertNil(p.nacimiento, "esa fecha es de la mastografía")
+    }
+
+    // MARK: Coincidencia
+
+    @MainActor
+    func testLaExplicacionSoloDiceLasRazonesDelMotor() throws {
+        let otra = Paciente(nombre: "Rosa", apellidoPaterno: "Santiago", apellidoMaterno: "Peña", nacimiento: nil, edad: 41,
+                            comunidad: "San Pedro", creadaPor: "e")
+        let c = Candidata(paciente: otra, puntaje: 0.86, razones: ["nombre parecido", "apellido paterno parecido"])
+        XCTAssertEqual(c.explicacion, "Nombre parecido · apellido paterno parecido")
+        XCTAssertNil(Candidata(paciente: otra, puntaje: 0.83, razones: []).explicacion)
+    }
+
+    // MARK: Resumen
+
+    @MainActor
+    private func estudio(_ t: TipoEstudio, _ dia: String, _ r: Resultado, _ c: String? = nil, etapa: Etapa? = nil) -> Estudio {
+        Estudio(pacienteId: "p", tipo: t, fecha: FechasIA.fecha(dia)!, resultado: r, registradoPor: "m", clasificacion: c, etapa: etapa)
+    }
+
+    @MainActor
+    func testElResumenDiceElUltimoDeCadaTipoLosAnormalesYLoPendiente() {
+        XCTAssertEqual(ResumenHistorial.renglones([
+            estudio(.mastografia, "2024-03-12", .normal),
+            estudio(.papanicolaou, "2023-01-10", .anormal, "Bethesda: HSIL"),
+            estudio(.papanicolaou, "2025-01-10", .pendiente, etapa: .enLaboratorio),
+            estudio(.papanicolaou, "2026-11-20", .normal, "Bethesda: NILM"),
+            estudio(.mastografia, "2026-11-21", .anormal, "BI-RADS 4"),
+        ]), [
+            "Mastografía más reciente, 21 nov 2026: anormal, BI-RADS 4",
+            "Papanicolaou más reciente, 20 nov 2026: normal, Bethesda: NILM",
+            "Papanicolaou anterior, 10 ene 2025: pendiente",
+            "Papanicolaou anterior, 10 ene 2023: anormal, Bethesda: HSIL",
+        ])
+        XCTAssertEqual(ResumenHistorial.renglones([]), [])
+    }
+
+    @MainActor
+    func testElResumenDiceSiElResultadoNoBajo() {
+        XCTAssertEqual(ResumenHistorial.renglones([estudio(.papanicolaou, "2026-11-20", .pendiente, etapa: .interpretado)]),
+                       ["Papanicolaou más reciente, 20 nov 2026: ya tiene resultado, pero no está en este teléfono"])
+    }
+
+    // MARK: Dictado
+
+    func testElDictadoVaLiteralEnLaNota() {
+        for d in ["mastografía normal, regresa en un año", "mastografia birads 0 traer estudios previos", "no se hizo mastografía, no hubo equipo"] {
+            XCTAssertEqual(LecturaEstudio.desdeDictado("  \(d)\n").nota, d)
+        }
+    }
+
+    func testElDictadoSoloLlenaLoQueDiceConTodasSusLetras() {
+        func d(_ t: String) -> EstudioLeido { LecturaEstudio.desdeDictado(t) }
+        let normal = d("mastografía normal, regresa en un año")
+        XCTAssertEqual(normal.tipo, .mastografia); XCTAssertEqual(normal.resultado, .normal); XCTAssertEqual(normal.porRevisar, [])
+        let cero = d("mastografia birads 0 traer estudios previos")
+        XCTAssertEqual(cero.clasificacion, "BI-RADS 0"); XCTAssertNil(cero.resultado); XCTAssertEqual(cero.porRevisar, [])
+
+        let noHubo = d("no se hizo mastografía, no hubo equipo")
+        XCTAssertNil(noHubo.tipo); XCTAssertEqual(noHubo.porRevisar, ["dice que no se hizo"])
+        let dos = d("mastografía normal y ultrasonido anormal")
+        XCTAssertNil(dos.tipo); XCTAssertNil(dos.resultado); XCTAssertEqual(dos.porRevisar, ["tipo", "resultado"])
+        XCTAssertEqual(d("exploración sin hallazgos").porRevisar, ["resultado"])
+        for t in ["mastografía no es anormal", "exploración, mama derecha normal", "mastografía normal, izquierda con nódulo"] {
+            XCTAssertNil(d(t).resultado, t)
+        }
+        for t in ["mastografía birads 2 derecha, birads 4 izquierda", "mastografía birads 4 o 5", "mastografía previa birads 2"] {
+            XCTAssertNil(d(t).clasificacion, t); XCTAssertEqual(d(t).porRevisar.contains("clasificación"), true, t)
+        }
+        let choca = d("mastografía normal birads 4")
+        XCTAssertNil(choca.resultado); XCTAssertTrue(choca.contradice)
+    }
+
+    func testBethesdaYReferenciaNoSeAdivinan() {
+        func d(_ t: String) -> EstudioLeido { LecturaEstudio.desdeDictado(t) }
+        XCTAssertEqual(d("papanicolaou LSIL").clasificacion, "Bethesda: LSIL")
+        XCTAssertEqual(d("citología ASC-H, no se puede descartar lesión de alto grado").clasificacion, "Bethesda: ASC-H")
+        XCTAssertNil(d("papanicolaou sin lesión de alto grado").clasificacion)
+        XCTAssertNil(d("papanicolaou, VPH negativo").clasificacion, "eso no es NILM")
+        XCTAssertTrue(d("mastografía anormal, referir a hospital").referida)
+        XCTAssertFalse(d("mastografía normal, no referir").referida)
+        XCTAssertFalse(d("mastografía normal, referida por el centro de salud").referida, "de ahí viene, no va")
+    }
+
+    func testDeLaHojaDeDiagnosticoNoSeInventaElTipo() {
+        XCTAssertNil(LecturaEstudio.desdeTexto("BI-RADS 4").tipo)
+        XCTAssertEqual(LecturaEstudio.desdeTexto("BI-RADS 4").porRevisar, ["tipo"])
+        let hoja = LecturaEstudio.desdeTexto("""
+            Ultrasonido mamario realizado hoy
+            22. BIRADS 1. Mama normal 2. Hallazgos benignos 3. Probablemente benignos
+            23. Conducta a seguir 1. Rutina 2. Mastografía de tamizaje 3. Referencia
+            Notas:
+            control en un año.
+            """)
+        XCTAssertEqual(hoja.tipo, .ultrasonido)
+        XCTAssertNil(hoja.clasificacion, "la lista impresa no es el resultado")
+        XCTAssertEqual(hoja.nota, "control en un año.")
+    }
+
+    func testQuienFirmaLaHojaNoEsLaPaciente() {
+        XCTAssertNil(RevisionHoja.pacienteSinModelo("""
+            Sin lesiones sólidas.
+            Dra. Lucia Méndez (ficticia)
+            21. Nombre, firma y cédula profesional de quien realizó estudio _
+            """))
+        XCTAssertNil(RevisionHoja.pacienteSinModelo("Dr. Andrés Ruiz\nNombre:"))
+        XCTAssertNil(RevisionHoja.pacienteSinModelo("21. Nombre, tirma y cédula protes onal\n- Diaenosticc"), "así leyó Vision una hoja sin paciente")
+        XCTAssertEqual(RevisionHoja.pacienteSinModelo("2. Nombre_   Rosa María Santiago Cruz")?.apellidoPaterno, "Santiago")
+    }
+
+    func testSinModeloLeeLosCamposSeparados() {
+        let p = RevisionHoja.pacienteSinModelo("""
+            Nombre(s):   MARÍA GUADALUPE
+            Apellido paterno:   HERNÁNDEZ
+            Apellido materno:   LÓPEZ
+            Edad: 47 años   Comunidad: METLATÓNOC
+            """)
+        XCTAssertEqual(p?.nombre, "MARÍA GUADALUPE"); XCTAssertEqual(p?.apellidoPaterno, "HERNÁNDEZ"); XCTAssertEqual(p?.apellidoMaterno, "LÓPEZ")
+        XCTAssertEqual(p?.edad, 47); XCTAssertEqual(p?.comunidad, "METLATÓNOC")
+    }
+
+    func testLosDatosSeCopianDelPapelNoDelModelo() {
+        let g = PacienteGenerada(nombreTalCual: "juana ma. gomez santiago", nombre: "juana ma.", apellidoPaterno: "gomez", apellidoMaterno: "santiago",
+                                 nacimiento: nil, edad: nil, comunidad: "san martin peras", municipio: nil)
+        let p = RevisionHoja.paciente(g, texto: "Nombre: Juana Ma. Gómez Santiago\nComunidad: San Martín Peras")
+        XCTAssertEqual([p.nombre, p.apellidoPaterno, p.apellidoMaterno, p.comunidad], ["Juana Ma.", "Gómez", "Santiago", "San Martín Peras"])
+    }
+
+    func testUnEstadoNoEsElMunicipio() {
+        let g = PacienteGenerada(nombreTalCual: "Ana Ruiz", nombre: "Ana", apellidoPaterno: "Ruiz", apellidoMaterno: nil, nacimiento: nil,
+                                 edad: nil, comunidad: "Oaxaca", municipio: "Oaxaca")
+        let p = RevisionHoja.paciente(g, texto: "Nombre: Ana Ruiz\nEntidad de nacimiento Oaxaca")
+        XCTAssertEqual(p.comunidad, ""); XCTAssertNil(p.municipio)
+    }
+
+    func testElEstudioAnteriorNoEsElDeHoy() {
+        let hoja = "16. Antecedente de mastografía\n16.2 Resultados última mastografía_ BI-RADS 2 benigno."
+        let hoy = LecturaEstudio.desdeTexto(hoja)
+        XCTAssertNil(hoy.tipo); XCTAssertNil(hoy.clasificacion)
+        XCTAssertNil(LecturaEstudio.desdeDictado("la última mastografía salió birads 2").clasificacion)
+        // Como estudio previo sí entra, sin fecha y señalado.
+        let previo = RevisionHoja.estudios(en: hoja)
+        XCTAssertEqual(previo.map(\.clasificacion), ["BI-RADS 2"])
+        XCTAssertNil(previo.first?.fecha); XCTAssertNil(previo.first?.resultado)
+    }
+
+    func testSinModeloLaHojaSeLeeConReglas() async {
+        let hoja = await Inteligencia.interpretarHoja(texto: "Nombre: Ana Pérez\nMastografía 12/03/2026 normal", conModelo: false)
+        XCTAssertEqual(hoja.paciente?.nombre, "Ana")
+        XCTAssertEqual(hoja.estudios.count, 1)
+        XCTAssertFalse(hoja.conModelo)
     }
 }

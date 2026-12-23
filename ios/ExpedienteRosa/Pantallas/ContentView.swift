@@ -62,7 +62,6 @@ struct ContentView: View {
                 Sincronizador.principal = nuevo
                 sync = nuevo
             }
-            Inteligencia.precalentar()
             ExpedienteRosaApp.programarJornadas()
             await sync?.bajarOrganizacion()   // no pide sesión: el nombre y el texto quedan listos antes de entrar
         }

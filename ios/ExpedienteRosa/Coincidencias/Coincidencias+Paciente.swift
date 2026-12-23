@@ -9,6 +9,8 @@ struct Candidata: Identifiable {
     let puntaje: Double
     let razones: [String]
     var id: String { paciente.id }
+    /// Por qué se propone: las razones del motor y nada más. Lo que no comparó no se dice.
+    var explicacion: String? { razones.joined(separator: " · ").capitalizandoPrimera.nilSiVacio }
 }
 
 extension DatosPaciente {

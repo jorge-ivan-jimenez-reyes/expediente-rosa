@@ -27,8 +27,6 @@ struct BuscarView: View {
     @State private var escanear = false
     @State private var editandoComunidad = false
     @State private var borradorComunidad = ""
-    @State private var explicacion: String?
-    @State private var explicando = false
     @State private var escaneos = 0
 
     private var comunidad: String { comunidadEditada ?? comunidadTrabajo }
@@ -116,7 +114,6 @@ struct BuscarView: View {
                 Text("Solo para esta búsqueda. La de la jornada se cambia en Jornada.")
             }
             .sensoryFeedback(.success, trigger: escaneos)
-            .task(id: candidatas.first?.id) { await explicarPrimera() }
             #if DEBUG
             .onAppear(perform: abrirCaptura)
             #endif
@@ -292,7 +289,7 @@ struct BuscarView: View {
                     .transition(.opacity)
             } else {
                 ForEach(Array(candidatas.enumerated()), id: \.element.id) { i, c in
-                    FilaCandidata(candidata: c, explicacion: i == 0 ? explicacion : nil, explicando: i == 0 && explicando) {
+                    FilaCandidata(candidata: c) {
                         ruta = [c.paciente]
                     }
                     .transition(.opacity)
@@ -350,17 +347,6 @@ struct BuscarView: View {
     private func usarComunidad(_ c: String) {
         let c = c.limpio
         comunidadEditada = c.isEmpty || c == comunidadTrabajo ? nil : c
-    }
-
-    private func explicarPrimera() async {
-        explicacion = nil
-        guard let c = candidatas.first, Inteligencia.disponible else { return }
-        try? await Task.sleep(for: .milliseconds(500)) // espera a que termine de escribir
-        if Task.isCancelled { return }
-        explicando = true
-        let texto = await Inteligencia.explicar(c, para: consulta)
-        if Task.isCancelled { return }
-        withAnimation(Tema.resorte) { explicacion = texto; explicando = false }
     }
 
     private func limpiar() {
@@ -550,8 +536,6 @@ private struct YaVinieron: View {
 /// Una posible coincidencia. Toda la fila es el botón «Es ella».
 struct FilaCandidata: View {
     var candidata: Candidata
-    var explicacion: String?
-    var explicando: Bool
     var esElla: () -> Void
 
     var body: some View {
@@ -562,12 +546,12 @@ struct FilaCandidata: View {
                     VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
                         Text(candidata.paciente.nombreCompleto).font(.seccion).foregroundStyle(.primary)
                         Text(candidata.paciente.subtitulo).font(.nota).foregroundStyle(Tema.secundario)
-                        Text(candidata.razones.joined(separator: " · ").capitalizandoPrimera)
-                            .font(.nota).foregroundStyle(Tema.secundario)
+                        if let explicacion = candidata.explicacion {
+                            Text(explicacion).font(.nota).foregroundStyle(Tema.secundario)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                LineaIA(texto: explicacion, cargando: explicando, esperando: "Comparando…")
                 HStack(spacing: Tema.Espacio.xs) {
                     Spacer()
                     Text("Es ella").font(.seccion)

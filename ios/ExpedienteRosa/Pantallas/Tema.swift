@@ -219,31 +219,6 @@ struct EstadoSenal: View {
     }
 }
 
-/// Texto que escribió el modelo del teléfono. Es el único lugar con la marca de IA.
-struct LineaIA: View {
-    var texto: String?
-    var cargando: Bool
-    var esperando = "Pensando…"
-    var body: some View {
-        if cargando || texto != nil {
-            HStack(alignment: .firstTextBaseline, spacing: Tema.Espacio.s) {
-                Image(systemName: "apple.intelligence")
-                    .foregroundStyle(Tema.rosa)
-                    .symbolEffect(.pulse, isActive: cargando)
-                    .accessibilityLabel("Escrito por la IA del teléfono")
-                if let texto {
-                    Text(texto).foregroundStyle(.primary).transition(.opacity)
-                } else {
-                    Text(esperando).foregroundStyle(Tema.secundario)
-                }
-            }
-            .font(.nota)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .animation(Tema.resorte, value: texto)
-        }
-    }
-}
-
 /// Campo con su etiqueta arriba (la etiqueta no desaparece al escribir).
 struct CampoTexto: View {
     var titulo: String

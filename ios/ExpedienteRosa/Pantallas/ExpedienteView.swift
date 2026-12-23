@@ -3,15 +3,13 @@ import SwiftData
 import PhotosUI
 
 /// Segunda visita: quién es, qué se le ha hecho y qué salió.
-/// Enfermería no ve resultados; el médico sí, con un resumen hecho en el teléfono.
+/// Enfermería no ve resultados; el médico sí, con un resumen de lo guardado.
 struct ExpedienteView: View {
     let paciente: Paciente
     @Query private var estudios: [Estudio]
     @Query private var visitas: [Visita]
     @Environment(Sincronizador.self) private var sync
     @AppStorage("rol") private var rol: Rol = .enfermeria
-    @State private var resumen: String?
-    @State private var resumiendo = false
     @State private var agregar = false
     @State private var editar = false
     @State private var visitaGuardada = 0
@@ -48,18 +46,16 @@ struct ExpedienteView: View {
                 encabezado
                 if paciente.fusionadaEn != nil { unida }
                 porMandar
-                if veResultados && !estudios.isEmpty && (resumen != nil || resumiendo) {
+                if veResultados && !estudios.isEmpty {
                     Tarjeta(espacio: Tema.Espacio.s) {
                         Text("Resumen").font(.seccion)
-                        LineaIA(texto: resumen, cargando: resumiendo, esperando: "Resumiendo…")
+                        ForEach(ResumenHistorial.renglones(estudios), id: \.self) { Text($0).font(.nota) }
                     }
-                    .transition(.opacity)
                 }
                 if paciente.fusionadaEn == nil || !grupos.isEmpty { historial }
             }
             .padding(Tema.Espacio.l)
             .animation(Tema.resorte, value: estudios.map(\.id))
-            .animation(Tema.resorte, value: resumen)
         }
         .background(Tema.fondo)
         .navigationTitle("Expediente")
@@ -85,7 +81,6 @@ struct ExpedienteView: View {
         .sheet(isPresented: $editar) { EditarDatosView(paciente: paciente) }
         .sensoryFeedback(.success, trigger: visitaGuardada)
         .noSeGuardo($error)
-        .task(id: "\(estudios.count)-\(rol.rawValue)") { await resumir() }
         #if DEBUG
         .onAppear {
             if ModoCaptura.pantalla == "editar" { editar = true }
@@ -179,14 +174,6 @@ struct ExpedienteView: View {
                 }
             }
         }
-    }
-
-    private func resumir() async {
-        guard veResultados, !estudios.isEmpty, Inteligencia.disponible else { resumen = nil; return }
-        resumiendo = true
-        let r = await Inteligencia.resumir(estudios)
-        if Task.isCancelled { return }
-        withAnimation(Tema.resorte) { resumen = r; resumiendo = false }
     }
 }
 
@@ -302,11 +289,14 @@ struct AgregarEstudioView: View {
     @State private var conducta: Conducta?
     @State private var nota = ""
     @State private var dictado = ""
-    @State private var interpretando = false
+    /// Lo que llenó el dictado anterior: si se corrige y se vuelve a llenar, eso no se queda pegado.
+    @State private var delDictado: EstudioLeido?
     @State private var guardado = false
     @State private var foto: PhotosPickerItem?
     @State private var leyendo = false
     @State private var leido: String?
+    @State private var porRevisar: [String] = []
+    @State private var dictadoPorRevisar: [String] = []
     @State private var camara = false
     @State private var avisoCamara: String?
     @State private var error: String?
@@ -344,6 +334,7 @@ struct AgregarEstudioView: View {
                             .font(.footnote).foregroundStyle(Tema.verde)
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
+                    avisoRevisar(porRevisar)
                 } header: {
                     Text("Desde la hoja").foregroundStyle(Tema.secundario)
                 } footer: {
@@ -352,18 +343,16 @@ struct AgregarEstudioView: View {
                 Section {
                         TextField("mastografía normal, regresa en un año", text: $dictado, axis: .vertical)
                         Button {
-                            Task { await interpretar() }
+                            llenarConDictado()
                         } label: {
-                            HStack {
-                                Label(Inteligencia.disponible ? "Llenar con IA" : "Llenar", systemImage: Inteligencia.disponible ? "apple.intelligence" : "text.badge.checkmark")
-                                if interpretando { Spacer(); ProgressView() }
-                            }
+                            Label("Llenar", systemImage: "text.badge.checkmark")
                         }
-                        .disabled(dictado.limpio.isEmpty || interpretando)
+                        .disabled(dictado.limpio.isEmpty)
+                        avisoRevisar(dictadoPorRevisar)
                     } header: {
                         Text("Dictar").foregroundStyle(Tema.secundario)
                     } footer: {
-                        Text("Usa el micrófono del teclado. No necesita internet.").foregroundStyle(Tema.secundario)
+                        Text("Usa el micrófono del teclado. Lo dictado queda completo en la nota.").foregroundStyle(Tema.secundario)
                     }
                 Section {
                     Picker("Tipo", selection: $tipo) {
@@ -374,7 +363,8 @@ struct AgregarEstudioView: View {
                     }
                     .pickerStyle(.segmented)
                     if !Clasificacion.opciones(tipo).isEmpty {
-                        Picker("Clasificación", selection: $clasificacion) {
+                        // Propone al elegirla, no al abrir un estudio que ya traía otra conducta.
+                        Picker("Clasificación", selection: Binding { clasificacion } set: { clasificacion = $0; sugerir() }) {
                             Text("Sin clasificar").tag("")
                             ForEach(Clasificacion.opciones(tipo), id: \.self) { Text(Clasificacion.corta($0)).tag($0) }
                         }
@@ -389,7 +379,6 @@ struct AgregarEstudioView: View {
                 }
             }
             .onChange(of: tipo) { if !Clasificacion.opciones(tipo).contains(clasificacion) { clasificacion = "" } }
-            .onChange(of: clasificacion) { sugerir() }
             .onChange(of: foto) { _, f in
                 Task {
                     guard let f, let d = try? await f.loadTransferable(type: Data.self), let img = UIImage(data: d) else { return }
@@ -411,7 +400,7 @@ struct AgregarEstudioView: View {
         .onAppear(perform: llenar)
         #if DEBUG
         .onAppear {
-            if ModoCaptura.pantalla == "estudio" { tipo = .mastografia; clasificacion = "BI-RADS 4" }
+            if ModoCaptura.pantalla == "estudio" { tipo = .mastografia; clasificacion = "BI-RADS 4"; sugerir() }
         }
         #endif
     }
@@ -430,28 +419,34 @@ struct AgregarEstudioView: View {
         }
     }
 
-    private func interpretar() async {
-        interpretando = true
-        if Inteligencia.disponible, let e = await Inteligencia.dictarEstudio(dictado) {
-            withAnimation(Tema.resorte) { tipo = e.tipo; resultado = e.resultado; nota = e.nota ?? nota }
+    private func llenarConDictado() {
+        let r = LecturaEstudio.desdeDictado(dictado)
+        withAnimation(Tema.resorte) {
+            if let antes = delDictado {
+                if let c = antes.clasificacion, c == clasificacion { clasificacion = ""; conducta = nil; resultado = .pendiente }
+                if resultado == antes.resultado { resultado = .pendiente }
+                if antes.referida, conducta == .referencia { conducta = nil }
+                if let n = antes.nota { nota = nota.replacingOccurrences(of: n, with: "").limpio }
+            }
+            aplicar(r)
+            if let x = r.resultado { resultado = x }
+            if r.contradice { resultado = .pendiente }
+            if let n = r.nota { nota = nota.limpio.isEmpty ? n : nota + "\n" + n }
+            dictadoPorRevisar = r.porRevisar
+            delDictado = r
         }
-        // Lo que el dictado dice con todas sus letras (BI-RADS, Bethesda, «referir») manda sobre el modelo.
-        var r = LecturaEstudio.desdeTexto(dictado)
-        r.nota = nil
-        aplicar(r, avisar: false)
-        interpretando = false
     }
 
-    private func aplicar(_ r: EstudioLeido, avisar: Bool = true) {
-        withAnimation(Tema.resorte) {
-            if let t = r.tipo { tipo = t }
-            if let c = r.clasificacion { clasificacion = c; sugerir() }
-            if r.referida { conducta = .referencia }
-            if let n = r.nota { nota = n }
-            if avisar {
-                leido = [r.clasificacion, r.referida ? "referida" : nil].compactMap { $0 }.joined(separator: " · ")
-                if leido?.isEmpty == true { leido = "No encontré BI-RADS ni Bethesda; revisa la nota" }
-            }
+    private func aplicar(_ r: EstudioLeido) {
+        if let t = r.tipo { tipo = t }
+        if let c = r.clasificacion { clasificacion = c; sugerir() }
+        if r.referida { conducta = .referencia }
+    }
+
+    @ViewBuilder private func avisoRevisar(_ que: [String]) -> some View {
+        if !que.isEmpty {
+            Label("Revisa: " + que.joined(separator: ", "), systemImage: "exclamationmark.triangle.fill")
+                .font(.footnote).foregroundStyle(Tema.ambar)
         }
     }
 
@@ -464,8 +459,17 @@ struct AgregarEstudioView: View {
     #endif
 
     private func leerImagen(_ img: UIImage) async {
-        leyendo = true; leido = nil
-        if let r = try? await LecturaEstudio.leer(img) { aplicar(r) } else { leido = "No se pudo leer la hoja" }
+        leyendo = true; leido = nil; porRevisar = []
+        if let r = try? await LecturaEstudio.leer(img) {
+            withAnimation(Tema.resorte) {
+                aplicar(r)
+                if let n = r.nota { nota = n }
+                leido = [r.tipo?.nombre, r.clasificacion, r.referida ? "referida" : nil].compactMap { $0 }.joined(separator: " · ").nilSiVacio
+                porRevisar = r.porRevisar
+            }
+        } else {
+            porRevisar = ["no se pudo leer la hoja"]
+        }
         leyendo = false
     }
 

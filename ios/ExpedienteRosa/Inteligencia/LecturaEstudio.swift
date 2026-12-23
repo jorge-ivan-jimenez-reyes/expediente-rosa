@@ -6,41 +6,54 @@ import UIKit
 /// Lo que se pudo leer del estudio de hoy, de la hoja de diagnóstico o de un dictado.
 struct EstudioLeido: Sendable, Hashable {
     var tipo: TipoEstudio?
+    var resultado: Resultado?    // solo del dictado
     var clasificacion: String?   // "BI-RADS 4" o "Bethesda: LSIL", como las opciones de la pantalla
     var nota: String?
     var referida = false
-    var textoCrudo = ""
+    /// El resultado dicho no cuadra con la clasificación dicha.
+    var contradice = false
+    /// Lo que no quedó claro y tiene que llenar la persona.
+    var porRevisar: [String] = []
 }
 
-/// Reglas fijas, sin modelo: BI-RADS, Bethesda, referencia y notas. Lo que no está escrito no se llena.
-/// Funciona sin Apple Intelligence porque solo usa Vision. El médico revisa siempre antes de guardar.
+/// Reglas fijas, sin modelo: lo que no está dicho o escrito con todas sus letras no se llena, se señala.
+/// El médico revisa siempre antes de guardar.
 enum LecturaEstudio {
+    /// Hoja de diagnóstico, leída por Vision.
     static func desdeTexto(_ texto: String) -> EstudioLeido {
-        let t = RevisionHoja.plegar(texto)
-        var r = EstudioLeido(textoCrudo: texto)
-
-        // BI-RADS escrito («BI-RADS 4»); se ignora la leyenda impresa «0. Estudio no concluyente…».
-        if let b = RevisionHoja.primerGrupo(#/bi-?rads\s*(\d)(?!\s*\.\s*[a-z]*\s*(?:estudio|est\b))/#, en: t), let n = Int(b), (0...5).contains(n) {
-            r.clasificacion = "BI-RADS \(n)"
-        } else if t.contains("papanicol") || t.contains("citolog") || t.contains("bethesda") {
-            // El formato de citología imprime toda la lista Bethesda: ahí no se adivina, lo captura el médico.
-            let traeLeyenda = t.contains("categoria del diagnostico") || t.contains("otro hallazgo")
-            r.clasificacion = traeLeyenda ? nil : bethesda(t).map { "Bethesda: \($0)" }
-        }
-
-        // Tipo: el formato de revisión mamaria es de mama; en un dictado, la primera palabra de estudio que aparezca.
-        if t.contains("citologia cervical") || t.contains("reporte de citologia") {
-            r.tipo = .papanicolaou
-        } else if t.contains("revision mamaria") || t.contains("evaluacion diagnostica") || t.contains("conducta a seguir") {
-            r.tipo = .mastografia
-        } else {
-            let claves: [(String, TipoEstudio)] = [("mastograf", .mastografia), ("mamograf", .mastografia), ("ultrason", .ultrasonido),
-                                                    ("papanicol", .papanicolaou), ("citolog", .papanicolaou), ("explor", .exploracion)]
-            r.tipo = claves.compactMap { c in t.range(of: c.0).map { ($0.lowerBound, c.1) } }.min { $0.0 < $1.0 }?.1
-        }
-
-        r.referida = t.contains("referi") || t.contains("reenvi") || t.contains("se refiere")
+        // Las listas impresas («1. Rutina 2. Mastografía de tamizaje…») y los antecedentes no son lo que se hizo hoy.
+        let escrito = texto.split(whereSeparator: \.isNewline).map(String.init)
+            .filter { !RevisionHoja.esLista($0) && !TextoClinico.palabras($0).contains(where: TextoClinico.esDeAntes) }.joined(separator: "\n")
+        let t = TextoClinico.plegar(texto)
+        var r = EstudioLeido()
+        let citologia = t.contains("citologia cervical") || t.contains("reporte de citologia")
+        let tipos = TextoClinico.tipos(en: escrito)
+        r.tipo = citologia ? .papanicolaou : (tipos.count == 1 ? tipos.first : nil)
+        // El formato de citología imprime toda la lista Bethesda: ahí la captura el médico.
+        let traeLeyenda = t.contains("categoria del diagnostico") || t.contains("otro hallazgo")
+        r.clasificacion = TextoClinico.birads(en: escrito) ?? (traeLeyenda ? nil : TextoClinico.bethesda(en: escrito))
+        r.referida = TextoClinico.seRefiere(escrito)
         r.nota = notas(texto)
+        if r.tipo == nil { r.porRevisar.append("tipo") }
+        if r.clasificacion == nil { r.porRevisar.append("clasificación") }
+        return r
+    }
+
+    /// «mastografía normal, regresa en un año». La nota es lo dictado, tal cual.
+    static func desdeDictado(_ texto: String) -> EstudioLeido {
+        var r = EstudioLeido()
+        r.nota = texto.limpio.nilSiVacio
+        if TextoClinico.diceQueNoSeHizo(texto) { r.porRevisar = ["dice que no se hizo"]; return r }
+        let tipos = TextoClinico.tipos(en: texto)
+        if tipos.count == 1 { r.tipo = tipos.first } else { r.porRevisar.append("tipo") }
+        r.clasificacion = TextoClinico.birads(en: texto) ?? TextoClinico.bethesda(en: texto)
+        if r.clasificacion == nil, TextoClinico.mencionaBirads(texto) || texto.localizedStandardContains("bethesda") { r.porRevisar.append("clasificación") }
+        r.referida = TextoClinico.seRefiere(texto)
+        r.resultado = tipos.count > 1 ? nil : TextoClinico.resultado(en: texto)
+        // Con clasificación, la pantalla propone el resultado de su tabla; si lo dictado dice otro, decide la persona.
+        let propuesto = r.clasificacion.flatMap(Clasificacion.sugerencia)?.resultado
+        if let dicho = r.resultado, let propuesto, dicho != propuesto { r.resultado = nil; r.contradice = true }
+        if r.contradice || (r.resultado == nil && propuesto == nil) { r.porRevisar.append("resultado") }
         return r
     }
 
@@ -48,29 +61,19 @@ enum LecturaEstudio {
     static func notas(_ texto: String) -> String? {
         let lineas = texto.split(whereSeparator: \.isNewline).map { String($0).trimmingCharacters(in: .whitespaces) }
         // «Notas:» puede quedar tapada por lo escrito: entonces se toma lo que sigue a «Motivo de referencia».
-        guard let i = lineas.firstIndex(where: { RevisionHoja.plegar($0).hasPrefix("notas") })
-                ?? lineas.firstIndex(where: { RevisionHoja.plegar($0).contains("motivo de referencia") }) else { return nil }
+        guard let i = lineas.firstIndex(where: { TextoClinico.plegar($0).hasPrefix("notas") })
+                ?? lineas.firstIndex(where: { TextoClinico.plegar($0).contains("motivo de referencia") }) else { return nil }
         var partes: [String] = []
-        let enMismo = RevisionHoja.plegar(lineas[i]).hasPrefix("notas")
+        let enMismo = TextoClinico.plegar(lineas[i]).hasPrefix("notas")
             ? lineas[i].drop(while: { $0 != ":" }).dropFirst().trimmingCharacters(in: .whitespaces) : ""
         if !enMismo.isEmpty { partes.append(enMismo) }
         for l in lineas[(i + 1)...] {
-            let p = RevisionHoja.plegar(l)
+            let p = TextoClinico.plegar(l)
             if p.hasPrefix("contacto") || p.contains("@") || p.contains("www") || p.contains("sello") { break }
             if !l.isEmpty { partes.append(l) }
         }
         let n = partes.joined(separator: " ")
-        return n.isEmpty ? nil : String(n.prefix(500))
-    }
-
-    static func bethesda(_ t: String) -> String? {
-        if t.contains("hsil") || t.contains("alto grado") { return "HSIL" }
-        if t.contains("lsil") || t.contains("bajo grado") { return "LSIL" }
-        if t.contains("asc-h") || t.contains("asch") { return "ASC-H" }
-        if t.contains("asc-us") || t.contains("ascus") { return "ASC-US" }
-        if t.contains("agc") { return "AGC" }
-        if t.contains("nilm") || t.contains("negativ") { return "NILM" }
-        return nil
+        return n.nilSiVacio
     }
 
     #if canImport(UIKit)
@@ -84,9 +87,7 @@ enum LecturaEstudio {
         } else {
             throw ErrorInteligencia.imagenIlegible
         }
-        var r = desdeTexto(texto)
-        if r.tipo == nil { r.tipo = .mastografia }
-        return r
+        return desdeTexto(texto)
     }
     #endif
 }
