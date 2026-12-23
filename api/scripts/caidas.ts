@@ -195,7 +195,10 @@ function cliente(sesion: { token: string }, puerto: number): Pedir {
   };
 }
 async function entrar(puerto: number, cuenta: { usuario: string; contrasena: string }) {
-  const x = await fetch(`http://127.0.0.1:${puerto}/api/sesion`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(cuenta) });
+  const pedir = () => fetch(`http://127.0.0.1:${puerto}/api/sesion`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(cuenta) });
+  let x = await pedir();
+  // Recién arrancada contesta 503 mientras comprueba la llave.
+  for (let i = 0; x.status === 503 && i < 600; i++) { await new Promise((r) => setTimeout(r, 200)); x = await pedir(); }
   if (!x.ok) throw new Error(`no se pudo entrar (${x.status})`);
   return (await x.json() as { token: string }).token;
 }

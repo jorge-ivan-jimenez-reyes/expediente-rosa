@@ -73,7 +73,8 @@ async function medir(db: Valkey, valkey: Contenedor, clave: string, carpeta: str
     let atiende = 0;
     await esperar('la API no terminó de arrancar', async () => {
       if (!estado().corre) return true;
-      if (!atiende && (await fetch(`${API}/salud`)).ok) atiende = performance.now() - t0;
+      // 503: todavía comprueba la llave. Sin token, 401 ya es que atiende.
+      if (!atiende && (await fetch(`${API}/sesion`)).status === 401) atiende = performance.now() - t0;
       return atiende && /\[busqueda\] motor/.test(execFileSync('sh', ['-c', 'docker logs "$0" 2>&1', api], { encoding: 'utf8' }));
     }, 900_000, 100);
     if (!estado().corre) throw new Error(`la API no arrancó (${JSON.stringify(estado())}):\n${log().slice(-1500)}`);

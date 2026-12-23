@@ -441,16 +441,21 @@
         vivo.className = abiertas > 0 ? 'pildora vivo' : 'pildora';
         vivo.replaceChildren(h('span', { class: 'punto' }), abiertas > 0 ? 'En vivo' : 'Sin conexión en vivo');
       };
-      for (const c of comunidades) {
+      const escuchar = (c) => {
         const es = new EventSource(`/api/jornada/${encodeURIComponent(c)}/en-vivo`);
         let abierta = false;
         es.onopen = () => { if (!abierta) { abierta = true; abiertas++; marcar(); } };
-        es.onerror = () => { if (abierta) { abierta = false; abiertas--; marcar(); } };
+        es.onerror = () => {
+          if (abierta) { abierta = false; abiertas--; marcar(); }
+          // El navegador reintenta un corte, pero no un 503 (el servidor arrancando).
+          if (es.readyState === EventSource.CLOSED) setTimeout(() => { if (!cerrado) escuchar(c); }, 15000);
+        };
         for (const ev of ['alta', 'estudio', 'visita', 'interpretacion', 'avisado', 'duplicado']) es.addEventListener(ev, pedirRecarga);
         // Solo altas, estudios y visitas: una interpretación puede ser un resultado anormal.
         for (const ev of ['alta', 'estudio', 'visita']) es.addEventListener(ev, guinar);
         fuentes.push(es);
-      }
+      };
+      comunidades.forEach(escuchar);
     }
 
     llenarComunidades();
@@ -1720,14 +1725,19 @@
       if (cerrado || !r.ok || !window.EventSource) return;
       const comunidades = [...new Set((r.datos?.porComunidad || []).map((c) => c.comunidad).filter(Boolean))];
       if (!comunidades.length || comunidades.length > 3) return;
-      for (const c of comunidades) {
+      const escuchar = (c) => {
         const es = new EventSource(`/api/jornada/${encodeURIComponent(c)}/en-vivo`);
         let abierta = false;
         es.onopen = () => { if (!abierta) { abierta = true; abiertas++; marcar(); } };
-        es.onerror = () => { if (abierta) { abierta = false; abiertas--; marcar(); } };
+        es.onerror = () => {
+          if (abierta) { abierta = false; abiertas--; marcar(); }
+          // El navegador reintenta un corte, pero no un 503 (el servidor arrancando).
+          if (es.readyState === EventSource.CLOSED) setTimeout(() => { if (!cerrado) escuchar(c); }, 15000);
+        };
         for (const ev of ['alta', 'estudio', 'visita', 'interpretacion', 'avisado', 'duplicado', 'actualizacion', 'conflicto']) es.addEventListener(ev, pedirRecarga);
         fuentes.push(es);
-      }
+      };
+      comunidades.forEach(escuchar);
     }
     const alVolver = () => { if (!document.hidden && !primera) cargar(); };
     document.addEventListener('visibilitychange', alVolver);
