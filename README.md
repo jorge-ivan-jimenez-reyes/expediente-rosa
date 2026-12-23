@@ -158,6 +158,15 @@ cd api && ASISTENTE_MODELO=1 pnpm start
 
 Al arrancar así, la API precalienta el modelo. La primera respuesta en frío puede tardar 20 a 30 s; las siguientes, de 2 a 8 s. Si está activado pero no hay Apple Intelligence o el binario falla, sale la redacción fija y el panel dice por qué.
 
+`pnpm evaluar` mide el asistente con gente ficticia: preguntas con faltas de ortografía, folios que no existen, comunidades parecidas e instrucciones metidas en un nombre, y miles de redacciones dañadas a propósito, que deben descartarse todas. Con el modelo activado y el binario compilado, corre además el modelo real; `--ver` enseña lo que se descartó. El banco está en `api/test/banco-asistente.ts`.
+
+```bash
+cd api && pnpm evaluar
+ASISTENTE_MODELO=1 pnpm evaluar --ver
+```
+
+El 23-dic-2026, en una Mac con macOS 27.3.1, el modelo real redactó las 37 preguntas del banco: 2 salieron idénticas a la redacción fija y 35 se descartaron, entre ellas una que puso en San Martín Peras un vencido que no lo está. Hoy activarlo no cambia lo que se lee en el panel; solo agrega espera.
+
 Para desplegarlo con el modelo hay dos caminos. El primero es una Mac en la oficina de coordinación con la API, Valkey y el binario; el panel se abre desde la red de la oficina. El segundo deja la API en la nube y el asistente en la Mac de coordinación: esa Mac corre su propia API apuntando al mismo Valkey (`VALKEY_URL`) y es la única que llama al modelo. En los dos casos los datos de salud solo se leen en una máquina de EIRA.
 
 ## Credenciales
