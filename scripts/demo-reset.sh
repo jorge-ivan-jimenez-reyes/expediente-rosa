@@ -45,5 +45,6 @@ else
   echo "5/5 (app sin tocar; usa --app para reinstalarla)"
 fi
 
-curl -s "$API/resumen" | python3 -c "import json,sys;d=json.load(sys.stdin);print('Listo:',d['personasUnicas'],'personas,',d['estudios']['total'],'estudios,',d['pendientesPatologia'],'papanicolaous en laboratorio')"
-curl -s "$API/jornadas" | python3 -c "import json,sys;[print('  jornada',j['fecha'],j['comunidad'],'·',j['pacientesPrevias'],'pacientes') for j in json.load(sys.stdin)]"
+TOKEN=$(curl -sf -X POST -H 'content-type: application/json' -d '{"usuario":"coordinacion","contrasena":"demo-eira-2026"}' "$API/sesion" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
+curl -s -H "authorization: Bearer $TOKEN" "$API/resumen" | python3 -c "import json,sys;d=json.load(sys.stdin);print('Listo:',d['personasUnicas'],'personas,',d['estudios']['total'],'estudios,',d['pendientesPatologia'],'papanicolaous en laboratorio')"
+curl -s -H "authorization: Bearer $TOKEN" "$API/jornadas" | python3 -c "import json,sys;[print('  jornada',j['fecha'],j['comunidad'],'·',j['pacientesPrevias'],'pacientes') for j in json.load(sys.stdin)]"
