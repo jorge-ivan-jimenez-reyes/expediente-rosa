@@ -184,11 +184,12 @@ rechaza "otra CLAVE_DATOS" "CLAVE_DATOS no es la" con_otra_clave "$BUENO"
 docker run --rm -i --entrypoint sh valkey/valkey:8.1-alpine -c 'cd /tmp && cat > dump.rdb && valkey-server --port 0 --unixsocket /tmp/s --save "" --daemonize yes --logfile log >/dev/null
   until valkey-cli -s s ping 2>/dev/null | grep -q PONG; do sleep 0.2; done
   valkey-cli -s s eval "local en=0 for _,k in ipairs(redis.call([[KEYS]],[[*]])) do local t=redis.call([[TYPE]],k).ok
-    if t==[[string]] and k==[[migracion:llave]] or k:match([[^conflicto:]]) or k:match([[^consentimiento:]]) then redis.call([[DEL]],k)
-    elseif t==[[hash]] then for i,x in ipairs(redis.call([[HVALS]],k)) do if x:sub(1,7)==[[enc:v1:]] then redis.call([[HSET]],k,redis.call([[HKEYS]],k)[i],[[en claro]]) end end
-    elseif t==[[list]] then for _,x in ipairs(redis.call([[LRANGE]],k,0,-1)) do if x:find([[enc:v1:]],1,true) then en=en+1 end end end end return en" 0 >&2
+    if k==[[migracion:llave]] or k:match([[^conflicto:]]) or k:match([[^consentimiento:]]) then redis.call([[DEL]],k)
+    elseif t==[[hash]] then local h=redis.call([[HGETALL]],k) for i=1,#h,2 do if h[i+1]:sub(1,7)==[[enc:v1:]] then
+      if en==0 then redis.call([[RPUSH]],k..[[:estudios]],cjson.encode({id=[[viejo]],nota=h[i+1]})) en=1 end
+      redis.call([[HSET]],k,h[i],[[en claro]]) end end end end return en" 0 >&2
   valkey-cli -s s save >/dev/null && cat dump.rdb' < "$M/claro" > "$M/viejo" 2> "$T/notas" || falla "no se pudo armar el respaldo viejo"
-grep -qE '^[1-9]' "$T/notas" || falla "el respaldo viejo no trae notas cifradas: $(cat "$T/notas")"
+grep -qx 1 "$T/notas" || falla "el respaldo viejo no trae notas cifradas: $(cat "$T/notas")"
 cifrar < "$M/viejo" > "$M/viejo.age"; sumar "$M/viejo.age"
 rechaza "otra CLAVE_DATOS, en un respaldo viejo" "CLAVE_DATOS no es la" con_otra_clave "$M/viejo.age"
 

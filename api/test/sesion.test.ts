@@ -12,7 +12,7 @@ vi.mock('node:crypto', async (original) => {
 });
 
 vi.setConfig({ testTimeout: 30_000 }); // scrypt es lento a propósito y el CI tiene pocos núcleos
-process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_SESION ?? 'redis://localhost:6379/11';
+process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_SESION ?? new URL('/11', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
 
 const { default: raiz, valkey, cerrar, identidad } = await import('../src/index');

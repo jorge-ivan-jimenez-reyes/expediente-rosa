@@ -10,7 +10,7 @@ import { armar, interpretar, revisar, usarModelo, LIMITE_CONTEXTO, type Fuente }
 import { comoRol } from './ayuda';
 import { fuenteBanco, malas, MALAS_SUELTAS, PREGUNTAS as BANCO } from './banco-asistente';
 
-process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_ASISTENTE ?? 'redis://localhost:6379/10';
+process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_ASISTENTE ?? new URL('/10', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
 const TMP = mkdtempSync(join(tmpdir(), 'asistente-'));
 const BIN = join(TMP, 'asistente');
 const MARCA = join(TMP, 'corrio');
