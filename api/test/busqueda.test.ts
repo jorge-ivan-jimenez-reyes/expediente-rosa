@@ -1,7 +1,7 @@
 // C4: búsqueda KNN con valkey-search. Corre solo si hay un valkey-bundle en
 // VALKEY_BUNDLE_URL (por defecto localhost:6380, DB 15); si no, se salta.
 //   docker run -d --rm --name eira-c4-bundle -p 6380:6379 valkey/valkey-bundle:8
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import Valkey from 'iovalkey';
 
@@ -9,14 +9,20 @@ const URL_BUNDLE = process.env.VALKEY_BUNDLE_URL ?? 'redis://localhost:6380/15';
 async function hayBundle() {
   const v = new Valkey(URL_BUNDLE, { lazyConnect: true, connectTimeout: 500, maxRetriesPerRequest: 0, retryStrategy: () => null });
   try { await v.connect(); return JSON.stringify(await v.call('MODULE', 'LIST')).includes('search'); }
-  catch { return false; } finally { v.disconnect(); }
+  catch (e) {
+    // Si alguien pidió esta prueba (el CI lo hace), no se salta en silencio.
+    if (process.env.VALKEY_BUNDLE_URL) throw e;
+    return false;
+  } finally { v.disconnect(); }
 }
 const disponible = await hayBundle();
+if (!disponible && process.env.VALKEY_BUNDLE_URL) throw new Error('VALKEY_BUNDLE_URL no tiene el módulo search');
 
 describe.skipIf(!disponible)('buscar con valkey-search (KNN)', async () => {
   process.env.VALKEY_URL = URL_BUNDLE;
   const { default: app, valkey, cerrar, preparar } = await import('../src/index');
-  afterAll(async () => { await valkey.flushdb(); await cerrar(); });
+  vi.setSystemTime(new Date('2026-11-21T19:00:00Z')); // edad 47 = nacida en 1979 solo en 2026
+  afterAll(async () => { vi.useRealTimers(); await valkey.flushdb(); await cerrar(); });
 
   const alta = (o: Record<string, unknown>) => {
     const paciente = { id: randomUUID(), folio: 'B1', consentimiento: '2026-11-21', creadaPor: 'e', creada: '2026-11-21', ...o };
