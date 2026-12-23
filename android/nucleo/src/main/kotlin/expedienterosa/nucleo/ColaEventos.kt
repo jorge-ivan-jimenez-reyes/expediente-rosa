@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import java.net.SocketTimeoutException
 import java.time.Clock
 
 data class ResultadoCola(
@@ -56,6 +57,8 @@ class ColaEventos(
             val respuesta = try {
                 enviar(cuerpo(lote))
             } catch (f: Falla) {
+                // El servidor puede seguir guardándolo: el siguiente intento manda lo mismo, pero en pedazos.
+                if (f.cause is SocketTimeoutException) ponerTamano(lote.size / 2)
                 val nueva = f.epoca ?: throw f
                 almacen.enTransaccion {
                     lote.forEach(almacen::marcar) // no se aplicó nada: quedan como antes de salir
@@ -65,6 +68,7 @@ class ColaEventos(
                 return true
             }
             if (respuesta.protocolo != PROTOCOLO) throw Falla(TipoFalla.SERVIDOR_VIEJO)
+            if (tamano() < TAMANO_LOTE) ponerTamano(tamano() * 2)
             val resultados = respuesta.resultados.associateBy { it.llave }
             var cambio = false
             var faltaron = false
@@ -105,7 +109,7 @@ class ColaEventos(
             while (true) {
                 var candidatos = emptyList<EventoGuardado>()
                 val lote = almacen.enTransaccion {
-                    candidatos = almacen.porMandar(TAMANO_LOTE, desde)
+                    candidatos = almacen.porMandar(tamano(), desde)
                     val (sanos, danados) = candidatos.partition(::seLee)
                     // Uno dañado metido en el lote tumbaría a los demás.
                     for (d in danados) {
@@ -140,6 +144,10 @@ class ColaEventos(
         if (total.interrupcion == null) almacen.borrarConfirmados(antesDe = reloj.millis() - SIETE_DIAS)
         return total.copy(noMandados = noMandados.size, porReintentar = porReintentar())
     }
+
+    /** Cuántos van por envío. Se guarda: la siguiente vuelta puede ser con la app recién abierta. */
+    private fun tamano() = almacen.leer<Int>(Ajuste.TAMANO_LOTE)?.coerceIn(1, TAMANO_LOTE) ?: TAMANO_LOTE
+    private fun ponerTamano(n: Int) = almacen.escribir(Ajuste.TAMANO_LOTE, n.coerceIn(1, TAMANO_LOTE))
 
     /** Lo de una paciente cuya alta hay que corregir a mano no va a entrar por insistir. */
     private fun porReintentar(): Int {

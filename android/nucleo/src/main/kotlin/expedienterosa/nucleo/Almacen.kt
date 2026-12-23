@@ -60,6 +60,8 @@ data class Preparacion(
 /** Llaves de [Almacen.ajuste]. */
 object Ajuste {
     const val EPOCA = "epoca"
+    /** Cuántos eventos van por envío, si el último se cortó por tiempo. */
+    const val TAMANO_LOTE = "tamano-lote"
     const val CURSOR = "cursor-decisiones"
     /** Fichas que hay que pedir una por una: la que quedó de una unión o la que tuvo un conflicto. */
     const val POR_PEDIR = "por-pedir"

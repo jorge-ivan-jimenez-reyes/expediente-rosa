@@ -172,6 +172,32 @@ class ColaEventosTest {
         assertEquals(listOf(100, 100, 50), servidor.lotes.map { it.size })
     }
 
+    @Test fun `si un envío se corta por tiempo, el siguiente intento manda la mitad y vuelve a crecer`() {
+        encolar(*Array(250) { "e$it" })
+        var tope = 30 // más que eso no lo contesta a tiempo
+        servidor.enElEnvio = { n, normal ->
+            if (servidor.lotes[n - 1].size > tope) throw Falla(TipoFalla.SIN_SERVIDOR, causa = java.net.SocketTimeoutException()) else normal()
+        }
+        repeat(2) { assertEquals(TipoFalla.SIN_SERVIDOR, cola.sincronizar().interrupcion?.tipo) }
+        assertEquals(listOf(100, 50), servidor.lotes.map { it.size })
+        // Otra vuelta, aunque la app se haya cerrado: 25 pasa, y 50 todavía no.
+        val otra = ColaEventos(almacen, "telefono-1", reloj, enviar = servidor::recibir)
+        otra.sincronizar()
+        assertEquals(listOf(25, 50), servidor.lotes.drop(2).map { it.size })
+        tope = 100
+        assertNull(otra.sincronizar().interrupcion)
+        assertEquals(listOf(25, 50, 100, 50), servidor.lotes.drop(4).map { it.size })
+        assertEquals(250, servidor.aplicados.distinct().size)
+        // Nunca menos de uno, y quedarse sin señal no lo achica.
+        encolar("x")
+        tope = 0
+        repeat(3) { otra.sincronizar() }
+        servidor.enElEnvio = { _, _ -> throw Falla(TipoFalla.SIN_SERVIDOR) }
+        otra.sincronizar()
+        servidor.enElEnvio = { _, normal -> normal() }
+        assertEquals(1, otra.sincronizar().aplicados)
+    }
+
     @Test fun `las firmas largas se reparten para no pasar de 2 MB, y no se salta ninguna`() {
         val firma = List(5) { t -> List(1000) { listOf(0.1234, (it % 1000) / 1000.0 + t * 0.0001) } }
         val llaves = (1..60).map { "c$it" }
