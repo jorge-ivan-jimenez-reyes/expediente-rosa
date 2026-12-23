@@ -8,7 +8,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { comoRol } from './ayuda';
+import { atender, comoRol } from './ayuda';
 
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379/15';
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
@@ -113,9 +113,9 @@ describe('seguimiento de anormales (C1)', () => {
     expect(lista[1].vencido).toBe(false);
     expect(Date.parse(lista[1].fechaLimite) - Date.parse(nuevo.fecha)).toBe(15 * DIA);
 
-    expect((await post(`/api/seguimiento/${viejo.id}/atendido`)).status).toBe(200);
+    expect((await atender(app, viejo.id)).status).toBe(200);
     expect((await get('/api/seguimiento?comunidad=huehuetla')).map((s: any) => s.estudioId)).toEqual([nuevo.id]);
-    expect((await post(`/api/seguimiento/${viejo.id}/atendido`)).status).toBe(404);
+    expect((await atender(app, viejo.id)).status).toBe(404);
   });
 });
 

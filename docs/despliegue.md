@@ -31,7 +31,7 @@ docker compose -f compose.prod.yml --profile tls up -d --build --wait
 
 Antes del último comando, copia `panel/organizaciones/ejemplo.json` a `/etc/expediente-rosa/mia.json` y llénalo (ver «La organización»).
 
-La API no arranca si `CLAVE_DATOS` no abre lo que ya está guardado: es una llave distinta, y seguir mezclaría datos que nadie podría leer juntos.
+La API no arranca si `CLAVE_DATOS` no abre lo que ya está guardado: es una llave distinta, y seguir mezclaría datos que nadie podría leer juntos. Si la base ya venía mezclada arranca y dice en el log cuántos datos no se abren.
 
 Guarda `CLAVE_DATOS` también fuera del servidor, y no junto a los respaldos. Sin ella no se pueden leer las notas ni los consentimientos, tampoco los de un respaldo.
 
@@ -204,6 +204,8 @@ Comprimir la firma antes de cifrarla la bajó de unos 4,140 a 1,435 caracteres e
 | Bitácora de una paciente | 1,412 | 1,696 | 12,678 | 15,146 |
 
 La meta era un p95 de 300 ms. Sola la cumplen las rutas de una ficha; con 20 teléfonos subiendo sin parar, casi ninguna. El límite es el procesador de la API, que atiende todo en un solo proceso: el script de Valkey que más tardó fue de 41 ms.
+
+El primer arranque con esa base contesta de inmediato y tardó 90 s en terminar de poner los datos al día; los siguientes, menos de un segundo.
 
 **Lo que todavía tumba la API con 256 MB:** que coordinación pida todas las pacientes (75 MB de respuesta) mientras suben 20 teléfonos, y preguntarle al asistente. La del asistente se vio con toda la bitácora fechada el mismo día, que es peor que lo normal; falta repetirla con fechas repartidas y con más memoria.
 

@@ -1042,7 +1042,7 @@
         onclick: async () => {
           boton.disabled = true; boton.setAttribute('aria-busy', 'true'); boton.textContent = 'Guardando…';
           const id = encodeURIComponent(f.estudioId);
-          const res = await pedir(f.avisadoEn ? `/api/seguimiento/${id}/atendido` : `/api/estudios/${id}/avisado`, { metodo: 'POST', cuerpo: f.avisadoEn ? { fechaLimite: f.fechaLimite } : {} });
+          const res = await pedir(f.avisadoEn ? `/api/seguimiento/${id}/atendido` : `/api/estudios/${id}/avisado`, { metodo: 'POST', cuerpo: f.avisadoEn ? { pacienteId: f.paciente.id, fechaLimite: f.fechaLimite } : {} });
           if (res.ok && !f.avisadoEn) {
             f.avisadoEn = res.datos?.estudio?.avisadoEn || new Date().toISOString();
             avisar(`${nombreCompleto(f.paciente)} marcada como avisada.`, { tipo: 'normal', detalle: 'Sigue en la lista hasta que la marques como atendida.' });
@@ -1057,7 +1057,7 @@
             if (!filas.length) vistaSeguimientoVacia(cuerpo);
           } else {
             boton.disabled = false; boton.removeAttribute('aria-busy'); boton.textContent = paso();
-            avisar('No se guardó.', { tipo: 'error', detalle: res.datos?.motivo === 'cambio' ? 'Llegó otro resultado de este estudio. Vuelve a abrir la lista y revísalo.' : `Falló porque ${porque(res)}. Intenta otra vez.` });
+            avisar('No se guardó.', { tipo: 'error', detalle: res.datos?.motivo === 'cambio' ? 'Llegó otro resultado o la ficha se unió a otra. Vuelve a abrir la lista y revísalo.' : `Falló porque ${porque(res)}. Intenta otra vez.` });
           }
         },
       }, paso());
@@ -1154,8 +1154,14 @@
 
   function filasConflicto(c) {
     // En corrección y alta se compara contra la ficha; en lo demás, un registro completo contra el otro.
-    if (!['estudio', 'visita', 'consentimiento'].includes(c.tipo)) return (c.campos || []).map((f) => ({ ...f, fijo: f.propuesto == null || !CORREGIBLES.has(f.campo) }));
     const p = plano(c.propuesto), a = plano(c.actual);
+    if (!['estudio', 'visita', 'consentimiento'].includes(c.tipo)) {
+      const filas = (c.campos || []).map((f) => ({ ...f, fijo: f.propuesto == null || !CORREGIBLES.has(f.campo) }));
+      if (c.tipo !== 'alta' || !c.propuesto || !c.actual) return filas;
+      // El folio y lo demás que no se corrige: aceptar no lo cambia, pero hay que verlo antes de cerrar.
+      const fijos = Object.keys(p).filter((k) => !SIN_MOSTRAR.has(k) && !CORREGIBLES.has(k) && JSON.stringify(p[k]) !== JSON.stringify(a[k]));
+      return [...filas, ...fijos.map((campo) => ({ campo, propuesto: p[campo], actual: a[campo] ?? null, fijo: true }))];
+    }
     if (c.tipo === 'estudio') { p.resultado ??= null; a.resultado ??= null; }
     if (p.visitaId === a.visitaId) { delete p.visitaId; delete a.visitaId; } // un identificador solo dice algo si cambia
     return [...new Set([...Object.keys(p), ...Object.keys(a)])].filter((k) => !SIN_MOSTRAR.has(k)).map((campo) => ({ campo, propuesto: p[campo] ?? null, actual: a[campo] ?? null }));

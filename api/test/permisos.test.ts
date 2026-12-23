@@ -2,7 +2,7 @@
 // Valkey real en la DB 5 (se limpia).
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { aceptar, comoRol } from './ayuda';
+import { aceptar, atender, comoRol } from './ayuda';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // scrypt es lento a propósito y el CI tiene pocos núcleos
 const URL_PRUEBA = process.env.VALKEY_URL_TEST_PERMISOS ?? new URL('/1', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
@@ -350,7 +350,7 @@ describe('revisión independiente', () => {
     expect((await fila()).avisadoEn).toBeUndefined();
     await coord.request(`/api/estudios/${e.id}/avisado`, json());
     expect((await fila()).avisadoEn).toMatch(/^2\d{3}-/);
-    expect((await coord.request(`/api/seguimiento/${e.id}/atendido`, json())).status).toBe(200);
+    expect((await atender(coord, e.id)).status).toBe(200);
     expect(await fila()).toBeUndefined();
   });
 

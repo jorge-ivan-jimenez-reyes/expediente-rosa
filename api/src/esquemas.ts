@@ -42,9 +42,11 @@ export const Estudio = z.object({
   // Brigada: en qué paso va el estudio. Si no viene, se deduce (ver etapaDe).
   etapa: z.enum(['tomado', 'en-laboratorio', 'interpretado', 'avisado']).optional(),
 });
-const fechaISO = z.string().refine((s) => !Number.isNaN(Date.parse(s)), 'fecha ISO inválida')
-  // Más estricto que Date.parse, que también acepta «2026»: lo que cumple el esquema siempre pasa.
-  .meta({ pattern: '^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])(T([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d+)?)?(Z|[+-]([01]\\d|2[0-3]):[0-5]\\d))?$', description: 'ISO 8601: AAAA-MM-DD, con hora y zona si las hay' });
+// Date.parse también acepta «2026», y convierte el 31 de febrero en 3 de marzo.
+const FECHA_ISO = '^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])(T([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d+)?)?(Z|[+-]([01]\\d|2[0-3]):[0-5]\\d))?$';
+const existe = (s: string) => new Date(`${s.slice(0, 10)}T00:00:00Z`).getUTCDate() === Number(s.slice(8, 10));
+const fechaISO = z.string().refine((s) => new RegExp(FECHA_ISO).test(s) && existe(s), 'fecha ISO inválida')
+  .meta({ pattern: FECHA_ISO, description: 'ISO 8601: AAAA-MM-DD, con hora y zona si las hay' });
 export const Visita = z.object({
   id: z.string().min(1),
   pacienteId: z.string().min(1),

@@ -2,7 +2,7 @@
 // con versión y conflictos, y bitácora. Valkey real en la DB 14 (se limpia).
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { aceptar, comoRol } from './ayuda';
+import { aceptar, atender, comoRol } from './ayuda';
 
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_RETO1 ?? 'redis://localhost:6379/14';
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
@@ -286,7 +286,7 @@ describe('bitácora', () => {
       act({ pacienteId: p.id, campos: { edad: 42 }, versionBase: 1, autor: 'enf-10' })], 'iphone-bit');
     const cf = (await get('/api/conflictos')).find((x: any) => x.pacienteId === p.id);
     await post(`/api/conflictos/${cf.id}/resolver`, { decision: 'rechazar', autor: 'coord-2' });
-    await comoRol(raiz, valkey, 'medico', 'med-4').request(`/api/seguimiento/${e.id}/atendido`, { method: 'POST' });
+    await atender(comoRol(raiz, valkey, 'medico', 'med-4'), e.id);
 
     const b = await get(`/api/bitacora?pacienteId=${p.id}&limite=50`);
     expect(b.map((x: any) => x.tipo)).toEqual(['seguimiento-atendido', 'conflicto-rechazar', 'conflicto', 'actualizacion', 'estudio', 'visita', 'alta']);
