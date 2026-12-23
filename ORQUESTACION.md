@@ -15,9 +15,9 @@ El problema y las pantallas están en `SPEC.md`. Este archivo dice el orden de t
 
 ```swift
 // Modelo/ (Agente 0)
-@Model Paciente      // id, folio, nombre, apellidoPaterno, apellidoMaterno?, nacimiento?, edad?, comunidad, consentimientoFirmado: Data, creada
+@Model Paciente      // id, folio, nombre, apellidoPaterno, apellidoMaterno?, nacimiento?, edad? + edadEn?, idExterno?, comunidad, fusionadaEn?, consentimientoFirmado: Data, creada
 @Model Estudio       // id, pacienteId, tipo: TipoEstudio, fecha, resultado: Resultado, nota?
-@Model EventoPendiente // llave, tipo, payload, creado
+@Model EventoPendiente // llave, tipo, payload, creado, confirmadoEn?, motivo?, reintentable; esquema V2, migra solo desde V1 (EsquemaV1.swift está congelado)
 enum Rol { case enfermeria, medico, coordinadora }
 
 // Sync/ (Agente 1) — todo @MainActor salvo ClienteAPI
@@ -29,12 +29,14 @@ enum Rol { case enfermeria, medico, coordinadora }
   var sincronizarAlVolver: Bool       // default true
   var repositorio: Repositorio { get }  // usa este: actualiza `pendientes` en cada alta/estudio
   @discardableResult func prepararJornada(comunidad: String) async throws -> Int  // baja pacientes+estudios; no duplica
-  @discardableResult func sincronizar() async throws -> ResultadoSync  // lotes de 100; borra solo lo confirmado
+  @discardableResult func sincronizar() async throws -> ResultadoSync  // protocolo 1: lotes de 100 o 1 MB, un resultado por evento; lo confirmado se guarda 7 días por si cambia la época
+  var organizacion: Organizacion { get }  // GET /organizacion, guardada para usarla sin señal; .neutra si nunca se ha bajado
   func actualizarPendientes()
 }
 @MainActor struct Repositorio {
   init(contexto: ModelContext, autor: String = Config.dispositivo, alCambiar: (@MainActor () -> Void)? = nil)
-  @discardableResult func alta(_ p: NuevaPaciente, firma: Data) throws -> Paciente  // guarda + encola evento; lanza Repositorio.Falla
+  @discardableResult func alta(_ p: NuevaPaciente, firma: FirmaCapturada, texto: TextoConsentimiento) throws -> Paciente  // encola alta y consentimiento; lanza Repositorio.Falla
+  func cola() -> [EnCola]                                // lo que falta por mandar y por qué no entró; corregir, volverAFirmar, quitar
   @discardableResult func agregarEstudio(_ e: NuevoEstudio, a p: Paciente) throws -> Estudio
   func historial(de p: Paciente) -> [Estudio]            // más reciente primero
   func pacientes(comunidad: String? = nil) -> [Paciente]  // para Coincidencias.buscar (sin fusionadas)
@@ -154,3 +156,4 @@ Verificación: test D5 en Mac o iPhone con Apple Intelligence; anota en la bitá
 | 12:02 | Carril C | Brigada: `Visita.estado?`/`jornada?`, `Estudio.etapa?` (deducida al leer si falta), `GET /patologia` (sorted set `patologia:pendientes`), `POST /estudios/:id/interpretacion` (CAS en Lua sobre la lista, seguimiento a 15 días si anormal o Bethesda ≠ Negativa, bitácora sin datos clínicos), `POST /estudios/:id/avisado`, `GET /resumen` (por estado y comunidad, pipelines), `/panel` estático (`serveStatic`, monta `./panel` en compose). Seed: una visita con `estado`+`jornada` por paciente y día; 3 papanicolaous nuevos → 7 en laboratorio | `test/brigada.test.ts` (DB 13, se limpia): 7/7. `pnpm vitest run` → 42 pasan, 1 saltada (bundle en :6380). `tsc --noEmit` limpio. API temporal en :8788 + DB 13: seed 131 aplicados, 6 pares ok, 2ª corrida 131 repetidos; `/resumen` → 40 personas, Guerrero 14 · Jalisco 14 · Oaxaca 12, 7 pendientes de patología; interpretar HSIL → seguimiento, 2ª vez 409, avisado ok, bitácora `interpretacion`/`avisado`; `/panel` 302 → `/panel/` 200. DB 13 vaciada, :8787 intacta. **:8787 corre código viejo: reiniciarla (y correr `pnpm seed` para tener visitas con estado y los 3 papanicolaous nuevos)** |
 | 12:40 | Carril C | Jornadas programadas: `POST/GET/DELETE /api/jornadas` (hash `jornada:<id>` + sorted set `jornadas`, conteos `pacientesPrevias`/`estudiosPendientes` por comunidad sin acentos, bitácora `jornada-programada`/`jornada-cancelada` con `jornadaId` y `comunidad`). Panel: vista Jornadas (lista por fecha, «Programar jornada» en línea con comunidades sugeridas de `/api/resumen`, alta con resaltado corto, cancelar con confirmación que no mueve la fila; datos de ejemplo si falta el endpoint) | `test/jornadas.test.ts` (DB 12, se limpia): 4/4; `pnpm vitest run` → 46 pasan, 1 saltada; `tsc --noEmit` limpio. API temporal en :8788 + DB 11 con seed: 3 jornadas → San Martín Peras 12 previas/6 pendientes, Huejuquilla 14/5, Metlatónoc 14/4; Playwright en :8788: cancelar, programar «San Martin Peras» (queda «San Martín Peras»), comunidad nueva, bitácora; :8787 solo lectura (cae a datos de ejemplo). Capturas `docs/diseno/capturas/panel-jornadas*.png` (3 pasadas, claro/oscuro/tablet/teléfono). DB 11 vaciada, :8787 y DB 0 intactas. **:8787 corre código viejo: reiniciarla para tener `/api/jornadas`** |
 | 13:35 | Carril C | Asistente de coordinación: `asistente/` (SwiftPM, macOS 26, `LanguageModelSession` con guardrail permisiva, greedy, salida 3 sin modelo), `api/src/asistente.ts` (intención por reglas, respuesta calculada, contexto < 6 000 caracteres, revisión de folios y números), `POST /api/asistente` (timeout 45 s, cola de una llamada, precalentado al arrancar, bitácora `consulta-asistente` sin pregunta ni respuesta). Panel: vista Asistente, botón «Preguntar» en Tablero y Bitácora, folios a Seguimiento o Patología (solo lectura para Coordinación), «Datos usados» | `swift build -c release` sin warnings. `test/asistente.test.ts` (DB 10, se limpia): 11/11; `pnpm vitest run` 57 pasan, 1 saltada; `tsc --noEmit` limpio. API temporal en :8788 sobre la DB 0 con `ASISTENTE_BITACORA=0` (0 entradas nuevas en la bitácora de la demo): las 4 preguntas sugeridas con `motor: apple` en 2–6 s y sin cifras ni folios inventados; «¿Quién es el patólogo de guardia?» → «No tengo ese dato.». Playwright en :8788: `docs/diseno/capturas/panel-asistente*.png` (2 pasadas: claro, oscuro, teléfono, pensando, datos usados, folio, botón). :8787 no se reinició. **Para tener el asistente en :8787 hay que reiniciarla** |
+| 23-dic 11:10 | iPhone | Contrato común, lado cliente: `/sync` protocolo 1 con pantalla «Por mandar», `/decisiones` con cursor, época, consentimiento con trazo, `/organizacion`, `edadEn`, `idExterno`, ETag y migración V1 → V2 sin perder la cola | `xcodebuild test` en iPhone 17 simulado (iOS 27.2) → 90 pruebas, 4 saltadas, 0 fallas. Contra el servidor falso de `ServidorContrato.swift`; **sin probar** contra la API real (sus rutas nuevas se están haciendo en otras ramas) ni en un iPhone físico |

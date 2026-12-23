@@ -41,8 +41,8 @@ Además de lo que pide el reto:
 1. Antes de salir, con señal: Coordinación programa la jornada en el panel y el teléfono baja solo a las pacientes que ya vinieron a esa comunidad, con su historial. También se puede elegir estado y comunidad en Jornada y tocar «Bajar».
 2. En la comunidad, sin señal: Enfermería busca por nombre y edad. «Es ella» abre su expediente; «Es nueva» pide datos mínimos, con la edad o la fecha de nacimiento, y la firma del consentimiento.
 3. El médico ve el historial (resultado, BI-RADS, conducta) y registra los estudios de hoy, a mano o leyendo la hoja con la cámara. El papanicolaou queda «En laboratorio».
-4. Al volver la señal la app sincroniza sola; «Sincronizar» lo hace a mano. Si algo no se pudo mandar, la app dice cuántos registros faltan, por qué y qué hacer, y los conserva. Lo que se reenvía no se duplica; los posibles duplicados y los cambios en conflicto van a Revisión, donde Coordinación decide.
-5. Al salir de la cuenta, el teléfono borra las pacientes que ya se mandaron y deja lo pendiente y las firmas. Antes avisa si falta algo por mandar.
+4. Al volver la señal la app sincroniza sola; «Sincronizar» lo hace a mano. Si el servidor no aceptó un registro, sigue en «Por mandar» con su motivo: ahí se corrige, se vuelve a intentar o, si no tiene remedio, se descarta con confirmación. Los demás siguen su camino. Lo que se reenvía no se duplica; los posibles duplicados y los cambios en conflicto van a Revisión, donde Coordinación decide.
+5. Al salir de la cuenta, el teléfono borra las pacientes y las firmas que ya se mandaron y deja lo pendiente. Antes avisa si falta algo por mandar.
 6. En el panel web, Coordinación ve personas, estudios y anormales por estado y comunidad. Patología interpreta cada papanicolaou; si sale anormal, entra a seguimiento con fecha límite.
 7. Coordinación avisa a la paciente y la marca como avisada. La siguiente vez que la brigada baje esa comunidad, el teléfono ya trae el resultado.
 
@@ -120,11 +120,13 @@ cd api && pnpm test
 cd ios && xcodebuild test -scheme ExpedienteRosa -destination 'platform=iOS Simulator,name=iPhone 17'
 ```
 
+`ProtocoloTests` prueba el contrato común contra un servidor falso que cumple `contrato/ejemplos/protocolo-1.json`: no sustituye a la prueba con la API real. `almacen-v1-cola.store` es un almacén del esquema anterior con cola pendiente y prueba que nadie pierde nada al actualizar.
+
 Dos grupos de la app van aparte:
 
 ```bash
 # contra una API de pruebas con las cuentas de la demo; deja pacientes ficticias en ella
-TEST_RUNNER_API_PRUEBAS=http://localhost:8787/api xcodebuild test -scheme ExpedienteRosa -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:ExpedienteRosaTests/SyncTests
+TEST_RUNNER_API_PRUEBAS=http://localhost:8787/api TEST_RUNNER_CLAVE_PRUEBAS=<contraseña de la demo> xcodebuild test -scheme ExpedienteRosa -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:ExpedienteRosaTests/SyncTests
 # con el modelo de Apple; necesita Apple Intelligence y su respuesta cambia de una corrida a otra
 xcodebuild test -scheme ExpedienteRosa -testPlan ModeloReal -destination 'platform=iOS Simulator,name=iPhone 17'
 ```
@@ -177,7 +179,7 @@ Guarda esa llave: lo que se cifró con ella no se puede leer con otra.
 ## Privacidad
 
 - **Datos mínimos.** Nombre, apellidos, edad o fecha de nacimiento y comunidad. No se piden dirección, teléfono ni CURP.
-- **Consentimiento firmado.** La Ley Federal de Protección de Datos Personales en Posesión de los Particulares (DOF, 20 de marzo de 2025) pide consentimiento expreso y por escrito para datos de salud. La paciente firma en la pantalla y sin firma no se guarda. El trazo se queda en el teléfono; al servidor va la fecha del consentimiento.
+- **Consentimiento firmado.** La Ley Federal de Protección de Datos Personales en Posesión de los Particulares (DOF, 20 de marzo de 2025) pide consentimiento expreso y por escrito para datos de salud. El texto lo pone cada organización y el teléfono lo guarda para usarlo sin señal; si nunca lo ha bajado, no se puede dar de alta. La paciente firma en la pantalla y sin firma no se guarda. El trazo viaja al servidor con la versión y la huella del texto que leyó; la copia del teléfono se borra a los 7 días de confirmada.
 - **IA en el teléfono y en la Mac.** Leer hojas, explicar coincidencias y resumir el historial no manda datos de salud a ningún servicio en la nube. El asistente del panel responde sin modelo; si se activa, usa el de Apple en la misma Mac que la API.
 - **Roles.** Enfermería captura y no ve resultados. Médico ve el historial y agrega estudios. Coordinación revisa duplicados, conflictos, seguimiento y bitácora. Patología ve la identificación de la paciente y sus papanicolaous. El rol sale de la cuenta con la que se entra y el servidor decide qué recibe: al teléfono de enfermería no le llegan resultados, solo qué estudios faltan por avisar. Si una cuenta de enfermería sube un papanicolaou ya con resultado, espera a patología y lo que decía el teléfono queda aparte. El detalle está en [`SPEC.md`](SPEC.md#qué-recibe-cada-rol).
 - **Nunca se fusiona solo.** El servidor propone posibles duplicados; unir dos expedientes lo decide una persona, y la ficha unida queda marcada, no se borra.

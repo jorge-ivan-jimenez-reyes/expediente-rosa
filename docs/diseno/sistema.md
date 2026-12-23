@@ -81,7 +81,9 @@ Un ícono acompaña a una acción o a un estado. No hay íconos de adorno en tí
 
 ## Logo
 
-`logo.svg` (fuente) y `logo-1024.png` (sin transparencia, copiado a `AppIcon.appiconset`). Un expediente blanco con la silueta de la paciente en rosa, sobre rosa #C4006A. No usa el moño rosa ni el logo de EIRA.
+`logo.svg` (fuente) y `logo-1024.png` (sin transparencia, copiado a `AppIcon.appiconset`). Un expediente blanco con la silueta de la paciente en rosa, sobre rosa #C4006A. No usa el moño rosa ni el logo de ninguna organización.
+
+El logo y el nombre de la organización vienen de `GET /organizacion` y salen al pie de Jornada con sus propios colores (`Pantallas/MarcaOrganizacion.swift`). Sin logo, o si no se puede dibujar, va solo el nombre; si nunca se ha bajado, no va nada. El acento de la app sigue siendo el rosa.
 
 ## Mascota
 
