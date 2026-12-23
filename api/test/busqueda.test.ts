@@ -9,9 +9,14 @@ const URL_BUNDLE = process.env.VALKEY_BUNDLE_URL ?? 'redis://localhost:6380/15';
 async function hayBundle() {
   const v = new Valkey(URL_BUNDLE, { lazyConnect: true, connectTimeout: 500, maxRetriesPerRequest: 0, retryStrategy: () => null });
   try { await v.connect(); return JSON.stringify(await v.call('MODULE', 'LIST')).includes('search'); }
-  catch { return false; } finally { v.disconnect(); }
+  catch (e) {
+    // Si alguien pidió esta prueba (el CI lo hace), no se salta en silencio.
+    if (process.env.VALKEY_BUNDLE_URL) throw e;
+    return false;
+  } finally { v.disconnect(); }
 }
 const disponible = await hayBundle();
+if (!disponible && process.env.VALKEY_BUNDLE_URL) throw new Error('VALKEY_BUNDLE_URL no tiene el módulo search');
 
 describe.skipIf(!disponible)('buscar con valkey-search (KNN)', async () => {
   process.env.VALKEY_URL = URL_BUNDLE;
