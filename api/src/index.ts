@@ -10,10 +10,12 @@ import { randomUUID } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { Sync, type Actualizacion, type CamposEditables, type Estudio, type Evento, type Paciente, type Visita } from './esquemas';
+import { Sync, type Actualizacion, type CamposEditables, type Evento, type Paciente, type Visita } from './esquemas';
+import { ajustarEstudio, conEtapa, etapaDe, type TEstudio, type TEstudioGuardado, type TEtapa } from './estudio';
+import { estaPendiente, vista } from './vista';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
 import { cifrar, descifrar, sePuedeDescifrar, cifradoActivo, huellaDe } from './cifrado';
-import { guardarVector, camposVector, hayModuloSearch, crearIndice, knn, llaveVector } from './busqueda';
+import { guardarVector, camposVector, hayModuloSearch, crearIndice, indiceListo, knn, llaveVector } from './busqueda';
 import { existsSync } from 'node:fs';
 import { armar, revisar, llamarModelo, type Fuente, type BitacoraA } from './asistente';
 import { entrar, salir, cuentaDeToken, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
@@ -23,15 +25,10 @@ export const valkey = new Valkey(process.env.VALKEY_URL ?? 'redis://localhost:63
 // --- Esquemas ---------------------------------------------------------------
 type TEvento = z.infer<typeof Evento>;
 type TPaciente = z.infer<typeof Paciente>;
-type TEstudio = z.infer<typeof Estudio>;
 type TVisita = z.infer<typeof Visita>;
 type TActualizacion = z.infer<typeof Actualizacion>;
 type TCampos = z.infer<typeof CamposEditables>;
-type TEtapa = NonNullable<TEstudio['etapa']>;
-// Lo que el servidor agrega al estudio después (patología y aviso); el teléfono no lo manda.
-type TEstudioGuardado = TEstudio & {
-  interpretadoPor?: string; interpretadoEn?: string; cedula?: string; avisadoPor?: string; avisadoEn?: string;
-};
+export { etapaDe };
 
 // --- Llaves de Valkey (un solo lugar) ---------------------------------------
 const norm = (c: string) => c.toLowerCase().trim();
@@ -88,20 +85,14 @@ async function leerPaciente(id: string): Promise<TPaciente | null> {
   return { ...h, edad: h.edad ? Number(h.edad) : undefined, version: Number(h.version ?? 1) } as unknown as TPaciente & { version: number };
 }
 
-const serializarEstudio = (e: TEstudio) => JSON.stringify(e.nota ? { ...e, nota: cifrar(e.nota) } : e);
-function leerEstudio(s: string): TEstudioGuardado {
-  const e = conEtapa(JSON.parse(s) as TEstudioGuardado);
-  return e.nota ? { ...e, nota: descifrar(e.nota) } : e;
-}
-
-// Brigada: el papanicolaou se toma en campo y lo interpreta un patólogo después.
-// Si el estudio no trae etapa (teléfonos viejos o datos de antes), se deduce al leer.
-export function etapaDe(e: Pick<TEstudio, 'tipo' | 'resultado' | 'etapa'>): TEtapa {
-  if (e.etapa) return e.etapa;
-  if (e.resultado === 'normal' || e.resultado === 'anormal') return 'interpretado';
-  return e.tipo === 'papanicolaou' ? 'en-laboratorio' : 'tomado';
-}
-const conEtapa = <T extends TEstudio>(e: T): T => (e.etapa ? e : { ...e, etapa: etapaDe(e) });
+// El estudio trae hasta dos notas: la suya y la que declaró el teléfono. Las dos se cifran igual.
+const conNotas = (e: TEstudioGuardado, fn: (nota: string) => string): TEstudioGuardado => ({
+  ...e,
+  ...(e.nota ? { nota: fn(e.nota) } : {}),
+  ...(e.declarado?.nota ? { declarado: { ...e.declarado, nota: fn(e.declarado.nota) } } : {}),
+});
+const serializarEstudio = (e: TEstudioGuardado) => JSON.stringify(conNotas(e, cifrar));
+const leerEstudio = (s: string) => conNotas(conEtapa(JSON.parse(s) as TEstudioGuardado), descifrar);
 const leerEstudios = async (id: string) => (await valkey.lrange(K.estudios(id), 0, -1)).map(leerEstudio);
 
 async function leerVisitas(pacienteId: string): Promise<TVisita[]> {
@@ -410,8 +401,10 @@ async function indexarEstudioViejo(id: string, pacienteId: string) {
   }
 }
 
-async function aplicarEstudio(recibido: TEstudio, origen: Origen) {
-  const e = conEtapa(recibido);
+// Cola, seguimiento, contadores y aviso salen del estudio ya ajustado. La huella, de lo recibido:
+// así un reenvío se reconoce aunque lo suba una cuenta con otro rol.
+async function aplicarEstudio(recibido: TEstudio, origen: Origen, rol: Rol) {
+  const e = ajustarEstudio(rol, recibido);
   const regla = reglaSeguimiento(e);
   const [comunidad] = await Promise.all([valkey.hget(K.paciente(e.pacienteId), 'comunidad'), indexarEstudioViejo(e.id, e.pacienteId)]);
   const quien = { pacienteId: e.pacienteId, autor: e.registradoPor, estudioId: e.id, visitaId: e.visitaId };
@@ -549,6 +542,8 @@ const COORD: Rol[] = ['coordinacion'];
 const quien = (c: { get: (k: 'cuenta') => Cuenta }) => c.get('cuenta').nombre;
 /** Lo mismo para la bitácora, con el login: dos personas pueden llamarse igual. */
 const firma = (c: { get: (k: 'cuenta') => Cuenta }) => ({ autor: quien(c), login: c.get('cuenta').login });
+/** Lo que esta cuenta puede ver de un dato (ver vista.ts). */
+const ver = (c: { get: (k: 'cuenta') => Cuenta }, clase: Parameters<typeof vista>[1], dato: object) => vista(c.get('cuenta').rol, clase, dato);
 
 app.get('/salud', async (c) => c.json({ ok: true, valkey: await valkey.ping(), cifrado: cifradoActivo() }));
 
@@ -596,7 +591,7 @@ app.post('/sync', solo(...BRIGADA), async (c) => {
       const r = await aplicarAlta(ev.paciente, base);
       estado = r.estado;
       for (const d of r.candidatas) posiblesDuplicados.push({ pacienteId: ev.paciente.id, con: d.id, puntaje: d.puntaje, razones: d.razones });
-    } else if (ev.tipo === 'estudio') ({ estado } = await aplicarEstudio(ev.estudio, base));
+    } else if (ev.tipo === 'estudio') ({ estado } = await aplicarEstudio(ev.estudio, base, c.get('cuenta').rol));
     else if (ev.tipo === 'visita') ({ estado } = await aplicarVisita(ev.visita, base));
     else {
       const r = await aplicarActualizacion(ev.actualizacion, base);
@@ -612,13 +607,15 @@ app.post('/sync', solo(...BRIGADA), async (c) => {
 // Antes de salir a la jornada: el teléfono baja las pacientes de esa comunidad
 // para poder reconocerlas sin señal.
 app.get('/pacientes', solo(...BRIGADA), async (c) => {
-  const comunidad = c.req.query('comunidad');
+  const comunidad = c.req.query('comunidad')?.trim();
+  // Todas las comunidades de un golpe, solo coordinación: un teléfono de brigada baja la de su jornada.
+  if (!comunidad && c.get('cuenta').rol !== 'coordinacion') return c.json({ error: 'Elige una comunidad para bajar a sus pacientes.' }, 400);
   const ids = comunidad ? await valkey.smembers(K.comunidad(comunidad)) : await valkey.smembers(K.todas);
   const pacientes = [];
   for (const id of ids) {
     const p = await leerPaciente(id);
     if (!p || (p as Record<string, unknown>).fusionadaEn) continue;
-    pacientes.push({ ...p, estudios: await leerEstudios(id), visitas: await leerVisitas(id) });
+    pacientes.push(ver(c, 'paciente', { ...p, estudios: await leerEstudios(id), visitas: await leerVisitas(id) }));
   }
   return c.json(pacientes);
 });
@@ -626,7 +623,7 @@ app.get('/pacientes', solo(...BRIGADA), async (c) => {
 app.get('/pacientes/:id', solo(...TODOS), async (c) => {
   const p = await leerPaciente(c.req.param('id'));
   if (!p) return c.json({ error: 'no existe' }, 404);
-  return c.json({ ...p, estudios: await leerEstudios(p.id), visitas: await leerVisitas(p.id) });
+  return c.json(ver(c, 'paciente', { ...p, estudios: await leerEstudios(p.id), visitas: await leerVisitas(p.id) }));
 });
 
 // Cola de revisión para la coordinadora: ella decide, nunca el sistema solo.
@@ -635,7 +632,8 @@ app.get('/duplicados', solo(...COORD), async (c) => {
   const out = [];
   for (const llave of pares) {
     const d = await valkey.hgetall(llave);
-    out.push({ llave, puntaje: Number(d.puntaje), razones: d.razones, a: await leerPaciente(d.a), b: await leerPaciente(d.b) });
+    const [a, b] = [await leerPaciente(d.a), await leerPaciente(d.b)];
+    out.push({ llave, puntaje: Number(d.puntaje), razones: d.razones, a: a && ver(c, 'paciente', a), b: b && ver(c, 'paciente', b) });
   }
   return c.json(out);
 });
@@ -669,9 +667,21 @@ app.post('/duplicados/resolver', solo(...COORD), async (c) => {
   return c.json({ ok: true });
 });
 
+const identificar = (p: TPaciente) => ({ id: p.id, folio: p.folio, nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno, comunidad: p.comunidad });
+
+// Lo que enfermería tiene que avisar: todo lo interpretado, normal o anormal. Si solo salieran los
+// anormales, estar en la lista ya sería el resultado. Va por fecha de toma, que tampoco lo dice.
+async function porAvisar(comunidad?: string) {
+  const exps = await cargarExpedientes(await valkey.smembers(comunidad ? K.comunidad(comunidad) : K.todas));
+  return exps.flatMap((x) => x.estudios.filter((e) => e.etapa === 'interpretado')
+    .map((e) => ({ estudioId: e.id, tipo: e.tipo, fecha: e.fecha, etapa: e.etapa, paciente: identificar(x.p) })))
+    .sort((a, b) => fechaMs(a.fecha) - fechaMs(b.fecha) || (a.estudioId < b.estudioId ? -1 : 1));
+}
+
 // C1: lo anormal tiene que llegar a tratamiento. Vencidos primero.
 app.get('/seguimiento', solo(...BRIGADA), async (c) => {
   const comunidad = c.req.query('comunidad');
+  if (c.get('cuenta').rol === 'enfermeria') return c.json((await porAvisar(comunidad)).map((f) => ver(c, 'seguimiento', f)));
   const ahora = Date.now();
   const filas = await valkey.zrange(K.seguimiento, 0, -1, 'WITHSCORES');
   const out = [];
@@ -681,13 +691,13 @@ app.get('/seguimiento', solo(...BRIGADA), async (c) => {
     const p = info.pacienteId ? await leerPaciente(info.pacienteId) : null;
     if (!p) continue;
     if (comunidad && norm(p.comunidad) !== norm(comunidad)) continue;
-    out.push({
+    out.push(ver(c, 'seguimiento', {
       estudioId, tipo: info.tipo, fecha: info.fecha, motivo: info.motivo ?? 'resultado anormal',
       fechaLimite: new Date(limite).toISOString(),
       vencido: limite < ahora,
       diasRestantes: Math.ceil((limite - ahora) / DIA_MS),
-      paciente: { id: p.id, folio: p.folio, nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno, comunidad: p.comunidad },
-    });
+      paciente: identificar(p),
+    }));
   }
   return c.json(out);
 });
@@ -703,7 +713,7 @@ app.post('/seguimiento/:estudioId/atendido', solo('medico', 'coordinacion'), asy
 });
 
 // C2: tablero de la jornada. Foto del día y, en vivo, cada alta/estudio/duplicado.
-app.get('/jornada/:comunidad', solo(...BRIGADA), async (c) => c.json(await leerConteo(c.req.param('comunidad'), c.req.query('dia') ?? hoy())));
+app.get('/jornada/:comunidad', solo(...BRIGADA), async (c) => c.json(ver(c, 'conteo', await leerConteo(c.req.param('comunidad'), c.req.query('dia') ?? hoy()))));
 
 app.get('/jornada/:comunidad/en-vivo', solo(...BRIGADA), (c) => {
   const comunidad = c.req.param('comunidad');
@@ -713,7 +723,7 @@ app.get('/jornada/:comunidad/en-vivo', solo(...BRIGADA), (c) => {
     const soltar = await escuchar(K.canal(comunidad), (msg) => { cola.push(msg); despertar?.(); });
     let abierto = true;
     stream.onAbort(() => { abierto = false; despertar?.(); });
-    await stream.writeSSE({ event: 'estado', data: JSON.stringify(await leerConteo(comunidad)) });
+    await stream.writeSSE({ event: 'estado', data: JSON.stringify(ver(c, 'conteo', await leerConteo(comunidad))) });
     while (abierto) {
       if (!cola.length) {
         // Espera un mensaje o 15 s para mandar un latido y que el proxy no corte.
@@ -721,10 +731,12 @@ app.get('/jornada/:comunidad/en-vivo', solo(...BRIGADA), (c) => {
         despertar = null;
         if (!cola.length && abierto) await stream.writeSSE({ event: 'latido', data: '{}' });
       }
-      if (abierto && !(await autenticar(c))) break; // le cerraron la sesión con el tablero abierto
+      const identidad = abierto ? await autenticar(c) : null;
+      if (!identidad) break; // cerró el tablero, o le cerraron la sesión con él abierto
       if (cola.length && abierto) { // uno por vuelta: la sesión se revisa antes de cada mensaje
-        const msg = cola.shift()!;
-        await stream.writeSSE({ event: (JSON.parse(msg) as { tipo: string }).tipo, data: msg });
+        const aviso = JSON.parse(cola.shift()!) as { tipo: string };
+        // El rol se relee: si se lo cambiaron con el tablero abierto, manda el nuevo.
+        await stream.writeSSE({ event: aviso.tipo, data: JSON.stringify(vista(identidad.cuenta.rol, 'aviso', aviso)) });
       }
     }
     await soltar();
@@ -740,6 +752,13 @@ const obtenerMotor = () => (motor ??= (async () => {
   await crearIndice(valkey);
   return 'valkey-search' as const;
 })());
+// Mientras el índice se llena se busca por bloques: un «no hay nadie» falso termina en otra alta de la misma señora.
+let indiceLleno = false;
+async function motorParaBuscar() {
+  const m = await obtenerMotor();
+  if (m === 'valkey-search' && !indiceLleno) indiceLleno = await indiceListo(valkey);
+  return m === 'valkey-search' && !indiceLleno ? 'bloques' as const : m;
+}
 
 const Buscar = z.object({
   nombre: z.string().min(1), apellidoPaterno: z.string().min(1), apellidoMaterno: z.string().optional(),
@@ -750,7 +769,7 @@ app.get('/buscar', solo(...BRIGADA), async (c) => {
   const q = Buscar.safeParse(c.req.query());
   if (!q.success) return c.json({ error: q.error.issues }, 400);
   const { k, ...datos } = q.data;
-  const m = await obtenerMotor();
+  const m = await motorParaBuscar();
   const distancias = new Map<string, number>();
   if (m === 'valkey-search') for (const r of await knn(valkey, datos, k * 3)) distancias.set(r.id, r.distancia);
   else for (const b of llavesBloque(datos)) for (const id of await valkey.smembers(K.bloque(b))) distancias.set(id, NaN);
@@ -759,7 +778,7 @@ app.get('/buscar', solo(...BRIGADA), async (c) => {
     const p = await leerPaciente(id);
     if (!p || (p as Record<string, unknown>).fusionadaEn) continue;
     const r = comparar(datos, p as DatosPaciente);
-    resultados.push({ paciente: p, puntaje: r.puntaje, razones: r.razones, posible: r.puntaje >= UMBRAL_POSIBLE, ...(Number.isNaN(distancia) ? {} : { distancia }) });
+    resultados.push({ paciente: ver(c, 'paciente', p), puntaje: r.puntaje, razones: r.razones, posible: r.puntaje >= UMBRAL_POSIBLE, ...(Number.isNaN(distancia) ? {} : { distancia }) });
   }
   resultados.sort((a, b) => b.puntaje - a.puntaje);
   return c.json({ motor: m, resultados: resultados.slice(0, k) });
@@ -1008,7 +1027,7 @@ app.get('/patologia', solo('patologia', 'coordinacion'), async (c) => {
     const p = x.p;
     out.push({
       estudio: { id: e.id, tipo: e.tipo, fecha: e.fecha, etapa: e.etapa },
-      paciente: { id: p.id, folio: p.folio, nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno, edad: p.edad, comunidad: p.comunidad },
+      paciente: vista('patologia', 'paciente', p), // también a coordinación: la fila es la del patólogo
       estado: lugar.estado,
       diasEsperando: Math.max(0, Math.floor((ahora - Number(score)) / DIA_MS)),
     });
@@ -1048,7 +1067,7 @@ app.post('/estudios/:id/interpretacion', solo('patologia'), async (c) => {
     ? c.json({ error: 'no existe' }, 404)
     : r.error === 'llave' ? c.json({ error: 'Este estudio ya tiene una nota que la CLAVE_DATOS actual no puede abrir. No se guardó nada.' }, 503)
     : c.json({ error: 'ya estaba interpretado', etapa: r.etapa }, 409);
-  return c.json({ ok: true, seguimiento, estudio: r.estudio });
+  return c.json({ ok: true, seguimiento, estudio: ver(c, 'estudio', r.estudio) });
 });
 
 app.post('/estudios/:id/avisado', solo(...BRIGADA), async (c) => {
@@ -1060,7 +1079,7 @@ app.post('/estudios/:id/avisado', solo(...BRIGADA), async (c) => {
   if ('error' in r) return r.error === 'no-existe'
     ? c.json({ error: 'no existe' }, 404)
     : c.json({ error: r.etapa === 'avisado' ? 'ya estaba avisado' : 'todavía no hay resultado', etapa: r.etapa }, 409);
-  return c.json({ ok: true, estudio: r.estudio });
+  return c.json({ ok: true, estudio: ver(c, 'estudio', r.estudio) });
 });
 
 // Lo que la brigada ve al regresar: personas, estudios y pendientes por estado y comunidad.
@@ -1202,7 +1221,7 @@ app.get('/jornadas', solo(...TODOS), async (c) => {
   for (const id of ids) p.hgetall(K.jornadaProgramada(id));
   const jornadas = ((await p.exec()) ?? []).map(([, h]) => h as Record<string, string>).filter((h) => h?.id).map(aJornada);
   // Por comunidad (sin acentos ni mayúsculas): pacientes no fusionadas y estudios
-  // en seguimiento o en laboratorio. Una sola lectura para todas las jornadas.
+  // pendientes, que no son los mismos para todos los roles (ver estaPendiente). Una sola lectura para todas las jornadas.
   const quiero = new Set(jornadas.map((j) => clave(j.comunidad)));
   const exps = await cargarExpedientes(await valkey.smembers(K.todas));
   const enSeguimiento = new Set(await valkey.zrange(K.seguimiento, 0, -1));
@@ -1211,7 +1230,7 @@ app.get('/jornadas', solo(...TODOS), async (c) => {
     const k = clave(x.p.comunidad);
     if (!quiero.has(k)) continue;
     previas.set(k, (previas.get(k) ?? 0) + 1);
-    const n = x.estudios.filter((e) => e.etapa === 'en-laboratorio' || enSeguimiento.has(e.id)).length;
+    const n = x.estudios.filter((e) => estaPendiente(c.get('cuenta').rol, e, enSeguimiento.has(e.id))).length;
     pendientes.set(k, (pendientes.get(k) ?? 0) + n);
   }
   return c.json(jornadas.map((j) => ({ ...j, pacientesPrevias: previas.get(clave(j.comunidad)) ?? 0, estudiosPendientes: pendientes.get(clave(j.comunidad)) ?? 0 })));
