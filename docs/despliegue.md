@@ -140,7 +140,7 @@ El CI corre los dos en cada PR.
 
 ## Antes de guardar datos reales
 
-- Un simulacro de restauración en la máquina de verdad, con una persona siguiendo estos pasos. La ida y vuelta está probada en CI, no en AWS.
+- Un simulacro de restauración en la máquina de verdad, con una persona siguiendo estos pasos. La ida y vuelta la prueba un script, no se ha hecho en AWS.
 - La llave de los respaldos y `CLAVE_DATOS` guardadas por separado, al alcance de dos personas.
 - Autorización por recurso, bitácora de lecturas y firma del consentimiento en el servidor.
 - El stack creado en una cuenta de AWS dedicada, contrato de encargo y aviso de privacidad.

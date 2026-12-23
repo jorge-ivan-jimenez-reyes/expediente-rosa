@@ -8,7 +8,7 @@ Expediente Rosa está en desarrollo. Esta versión es una demo con pacientes fic
 - Dentro de cada ruta, el servidor no filtra qué parte del expediente ve cada rol.
 - En desarrollo Valkey corre sin contraseña. `docker-compose.yml` no publica su puerto; no lo publiques.
 - El cifrado de campos es opcional y no cubre nombres ni resultados.
-- Hay una configuración de producción ([`docs/despliegue.md`](docs/despliegue.md)) con respaldos cifrados. La restauración se prueba en CI, pero no se ha ensayado en un servidor real.
+- Hay una configuración de producción ([`docs/despliegue.md`](docs/despliegue.md)) con respaldos cifrados. La restauración la prueba un script, pero no se ha ensayado en un servidor real.
 
 No expongas la API a internet ni con un túnel. En una red compartida, quien llegue al puerto 8787 puede entrar con las cuentas de la demo.
 
