@@ -1,0 +1,182 @@
+package expedienterosa.app.datos
+
+import expedienterosa.nucleo.Ajuste
+import expedienterosa.nucleo.Captura
+import expedienterosa.nucleo.ClienteApi
+import expedienterosa.nucleo.Cuenta
+import expedienterosa.nucleo.Falla
+import expedienterosa.nucleo.Ficha
+import expedienterosa.nucleo.Jornada
+import expedienterosa.nucleo.JsonContrato
+import expedienterosa.nucleo.Organizacion
+import expedienterosa.nucleo.Preparacion
+import expedienterosa.nucleo.PuestaAlDia
+import expedienterosa.nucleo.Rol
+import expedienterosa.nucleo.Secretos
+import expedienterosa.nucleo.Sincronizador
+import expedienterosa.nucleo.TipoFalla
+import expedienterosa.nucleo.Uniones
+import expedienterosa.nucleo.escribir
+import expedienterosa.nucleo.leer
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.ListSerializer
+import java.time.Clock
+import java.util.Base64
+
+data class EstadoSync(
+    /** Cuántas vueltas hay en curso o en fila: la pantalla y WorkManager pueden pedirlas a la vez. */
+    val enCurso: Int = 0,
+    /** Lo último que pasó, a mano o solo. `null` si no se ha intentado desde que abrió la app. */
+    val ultima: PuestaAlDia? = null,
+) {
+    val trabajando get() = enCurso > 0
+}
+
+data class Contexto(
+    val cuenta: Cuenta? = null,
+    val organizacion: Organizacion? = null,
+    val logo: ByteArray? = null,
+    val comunidad: String = "",
+    val entidad: String = "",
+    val jornadas: List<Jornada> = emptyList(),
+    /** Por [claveComunidad][expedienterosa.nucleo.claveComunidad]. */
+    val preparadas: Map<String, Preparacion> = emptyMap(),
+) {
+    val rol: Rol get() = cuenta?.rolApp ?: Rol.ENFERMERIA
+}
+
+class Fichas(val todas: List<Ficha> = emptyList()) {
+    private val lleva = Uniones.vivas(todas)
+    val vivas: List<Ficha> = todas.filter { lleva[it.id] == it.id }
+    fun viva(id: String): Ficha? = lleva[id]?.let { v -> todas.first { it.id == v } }
+    /** La ficha y las que se unieron a ella: sus estudios y visitas se ven juntos. */
+    fun juntas(id: String): List<String> = todas.map { it.id }.filter { lleva[it] == lleva[id] }
+}
+
+/** Todo lo que hace el teléfono, para las pantallas y para WorkManager. Las reglas están en el núcleo. */
+class Telefono(
+    val base: Base,
+    private val secretos: Secretos,
+    val api: ClienteApi,
+    val reloj: Clock,
+    /** Pide que se sincronice en cuanto haya señal, aunque la app se cierre. */
+    private val programar: () -> Unit,
+    private val alcance: CoroutineScope,
+    private val hilo: CoroutineDispatcher = Dispatchers.IO,
+) {
+    val almacen = AlmacenRoom(base)
+    private val sincronizador by lazy { Sincronizador(almacen, api, secretos, reloj, dispositivo()) }
+    private val captura = Captura(almacen, reloj) { almacen.leer<Cuenta>(CUENTA)?.nombre ?: throw Falla(TipoFalla.SESION_VENCIDA) }
+
+    private val _sync = MutableStateFlow(EstadoSync())
+    val sync: StateFlow<EstadoSync> = _sync.asStateFlow()
+
+    /** Abre la base. Lanza si está dañada o no hay espacio; se puede repetir. */
+    suspend fun abrir() = withContext(hilo) {
+        // Si la app se cerró a media salida, aquí se termina de borrar.
+        if (almacen.ajuste(Ajuste.POR_BORRAR) != null) sincronizador.borrarLoQueYaEstaEnElServidor()
+    }
+
+    /** Lo que las pantallas necesitan saber siempre. Se actualiza solo cuando algo cambia en la base. */
+    val contexto: Flow<Contexto> = base.tablas().verAjustes()
+        .map { filas -> filas.associate { it.llave to it.valor } }
+        .distinctUntilChanged()
+        .map { a ->
+            fun <T> leer(llave: String, como: KSerializer<T>): T? = a[llave]?.let { runCatching { JsonContrato.decodeFromString(como, it) }.getOrNull() }
+            Contexto(
+                cuenta = leer(CUENTA, Cuenta.serializer()),
+                organizacion = leer(Ajuste.ORGANIZACION, Organizacion.serializer()),
+                logo = a[Ajuste.LOGO]?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() },
+                comunidad = a[Ajuste.COMUNIDAD].orEmpty(),
+                entidad = a[Ajuste.ENTIDAD].orEmpty(),
+                jornadas = leer(Ajuste.JORNADAS, ListSerializer(Jornada.serializer())).orEmpty(),
+                preparadas = a.keys.filter { it.startsWith(Ajuste.PREPARADA) }
+                    .mapNotNull { llave -> leer(llave, Preparacion.serializer())?.let { llave.removePrefix(Ajuste.PREPARADA) to it } }.toMap(),
+            )
+        }
+        .flowOn(hilo)
+
+    /** Las pacientes que se ven: una por cada grupo de fichas unidas. */
+    val fichas: Flow<Fichas> = base.tablas().verFichas().map { filas -> Fichas(filas.map { it.ficha() }) }.flowOn(hilo)
+
+    fun haySesion() = secretos.leer(ClienteApi.TOKEN) != null
+
+    /** Necesita señal. Deja listo el texto de consentimiento, para que la primera alta pueda ser sin red. */
+    suspend fun entrar(usuario: String, contrasena: String) = withContext(hilo) {
+        val entrada = api.entrar(usuario.trim(), contrasena)
+        if (entrada.cuenta.rolApp == null) {
+            api.salir(entrada.token)
+            throw Falla(TipoFalla.SIN_PERMISO, "Esta cuenta no usa el teléfono: entra desde el panel en la computadora.")
+        }
+        // Otra persona, sin que la anterior saliera: lo que bajó para la anterior no es suyo.
+        val anterior = almacen.leer<Cuenta>(CUENTA)
+        if (anterior != null && anterior.login != entrada.cuenta.login) sincronizador.borrarLoQueYaEstaEnElServidor()
+        secretos.guardar(ClienteApi.TOKEN, entrada.token)
+        almacen.escribir(CUENTA, entrada.cuenta)
+        try {
+            sincronizador.bajarOrganizacion()
+        } catch (_: Falla) {
+            // Ya entró; se vuelve a pedir al sincronizar y mientras no esté, el alta dice qué falta.
+        }
+        _sync.update { it.copy(ultima = null) }
+        programar()
+    }
+
+    /** Sale ya, aunque no haya señal. Lo que falta mandar se queda en el teléfono. */
+    suspend fun salir() = withContext(hilo) {
+        val token = secretos.leer(ClienteApi.TOKEN)
+        almacen.enTransaccion {
+            almacen.ponerAjuste(Ajuste.POR_BORRAR, "1")
+            almacen.ponerAjuste(CUENTA, null)
+        }
+        secretos.guardar(ClienteApi.TOKEN, null)
+        if (token != null) alcance.launch(hilo) { api.salir(token) }
+        sincronizador.borrarLoQueYaEstaEnElServidor()
+        _sync.update { it.copy(ultima = null) }
+    }
+
+    suspend fun ponerAlDia(): PuestaAlDia = withContext(hilo) {
+        trabajando { sincronizador.ponerAlDia().also { r -> _sync.update { it.copy(ultima = r) } } }
+    }
+
+    suspend fun prepararComunidad(comunidad: String, entidad: String): Int = withContext(hilo) {
+        trabajando {
+            sincronizador.prepararComunidad(comunidad).also { almacen.ponerAjuste(Ajuste.ENTIDAD, entidad.ifBlank { null }) }
+        }
+    }
+
+    /** Guarda algo capturado y pide que se mande cuando haya señal. */
+    suspend fun <T> capturar(bloque: Captura.() -> T): T = withContext(hilo) { captura.bloque().also { programar() } }
+
+    private inline fun <T> trabajando(bloque: () -> T): T {
+        _sync.update { it.copy(enCurso = it.enCurso + 1) }
+        try {
+            return bloque()
+        } finally {
+            _sync.update { it.copy(enCurso = it.enCurso - 1) }
+        }
+    }
+
+    private fun dispositivo(): String = almacen.enTransaccion {
+        almacen.ajuste(Ajuste.DISPOSITIVO)
+            ?: "android-${Captura.nuevoId().take(8)}".also { almacen.ponerAjuste(Ajuste.DISPOSITIVO, it) }
+    }
+
+    companion object {
+        /** Quién usa el teléfono. No es secreto: el token va aparte, cifrado. */
+        const val CUENTA = "cuenta"
+    }
+}
