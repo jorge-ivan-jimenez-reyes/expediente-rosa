@@ -186,7 +186,7 @@ docker run --rm -i --entrypoint sh valkey/valkey:8.1-alpine -c 'cd /tmp && cat >
   valkey-cli -s s eval "local en=0 for _,k in ipairs(redis.call([[KEYS]],[[*]])) do local t=redis.call([[TYPE]],k).ok
     if k==[[migracion:llave]] or k:match([[^conflicto:]]) or k:match([[^consentimiento:]]) then redis.call([[DEL]],k)
     elseif t==[[hash]] then local h=redis.call([[HGETALL]],k) for i=1,#h,2 do if h[i+1]:sub(1,7)==[[enc:v1:]] then
-      if en==0 then redis.call([[RPUSH]],k..[[:estudios]],cjson.encode({id=[[viejo]],nota=h[i+1]})) en=1 end
+      if en==0 then redis.call([[RPUSH]],k..[[:estudios]],[[{\"id\":\"viejo\",\"nota\":\"]]..h[i+1]..[[\"}]]) en=1 end
       redis.call([[HSET]],k,h[i],[[en claro]]) end end end end return en" 0 >&2
   valkey-cli -s s save >/dev/null && cat dump.rdb' < "$M/claro" > "$M/viejo" 2> "$T/notas" || falla "no se pudo armar el respaldo viejo"
 grep -qx 1 "$T/notas" || falla "el respaldo viejo no trae notas cifradas: $(cat "$T/notas")"

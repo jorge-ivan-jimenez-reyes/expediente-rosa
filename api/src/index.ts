@@ -1205,10 +1205,10 @@ app.post('/duplicados/resolver', solo(...COORD), async (c) => {
   const { a, b, decision, versiones } = body.data;
   if (a === b) return c.json({ error: 'Elige dos fichas distintas.' }, 400);
   const estado = decision === 'separar' ? await separar(a, b, firma(c), versiones) : await unir(a, b, firma(c), versiones);
-  if (estado === 'cambio') return c.json({ error: 'Una de las dos fichas cambió desde que la viste. Revísalas otra vez.' }, 409);
+  if (estado === 'cambio') return c.json({ error: 'Una de las dos fichas cambió desde que la viste. Revísalas otra vez.', motivo: estado }, 409);
   if (estado === 'no-existe') return c.json({ error: 'No encontramos una de las dos fichas.' }, 404);
-  if (estado === 'ya-unida') return c.json({ error: 'Una de las dos fichas ya se había unido.' }, 409);
-  if (estado === 'distintas') return c.json({ error: 'Alguien ya marcó estas dos fichas como distintas.' }, 409);
+  if (estado === 'ya-unida') return c.json({ error: 'Una de las dos fichas ya se había unido.', motivo: estado }, 409);
+  if (estado === 'distintas') return c.json({ error: 'Alguien ya marcó estas dos fichas como distintas.', motivo: estado }, 409);
   return c.json({ ok: true });
 });
 
