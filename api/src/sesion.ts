@@ -23,10 +23,12 @@ export const DIAS_SESION = 7;
 // Fallos permitidos antes de responder 429. Solo cuentan los fallos: entrar bien no gasta.
 export const MAX_INTENTOS = 10; // la misma cuenta desde el mismo origen
 export const MAX_ORIGEN = 18; // un origen contra cualquier cuenta (una brigada comparte IP)
+export const MAX_RED = 50; // un /56 de IPv6: 256 redes /64, lo que recibe una sola casa u oficina
 export const MAX_CUENTA = 100; // una cuenta desde cualquier origen; alto para que un tercero no deje fuera a la titular
 export const MAX_GLOBAL = 300; // toda la API, por minuto
 const VENTANA_INTENTOS_S = 15 * 60;
-const ESPERA_TURNO_MS = 10_000;
+const LUGAR_MS = 8_000; // lo que sigue apartado un lugar si el proceso muere sin soltarlo
+const ESPERA_TURNO_MS = 10_000; // más que LUGAR_MS, para que una caída no rechace a quien entra bien
 
 const K = { usuario: (login: string) => `usuario:${login}` };
 export const llaveSesion = (token: string) => `sesion:${createHash('sha256').update(token).digest('hex')}`;
@@ -88,10 +90,12 @@ async function leerCuenta(valkey: Valkey, login: string, generacion: string): Pr
 /**
  * De dónde viene la petición: la IP de la conexión. X-Forwarded-For lo escribe cualquiera, así que
  * solo cuenta con PROXY_CONFIANZA=1, y solo su último valor: el que agregó el proxy de enfrente.
- * Una IPv6 cuenta por su /64, porque un solo aparato puede usar cualquier dirección de la suya.
+ * Una IPv6 cuenta por su /64, porque un solo aparato puede usar cualquier dirección de la suya,
+ * y además por su /56 (redDe).
  */
 export function origenDe(conexion: string | undefined, reenviada?: string): string {
-  const delProxy = process.env.PROXY_CONFIANZA === '1' ? reenviada?.split(',').at(-1)?.trim() : undefined;
+  const delProxy = (process.env.PROXY_CONFIANZA === '1' ? reenviada?.split(',').at(-1)?.trim() : undefined)
+    ?.replace(/^\[(.+)\](:\d+)?$/, '$1').replace(/^([\d.]+):\d+$/, '$1'); // algunos proxies agregan el puerto
   const ip = (delProxy && isIP(delProxy) ? delProxy : conexion ?? 'desconocido').replace(/^::ffff:(?=\d+\.)/i, '');
   if (isIP(ip) !== 6) return ip;
   const [inicio, fin] = ip.split('::').map((x) => x.split(':').filter(Boolean));
@@ -99,48 +103,78 @@ export function origenDe(conexion: string | undefined, reenviada?: string): stri
   return `${grupos.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':')}::/64`;
 }
 
-// Cada límite es un hash con los `fallos` ya confirmados y las verificaciones en `curso`. Un intento
-// aparta su lugar en los cuatro límites ANTES de verificar, en un solo paso, así que las peticiones
-// en paralelo no pasan del tope. Si los lugares los ocupan entradas todavía sin resultado, se espera
-// en vez de rechazar: puede ser una brigada entrando bien a la vez desde la misma IP.
+/** El /56 que contiene a un /64 de los de origenDe; null si es IPv4. */
+function redDe(origen: string): string | null {
+  const [, inicio, cuarto] = origen.match(/^(.+):([0-9a-f]+)::\/64$/) ?? [];
+  return inicio ? `${inicio}:${(parseInt(cuarto, 16) & 0xff00).toString(16)}::/56` : null;
+}
+
+// Cada límite tiene un contador de fallos (`limite:…`) y los lugares apartados por verificaciones en
+// curso (`curso:…`, un sorted set por vencimiento). Un intento aparta su lugar en todos sus límites
+// ANTES de verificar, en un solo paso, así que las peticiones en paralelo no pasan del tope. Si los
+// lugares los ocupan entradas todavía sin resultado, se espera en vez de rechazar: puede ser una
+// brigada entrando bien a la vez desde la misma IP.
+// ARGV: id del lugar, LUGAR_MS y el tope de cada límite.
 const SCRIPT_APARTAR = `
+local t = redis.call('TIME')
+local ahora = t[1] * 1000 + math.floor(t[2] / 1000)
 local espera = false
-for i, llave in ipairs(KEYS) do
-  local fallos = tonumber(redis.call('HGET', llave, 'fallos') or 0)
-  local curso = tonumber(redis.call('HGET', llave, 'curso') or 0)
-  local tope = tonumber(ARGV[i])
+for i, limite in ipairs(KEYS) do
+  local tope = tonumber(ARGV[i + 2])
+  local fallos = tonumber(redis.call('GET', 'limite:' .. limite) or 0)
   if fallos >= tope then return 'bloqueado' end
-  if fallos + curso >= tope then espera = true end
+  redis.call('ZREMRANGEBYSCORE', 'curso:' .. limite, '-inf', ahora)
+  if fallos + redis.call('ZCARD', 'curso:' .. limite) >= tope then espera = true end
 end
 if espera then return 'espera' end
-for i, llave in ipairs(KEYS) do
-  redis.call('HINCRBY', llave, 'curso', 1)
-  if redis.call('TTL', llave) < 0 then redis.call('EXPIRE', llave, ARGV[#KEYS + i]) end
+for _, limite in ipairs(KEYS) do
+  redis.call('ZADD', 'curso:' .. limite, ahora + ARGV[2], ARGV[1])
+  redis.call('PEXPIRE', 'curso:' .. limite, ARGV[2])
 end
 return 'pasa'`;
-// La ventana corre desde el primer fallo. KEYS[1] es cuenta + origen: entrar bien borra solo ese
-// contador; si borrara el del origen, quien tenga una cuenta propia lo reiniciaría a voluntad.
+// Mientras la verificación siga viva se renueva el lugar: con la API saturada scrypt puede tardar más que LUGAR_MS.
+const SCRIPT_RENOVAR = `
+local t = redis.call('TIME')
+for _, limite in ipairs(KEYS) do
+  redis.call('ZADD', 'curso:' .. limite, 'XX', t[1] * 1000 + math.floor(t[2] / 1000) + ARGV[2], ARGV[1])
+  redis.call('PEXPIRE', 'curso:' .. limite, ARGV[2])
+end`;
+// ARGV: id del lugar, '1' si entró bien y la ventana de cada límite, que corre desde el primer fallo.
+// Entrar bien borra solo KEYS[1], el contador propio; si borrara el del origen, quien tenga una
+// cuenta lo reiniciaría a voluntad.
 const SCRIPT_SOLTAR = `
-for i, llave in ipairs(KEYS) do
-  if tonumber(redis.call('HGET', llave, 'curso') or 0) > 0 then redis.call('HINCRBY', llave, 'curso', -1) end
-  if ARGV[1] == '0' and redis.call('HINCRBY', llave, 'fallos', 1) == 1 then redis.call('EXPIRE', llave, ARGV[i + 1]) end
+for i, limite in ipairs(KEYS) do
+  redis.call('ZREM', 'curso:' .. limite, ARGV[1])
+  if ARGV[2] == '0' and redis.call('INCR', 'limite:' .. limite) == 1 then redis.call('EXPIRE', 'limite:' .. limite, ARGV[i + 2]) end
 end
-if ARGV[1] == '1' then redis.call('HDEL', KEYS[1], 'fallos') end`;
+if ARGV[2] == '1' then redis.call('DEL', 'limite:' .. KEYS[1]) end`;
+
+type Limite = [nombre: string, tope: number, ventanaS: number];
+function limitesDe(login: string, origen: string): Limite[] {
+  const red = redDe(origen);
+  return [
+    [`cuenta-origen:${origen}|${login}`, MAX_INTENTOS, VENTANA_INTENTOS_S],
+    [`origen:${origen}`, MAX_ORIGEN, VENTANA_INTENTOS_S],
+    ...(red ? [[`red:${red}`, MAX_RED, VENTANA_INTENTOS_S] satisfies Limite] : []),
+    [`cuenta:${login}`, MAX_CUENTA, VENTANA_INTENTOS_S],
+    ['global', MAX_GLOBAL, 60],
+  ];
+}
 
 /** Aparta un intento y devuelve cómo soltarlo con su resultado, o null si ya no hay intentos. */
-async function apartarIntento(valkey: Valkey, login: string, origen: string) {
-  const limites: [llave: string, tope: number, ventana: number][] = [
-    [`limite:cuenta-origen:${origen}|${login}`, MAX_INTENTOS, VENTANA_INTENTOS_S],
-    [`limite:origen:${origen}`, MAX_ORIGEN, VENTANA_INTENTOS_S],
-    [`limite:cuenta:${login}`, MAX_CUENTA, VENTANA_INTENTOS_S],
-    ['limite:global', MAX_GLOBAL, 60],
-  ];
-  const llaves = limites.map((l) => l[0]);
-  const ventanas = limites.map((l) => l[2]);
+async function apartarIntento(valkey: Valkey, limites: Limite[]) {
+  const nombres = limites.map((l) => l[0]);
+  const lugar = randomBytes(8).toString('hex');
   const hasta = Date.now() + ESPERA_TURNO_MS;
   for (;;) {
-    const r = await valkey.eval(SCRIPT_APARTAR, llaves.length, ...llaves, ...limites.map((l) => l[1]), ...ventanas);
-    if (r === 'pasa') return (bien: boolean) => valkey.eval(SCRIPT_SOLTAR, llaves.length, ...llaves, bien ? 1 : 0, ...ventanas);
+    const r = await valkey.eval(SCRIPT_APARTAR, nombres.length, ...nombres, lugar, LUGAR_MS, ...limites.map((l) => l[1]));
+    if (r === 'pasa') {
+      const renovar = setInterval(() => { valkey.eval(SCRIPT_RENOVAR, nombres.length, ...nombres, lugar, LUGAR_MS).catch(() => {}); }, LUGAR_MS / 4);
+      return (bien: boolean) => {
+        clearInterval(renovar);
+        return valkey.eval(SCRIPT_SOLTAR, nombres.length, ...nombres, lugar, bien ? 1 : 0, ...limites.map((l) => l[2]));
+      };
+    }
     if (r === 'bloqueado' || Date.now() > hasta) return null;
     await new Promise((listo) => setTimeout(listo, 50 + Math.random() * 100));
   }
@@ -151,7 +185,7 @@ export type ResultadoEntrar = { ok: true; token: string; cuenta: Cuenta } | { ok
 
 export async function entrar(valkey: Valkey, usuario: string, contrasena: string, origen: string): Promise<ResultadoEntrar> {
   const login = normalizarLogin(usuario);
-  const soltar = await apartarIntento(valkey, login, origen);
+  const soltar = await apartarIntento(valkey, limitesDe(login, origen));
   if (!soltar) return { ok: false, motivo: 'demasiados-intentos' };
   let sesion: { token: string; cuenta: Cuenta } | null = null;
   try {

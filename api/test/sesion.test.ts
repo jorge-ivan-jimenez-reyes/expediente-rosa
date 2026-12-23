@@ -16,7 +16,7 @@ process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_SESION ?? 'redis://localhos
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
 
 const { default: raiz, valkey, cerrar } = await import('../src/index');
-const { crearUsuario, darDeBaja, cerrarSesiones, origenDe, llaveSesion, DIAS_SESION, MAX_INTENTOS, MAX_ORIGEN, MAX_CUENTA, MAX_GLOBAL } = await import('../src/sesion');
+const { crearUsuario, darDeBaja, cerrarSesiones, origenDe, llaveSesion, DIAS_SESION, MAX_INTENTOS, MAX_ORIGEN, MAX_RED, MAX_CUENTA, MAX_GLOBAL } = await import('../src/sesion');
 
 const json = (body: object) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 const entrar = (usuario: string, contrasena: string) => raiz.request('/api/sesion', json({ usuario, contrasena }));
@@ -309,7 +309,7 @@ describe('revocar sesiones', () => {
 
 describe('límite de intentos', () => {
   // Cada prueba mide sus propios fallos, no los de las anteriores.
-  beforeEach(async () => { const l = await valkey.keys('limite:*'); if (l.length) await valkey.del(...l); });
+  beforeEach(async () => { const l = [...await valkey.keys('limite:*'), ...await valkey.keys('curso:*')]; if (l.length) await valkey.del(...l); });
   const codigos = async (rs: (Response | Promise<Response>)[]) => (await Promise.all(rs)).map((r) => r.status);
   const cuantos = (cs: number[], codigo: number) => cs.filter((c) => c === codigo).length;
 
@@ -336,7 +336,7 @@ describe('límite de intentos', () => {
 
   it('una cuenta atacada desde muchos orígenes también tiene tope', async () => {
     const { login } = await cuenta('enfermeria');
-    await valkey.hset(`limite:cuenta:${login}`, 'fallos', MAX_CUENTA - 5);
+    await valkey.set(`limite:cuenta:${login}`, MAX_CUENTA - 5, 'EX', 60);
     const cs = await codigos(Array.from({ length: 15 }, (_, i) => entrarDesde(`203.0.113.${i}`, login, 'mal')));
     expect(cuantos(cs, 401)).toBe(5);
     expect(cuantos(cs, 429)).toBe(10);
@@ -344,7 +344,7 @@ describe('límite de intentos', () => {
 
   it('hay un tope global de fallos', async () => {
     const { login } = await cuenta('enfermeria');
-    await valkey.hset('limite:global', 'fallos', MAX_GLOBAL);
+    await valkey.set('limite:global', MAX_GLOBAL, 'EX', 60);
     expect((await entrarDesde('198.51.100.4', login, CLAVE)).status).toBe(429);
   });
 
@@ -361,7 +361,42 @@ describe('límite de intentos', () => {
     for (let i = 0; i < MAX_INTENTOS - 1; i++) await entrarDesde('203.0.113.6', login, 'mal');
     expect((await entrarDesde('203.0.113.6', login, CLAVE)).status).toBe(200);
     expect((await entrarDesde('203.0.113.6', login, 'mal')).status).toBe(401);
-    expect(await valkey.hget('limite:origen:203.0.113.6', 'fallos')).toBe(String(MAX_INTENTOS));
+    expect(await valkey.get('limite:origen:203.0.113.6')).toBe(String(MAX_INTENTOS));
+  });
+
+  it('los lugares que dejó un proceso muerto a la mitad se liberan en segundos', async () => {
+    const { login } = await cuenta('enfermeria');
+    // Otro proceso aparta todos los lugares de la cuenta en ese origen y muere sin soltarlos.
+    const curso = `curso:cuenta-origen:203.0.113.8|${login}`;
+    const codigo = `
+      const Valkey = require('iovalkey').default, { entrar } = require('./src/sesion.ts');
+      const v = new Valkey(process.env.VALKEY_URL);
+      for (let i = 0; i < ${MAX_INTENTOS}; i++) entrar(v, '${login}', '${CLAVE}', '203.0.113.8');
+      (async () => { while (await v.zcard('${curso}') < ${MAX_INTENTOS}); process.kill(process.pid, 'SIGKILL'); })();`;
+    await promisify(execFile)('node_modules/.bin/tsx', ['-e', codigo], { env: process.env }).catch(() => {});
+    expect(await valkey.zcard(curso)).toBe(MAX_INTENTOS);
+    expect((await entrarDesde('203.0.113.8', login, CLAVE)).status).toBe(200);
+  });
+
+  it('una verificación lenta conserva su lugar: saturar la API no abre intentos de más', async () => {
+    const { login } = await cuenta('enfermeria');
+    const real = vi.mocked(scrypt).getMockImplementation()! as (...a: unknown[]) => void;
+    const enPausa: (() => void)[] = [];
+    vi.mocked(scrypt).mockImplementation(((...a: unknown[]) => { enPausa.push(() => real(...a)); }) as never);
+    const todos = Array.from({ length: MAX_INTENTOS + 5 }, () => entrarDesde('203.0.113.9', login, 'mal'));
+    await new Promise((r) => setTimeout(r, 9_000)); // más que LUGAR_MS
+    vi.mocked(scrypt).mockImplementation(real as never);
+    expect(enPausa).toHaveLength(MAX_INTENTOS);
+    enPausa.forEach((seguir) => seguir());
+    expect(cuantos(await codigos(todos), 401)).toBe(MAX_INTENTOS);
+  });
+
+  it('muchas redes /64 de un mismo /56 comparten tope y no agotan el de la cuenta', async () => {
+    const { login } = await cuenta('coordinacion');
+    const cs = await codigos(Array.from({ length: 100 }, (_, i) => entrarDesde(`2001:db8:aa:${(i % 10).toString(16)}::1`, login, 'mal')));
+    expect(cuantos(cs, 401)).toBe(MAX_RED);
+    expect((await entrarDesde('198.51.100.20', login, CLAVE)).status).toBe(200);
+    expect((await entrarDesde('2001:db8:aa:100::1', login, CLAVE)).status).toBe(200); // otro /56
   });
 
   it('todo contador vence, aunque el proceso muera a la mitad', async () => {
@@ -369,7 +404,7 @@ describe('límite de intentos', () => {
     await entrarDesde('203.0.113.7', login, 'mal');
     const llaves = await valkey.keys('limite:*');
     expect(llaves.length).toBeGreaterThanOrEqual(4);
-    for (const l of llaves) expect(await valkey.ttl(l), l).toBeGreaterThan(0);
+    for (const l of [...llaves, ...await valkey.keys('curso:*')]) expect(await valkey.ttl(l), l).toBeGreaterThan(0);
   });
 });
 
@@ -388,6 +423,14 @@ describe('origen de la petición', () => {
     expect(origenDe('172.18.0.2', '1.1.1.1, 203.0.113.10')).toBe('203.0.113.10');
     expect(origenDe('172.18.0.2', '203.0.113.10, basura')).toBe('172.18.0.2');
     expect(origenDe('172.18.0.2', undefined)).toBe('172.18.0.2');
+  });
+
+  it('acepta la IP con puerto, como la mandan algunos proxies', () => {
+    process.env.PROXY_CONFIANZA = '1';
+    expect(origenDe('172.18.0.2', '198.51.100.7:41234')).toBe('198.51.100.7');
+    expect(origenDe('172.18.0.2', '[2001:db8:1:2::9]:443')).toBe('2001:db8:1:2::/64');
+    expect(origenDe('172.18.0.2', '[2001:db8:1:2::9]')).toBe('2001:db8:1:2::/64');
+    expect(origenDe('172.18.0.2', '[::ffff:198.51.100.7]:443')).toBe('198.51.100.7');
   });
 
   it('una IPv4 mapeada es la misma IPv4 y una IPv6 cuenta por su /64', () => {
