@@ -1091,6 +1091,7 @@
     'jornada-programada': 'Programó una jornada',
     'jornada-cancelada': 'Canceló una jornada',
     'consulta-asistente': 'Consultó al asistente',
+    'cuenta-bloqueada': 'Frenó los intentos de entrar a una cuenta',
   };
   // Cada tipo cae en un grupo: el grupo da el ícono, la cifra del resumen y el filtro.
   // `siempre`: aparece en el resumen aunque vaya en cero (las cifras que coordinación revisa).
@@ -1106,6 +1107,7 @@
     { id: 'jornada-cancelada', nombre: 'Jornadas canceladas', uno: 'jornada cancelada', varios: 'jornadas canceladas', tipos: ['jornada-cancelada'] },
     { id: 'actualizacion', nombre: 'Correcciones', uno: 'corrección', varios: 'correcciones', tipos: ['actualizacion'] },
     { id: 'asistente', nombre: 'Consultas al asistente', uno: 'consulta al asistente', varios: 'consultas al asistente', tipos: ['consulta-asistente'] },
+    { id: 'cuenta', nombre: 'Cuentas frenadas', uno: 'cuenta frenada', varios: 'cuentas frenadas', tipos: ['cuenta-bloqueada'] },
     { id: 'otro', nombre: 'Otros', uno: 'otro movimiento', varios: 'otros movimientos', tipos: [] },
   ];
   const GRUPO_DE = Object.fromEntries(GRUPOS.flatMap((g) => g.tipos.map((t) => [t, g])));
@@ -1124,6 +1126,7 @@
     'jornada-cancelada': '<rect x="2.25" y="3.25" width="11.5" height="10.5" rx="2"/><path d="M2.25 6.75h11.5M5.5 1.75v3M10.5 1.75v3M6.25 9l3.5 3.25M9.75 9l-3.5 3.25"/>',
     actualizacion: '<path d="M10.75 2.25l3 3-8.25 8.25H2.5v-3z"/><path d="M9.25 3.75l3 3"/>',
     asistente: '<path d="M2.5 3.25h11v7.25h-6l-3 2.5v-2.5h-2z"/>',
+    cuenta: '<rect x="3.25" y="7" width="9.5" height="6.75" rx="1.75"/><path d="M5.25 7V5a2.75 2.75 0 0 1 5.5 0v2"/>',
     otro: '<circle cx="8" cy="8" r="6.25"/><circle cx="8" cy="8" r="1" fill="currentColor"/>',
     lote: '<path d="M8 1.75v7.5M5 6.5l3 3 3-3"/><path d="M2.25 9.75v2.75a1.25 1.25 0 0 0 1.25 1.25h9a1.25 1.25 0 0 0 1.25-1.25V9.75"/>',
   };
@@ -1143,7 +1146,13 @@
 
   // El autor tal cual llega. Si es un teléfono sin nombre (ios-xxxx), se dice que es un teléfono.
   const esTelefono = (a) => /^ios-/i.test(a || '');
-  const quienDe = (f) => f.autor || f.dispositivo || null;
+  const quienDe = (f) => f.autor || f.dispositivo || (f.tipo === 'cuenta-bloqueada' ? 'El servidor' : null);
+  // Si dos cuentas tienen el mismo nombre, se agrega el login a cada una; si no, basta el nombre.
+  const loginsDe = new Map();
+  function distinguirHomonimos(filas) {
+    for (const f of filas) if (f.login) loginsDe.set(f.autor, (loginsDe.get(f.autor) || new Set()).add(f.login));
+    return filas.map((f) => (f.login && loginsDe.get(f.autor).size > 1 ? { ...f, autor: `${f.autor} · ${f.login}` } : f));
+  }
   const autorTexto = (a) => (!a ? 'Sin registro' : esTelefono(a) ? `Teléfono ${a}` : a);
   function autorEl(f) {
     const a = quienDe(f);
@@ -1176,6 +1185,7 @@
       case 'jornada-programada': return ['programó una jornada', lugar];
       case 'jornada-cancelada': return ['canceló la jornada', lugar];
       case 'consulta-asistente': return 'consultó al asistente';
+      case 'cuenta-bloqueada': return ['frenó los intentos de entrar a la cuenta ', h('b', { class: 'lugar' }, f.cuenta), ' por demasiadas contraseñas malas'];
       default: {
         const t = QUE[f.tipo] || f.tipo;
         return [t[0].toLowerCase() + t.slice(1), f.pacienteId && !ella ? [' · ', F()] : ''];
@@ -1380,7 +1390,7 @@
         return;
       }
       ejemplo.hidden = !r.ejemplo;
-      const filas = (r.datos || []).slice().sort((a, b) => b.cuando.localeCompare(a.cuando));
+      const filas = distinguirHomonimos(r.datos || []).sort((a, b) => b.cuando.localeCompare(a.cuando));
       const nuevos = primera ? [] : filas.filter((f) => !ids.has(f.id));
       if (!primera && !nuevos.length && filas.length === todas.length) return; // nada cambió: no se repinta
       for (const f of filas) if (f.pacienteId && f.folio) folios.set(f.pacienteId, f.folio);
@@ -1467,7 +1477,7 @@
         const r = await pedir(conQuery('/api/bitacora', { limite: '200', pacienteId }));
         if (yo !== pedido || cerrado) return;
         if (!r.ok) { meta.textContent = ''; contenido.replaceChildren(h('p', { class: 'error' }, `No se pudo leer (${r.status}).`)); return; }
-        const filas = (r.datos || []).filter((f) => f.pacienteId === pacienteId || f.otraPacienteId === pacienteId)
+        const filas = distinguirHomonimos(r.datos || []).filter((f) => f.pacienteId === pacienteId || f.otraPacienteId === pacienteId)
           .sort((a, b) => b.cuando.localeCompare(a.cuando));
         if (!filas.length) { meta.textContent = 'Sin movimientos.'; contenido.replaceChildren(); return; }
         const primero = filas[filas.length - 1].cuando;

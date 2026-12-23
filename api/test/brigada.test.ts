@@ -1,12 +1,13 @@
 // Brigada: estado de la jornada, etapa del estudio, cola del patólogo,
 // interpretación, aviso, resumen y panel. Valkey real en la DB 13 (se limpia).
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { comoRol } from './ayuda';
 
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_BRIGADA ?? 'redis://localhost:6379/13';
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
 
+const { reiniciarLlave } = await import('../src/cifrado');
 const { default: raiz, valkey, cerrar, etapaDe, estadoDeMunicipio, preparar } = await import('../src/index');
 const app = comoRol(raiz, valkey, 'coordinacion');
 
@@ -131,6 +132,42 @@ describe('patología', () => {
     const fila = (await get('/api/patologia')).find((x: any) => x.estudio.id === viejo.id);
     expect(fila).toMatchObject({ estado: 'Michoacán', diasEsperando: 5 });
     expect((await post(`/api/estudios/${viejo.id}/interpretacion`, { resultado: 'normal', patologo: 'x' }, patologa)).status).toBe(200);
+  });
+});
+
+describe('CLAVE_DATOS equivocada', () => {
+  const buena = process.env.CLAVE_DATOS!;
+  const conLlave = (k?: string) => { if (k) process.env.CLAVE_DATOS = k; else delete process.env.CLAVE_DATOS; reiniciarLlave(); };
+  afterEach(() => conLlave(buena));
+
+  it.each([['otra llave', randomBytes(32).toString('base64')], ['sin llave', undefined]])('%s: ninguna ruta pierde la nota ni el consentimiento', async (_n, mala) => {
+    const [a, b] = ['Irene', 'Olga'].map((nombre) => paciente({ nombre, apellidoPaterno: 'Luna' }));
+    const conNota = (pid: string, etapa: string) => estudio(pid, { etapa, nota: `nota de ${etapa}` });
+    const porAvisar = conNota(a.id, 'interpretado'), porInterpretar = conNota(a.id, 'en-laboratorio'), otro = conNota(a.id, 'en-laboratorio'), deOlga = conNota(b.id, 'tomado');
+    const cambio = (comunidad: string) => ({ llave: randomUUID(), tipo: 'actualizacion', actualizacion: { pacienteId: a.id, campos: { comunidad }, versionBase: 1, autor: 'enf-1' } });
+    await sync([alta(a), alta(b), est(porAvisar), est(porInterpretar), est(otro), est(deOlga), cambio('Uno'), cambio('Dos')]);
+
+    conLlave(mala);
+    expect((await post(`/api/estudios/${porAvisar.id}/avisado`)).status).toBe(200);
+    expect((await post(`/api/estudios/${porInterpretar.id}/interpretacion`, { resultado: 'normal' }, patologa)).status).toBe(200);
+    // Una nota nueva reemplazaría a la que no se puede leer: se rechaza y el estudio sigue en la cola.
+    const r = await post(`/api/estudios/${otro.id}/interpretacion`, { resultado: 'normal', nota: 'nueva' }, patologa);
+    expect(r.status).toBe(503);
+    expect((await r.json() as { error: string }).error).toMatch(/CLAVE_DATOS/);
+    expect((await get('/api/patologia')).map((x: any) => x.estudio.id)).toContain(otro.id);
+    const conflicto = (await get('/api/conflictos')).find((x: any) => x.pacienteId === a.id);
+    expect((await post(`/api/conflictos/${conflicto.id}/resolver`, { decision: 'aceptar' })).status).toBe(200);
+    expect((await post('/api/duplicados/resolver', { a: a.id, b: b.id, decision: 'unir' })).status).toBe(200);
+
+    conLlave(buena);
+    const ficha = await get(`/api/pacientes/${a.id}`);
+    expect(ficha.consentimiento).toBe(a.consentimiento);
+    expect(Object.fromEntries(ficha.estudios.map((e: any) => [e.id, [e.etapa, e.nota]]))).toEqual({
+      [porAvisar.id]: ['avisado', 'nota de interpretado'],
+      [porInterpretar.id]: ['interpretado', 'nota de en-laboratorio'],
+      [otro.id]: ['en-laboratorio', 'nota de en-laboratorio'],
+      [deOlga.id]: ['tomado', 'nota de tomado'],
+    });
   });
 });
 

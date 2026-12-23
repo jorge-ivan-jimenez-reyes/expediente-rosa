@@ -14,6 +14,8 @@ services:
       VALKEY_URL: redis://valkey:6379
       PORT: "8787"
       CLAVE_DATOS: ${CLAVE_DATOS:-}
+      NODE_ENV: ${NODE_ENV:-development}
+      PROXY_CONFIANZA: ${PROXY_CONFIANZA:-}
     # Es una demo con contraseñas públicas: por defecto solo responde en esta máquina.
     # Para probar con un teléfono en la misma red: API_BIND=0.0.0.0 docker compose up -d
     ports: ["${API_BIND:-127.0.0.1}:8787:8787"]

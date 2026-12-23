@@ -16,7 +16,7 @@ process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_SESION ?? 'redis://localhos
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
 
 const { default: raiz, valkey, cerrar } = await import('../src/index');
-const { crearUsuario, darDeBaja, cerrarSesiones, origenDe, llaveSesion, DIAS_SESION, MAX_INTENTOS, MAX_ORIGEN, MAX_CUENTA, MAX_GLOBAL } = await import('../src/sesion');
+const { crearUsuario, darDeBaja, cerrarSesiones, origenDe, llaveSesion, DIAS_SESION, MAX_INTENTOS, MAX_ORIGEN, MAX_RED, MAX_CUENTA, MAX_GLOBAL } = await import('../src/sesion');
 
 const json = (body: object) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 const entrar = (usuario: string, contrasena: string) => raiz.request('/api/sesion', json({ usuario, contrasena }));
@@ -26,6 +26,10 @@ const entrarDesde = (ip: string, usuario: string, contrasena: string, headers: R
   return raiz.request('/api/sesion', { ...p, headers: { ...p.headers, ...headers } }, { incoming: { socket: { remoteAddress: ip } } });
 };
 const CLAVE = 'una-contrasena-larga';
+const limpiarLimites = async () => {
+  const llaves = [...await valkey.keys('limite:*'), ...await valkey.keys('curso:*')];
+  if (llaves.length) await valkey.del(...llaves);
+};
 const conToken = (token: string, init: RequestInit = {}) => ({ ...init, headers: { ...(init.headers as object), authorization: `Bearer ${token}` } });
 
 async function cuenta(rol: 'enfermeria' | 'medico' | 'coordinacion' | 'patologia', nombre = `Prueba ${rol}`) {
@@ -132,6 +136,13 @@ describe('permisos por rol', () => {
     expect(bit.find((x) => x.jornadaId === id)).toMatchObject({ tipo: 'jornada-programada', autor: 'Ana López' });
   });
 
+  it('dos personas con el mismo nombre se distinguen en la bitácora por su cuenta', async () => {
+    const [una, otra] = [await cuenta('coordinacion', 'Ana López'), await cuenta('coordinacion', 'Ana López')];
+    for (const { token } of [una, otra]) await raiz.request('/api/jornadas', conToken(token, json({ comunidad: 'Tuxpan', estado: 'Jalisco', fecha: '2026-12-20' })));
+    const bit = await (await raiz.request('/api/bitacora?limite=2', conToken(una.token))).json();
+    expect(bit).toMatchObject([{ autor: 'Ana López', login: otra.login }, { autor: 'Ana López', login: una.login }]);
+  });
+
   it('sync anota quién sincronizó, tomado de la cuenta', async () => {
     const enf = await cuenta('enfermeria', 'Rosa Pérez');
     const p = { id: randomUUID(), folio: 'S-1', nombre: 'Eva', apellidoPaterno: 'Ruiz', comunidad: 'Tuxpan', consentimiento: '2026-12-01', creadaPor: 'Rosa', creada: '2026-12-01' };
@@ -140,6 +151,63 @@ describe('permisos por rol', () => {
     const coord = await cuenta('coordinacion');
     const bit = await (await raiz.request(`/api/bitacora?pacienteId=${p.id}`, conToken(coord.token))).json() as Record<string, unknown>[];
     expect(bit[0]).toMatchObject({ tipo: 'alta', sincronizo: enf.login });
+  });
+});
+
+describe('cuerpos', () => {
+  const KB = 1024;
+  /** Manda el cuerpo en trozos, sin Content-Length, y cuenta cuántos alcanzó a leer la API. */
+  async function mandarEnTrozos(ruta: string, megas: number, token = 'nadie') {
+    let leidos = 0;
+    const body = new ReadableStream({
+      pull(ctl) { if (leidos++ < megas) ctl.enqueue(new Uint8Array(KB * KB).fill(97)); else ctl.close(); },
+    }, { highWaterMark: 0 });
+    const r = await raiz.request(ruta, conToken(token, { method: 'POST', headers: { 'content-type': 'application/json' }, body, duplex: 'half' } as RequestInit));
+    return { r, leidos };
+  }
+
+  it('entrar no lee más de 16 KB, venga o no el tamaño', async () => {
+    const { r, leidos } = await mandarEnTrozos('/api/sesion', 50);
+    expect(r.status).toBe(413);
+    expect((await r.json() as { error: string }).error).toBe('Lo que mandaste es demasiado grande.');
+    expect(leidos).toBeLessThanOrEqual(2);
+    const p = json({ usuario: 'x', contrasena: 'a'.repeat(17 * KB) });
+    const conTamano = await raiz.request('/api/sesion', { ...p, headers: { ...p.headers, 'content-length': String(p.body.length) } });
+    expect(conTamano.status).toBe(413);
+  });
+
+  it('sin sesión no se lee nada del cuerpo', async () => {
+    const { r, leidos } = await mandarEnTrozos('/api/sync', 50);
+    expect(r.status).toBe(401);
+    expect(leidos).toBe(0);
+  });
+
+  it('con sesión, sync acepta 500 estudios con la nota más larga y rechaza más de 2 MB', async () => {
+    const { token } = await cuenta('enfermeria');
+    const eventos = Array.from({ length: 500 }, () => ({
+      llave: randomUUID(), tipo: 'estudio',
+      estudio: { id: randomUUID(), pacienteId: randomUUID(), visitaId: randomUUID(), tipo: 'mastografia', fecha: '2026-12-01', resultado: 'normal', nota: '\u2014'.repeat(500), clasificacion: 'á'.repeat(100), registradoPor: 'Rosa Pérez' },
+    }));
+    expect((await raiz.request('/api/sync', conToken(token, json({ dispositivo: 'ios-1', eventos })))).status).toBe(200);
+    const { r, leidos } = await mandarEnTrozos('/api/sync', 50, token);
+    expect(r.status).toBe(413);
+    expect(leidos).toBeLessThanOrEqual(4);
+  });
+
+  it('las demás rutas no aceptan más de 16 KB', async () => {
+    const { token } = await cuenta('coordinacion');
+    expect((await mandarEnTrozos('/api/asistente', 5, token)).r.status).toBe(413);
+  });
+
+  it('entrar exige JSON: un formulario de otro sitio no puede iniciar una sesión ajena', async () => {
+    const { login } = await cuenta('coordinacion');
+    const manda = (tipo?: string) => raiz.request('/api/sesion', { ...json({ usuario: login, contrasena: CLAVE }), headers: tipo ? { 'content-type': tipo } : {} });
+    for (const tipo of ['text/plain', 'application/x-www-form-urlencoded', 'text/plain; x=application/json', undefined]) {
+      const r = await manda(tipo);
+      expect(r.status, tipo).toBe(415);
+      expect(r.headers.get('set-cookie')).toBeNull();
+    }
+    expect((await manda('Application/JSON; charset=utf-8')).status).toBe(200);
   });
 });
 
@@ -252,7 +320,7 @@ describe('revocar sesiones', () => {
 
 describe('límite de intentos', () => {
   // Cada prueba mide sus propios fallos, no los de las anteriores.
-  beforeEach(async () => { const l = await valkey.keys('limite:*'); if (l.length) await valkey.del(...l); });
+  beforeEach(limpiarLimites);
   const codigos = async (rs: (Response | Promise<Response>)[]) => (await Promise.all(rs)).map((r) => r.status);
   const cuantos = (cs: number[], codigo: number) => cs.filter((c) => c === codigo).length;
 
@@ -279,7 +347,7 @@ describe('límite de intentos', () => {
 
   it('una cuenta atacada desde muchos orígenes también tiene tope', async () => {
     const { login } = await cuenta('enfermeria');
-    await valkey.hset(`limite:cuenta:${login}`, 'fallos', MAX_CUENTA - 5);
+    await valkey.set(`limite:cuenta:${login}`, MAX_CUENTA - 5, 'EX', 60);
     const cs = await codigos(Array.from({ length: 15 }, (_, i) => entrarDesde(`203.0.113.${i}`, login, 'mal')));
     expect(cuantos(cs, 401)).toBe(5);
     expect(cuantos(cs, 429)).toBe(10);
@@ -287,7 +355,7 @@ describe('límite de intentos', () => {
 
   it('hay un tope global de fallos', async () => {
     const { login } = await cuenta('enfermeria');
-    await valkey.hset('limite:global', 'fallos', MAX_GLOBAL);
+    await valkey.set('limite:global', MAX_GLOBAL, 'EX', 60);
     expect((await entrarDesde('198.51.100.4', login, CLAVE)).status).toBe(429);
   });
 
@@ -304,7 +372,42 @@ describe('límite de intentos', () => {
     for (let i = 0; i < MAX_INTENTOS - 1; i++) await entrarDesde('203.0.113.6', login, 'mal');
     expect((await entrarDesde('203.0.113.6', login, CLAVE)).status).toBe(200);
     expect((await entrarDesde('203.0.113.6', login, 'mal')).status).toBe(401);
-    expect(await valkey.hget('limite:origen:203.0.113.6', 'fallos')).toBe(String(MAX_INTENTOS));
+    expect(await valkey.get('limite:origen:203.0.113.6')).toBe(String(MAX_INTENTOS));
+  });
+
+  it('los lugares que dejó un proceso muerto a la mitad se liberan en segundos', async () => {
+    const { login } = await cuenta('enfermeria');
+    // Otro proceso aparta todos los lugares de la cuenta en ese origen y muere sin soltarlos.
+    const curso = `curso:cuenta-origen:203.0.113.8|${login}`;
+    const codigo = `
+      const Valkey = require('iovalkey').default, { entrar } = require('./src/sesion.ts');
+      const v = new Valkey(process.env.VALKEY_URL);
+      for (let i = 0; i < ${MAX_INTENTOS}; i++) entrar(v, '${login}', '${CLAVE}', '203.0.113.8');
+      (async () => { while (await v.zcard('${curso}') < ${MAX_INTENTOS}); process.kill(process.pid, 'SIGKILL'); })();`;
+    await promisify(execFile)('node_modules/.bin/tsx', ['-e', codigo], { env: process.env }).catch(() => {});
+    expect(await valkey.zcard(curso)).toBe(MAX_INTENTOS);
+    expect((await entrarDesde('203.0.113.8', login, CLAVE)).status).toBe(200);
+  });
+
+  it('una verificación lenta conserva su lugar: saturar la API no abre intentos de más', async () => {
+    const { login } = await cuenta('enfermeria');
+    const real = vi.mocked(scrypt).getMockImplementation()! as (...a: unknown[]) => void;
+    const enPausa: (() => void)[] = [];
+    vi.mocked(scrypt).mockImplementation(((...a: unknown[]) => { enPausa.push(() => real(...a)); }) as never);
+    const todos = Array.from({ length: MAX_INTENTOS + 5 }, () => entrarDesde('203.0.113.9', login, 'mal'));
+    await new Promise((r) => setTimeout(r, 9_000)); // más que LUGAR_MS
+    vi.mocked(scrypt).mockImplementation(real as never);
+    expect(enPausa).toHaveLength(MAX_INTENTOS);
+    enPausa.forEach((seguir) => seguir());
+    expect(cuantos(await codigos(todos), 401)).toBe(MAX_INTENTOS);
+  });
+
+  it('muchas redes /64 de un mismo /56 comparten tope y no agotan el de la cuenta', async () => {
+    const { login } = await cuenta('coordinacion');
+    const cs = await codigos(Array.from({ length: 100 }, (_, i) => entrarDesde(`2001:db8:aa:${(i % 10).toString(16)}::1`, login, 'mal')));
+    expect(cuantos(cs, 401)).toBe(MAX_RED);
+    expect((await entrarDesde('198.51.100.20', login, CLAVE)).status).toBe(200);
+    expect((await entrarDesde('2001:db8:aa:100::1', login, CLAVE)).status).toBe(200); // otro /56
   });
 
   it('todo contador vence, aunque el proceso muera a la mitad', async () => {
@@ -312,7 +415,122 @@ describe('límite de intentos', () => {
     await entrarDesde('203.0.113.7', login, 'mal');
     const llaves = await valkey.keys('limite:*');
     expect(llaves.length).toBeGreaterThanOrEqual(4);
-    for (const l of llaves) expect(await valkey.ttl(l), l).toBeGreaterThan(0);
+    for (const l of [...llaves, ...await valkey.keys('curso:*')]) expect(await valkey.ttl(l), l).toBeGreaterThan(0);
+  });
+});
+
+describe('dispositivo conocido', () => {
+  beforeEach(limpiarLimites);
+  afterAll(limpiarLimites);
+  /** Un navegador: guarda las cookies que le dan y las manda al entrar. */
+  function navegador(ip: string) {
+    const cookies = new Map<string, string>();
+    return {
+      cookies,
+      async entrar(usuario: string, contrasena: string) {
+        const r = await entrarDesde(ip, usuario, contrasena, { cookie: [...cookies].map(([k, v]) => `${k}=${v}`).join('; ') });
+        for (const c of r.headers.getSetCookie()) { const [par] = c.split(';'); cookies.set(par.slice(0, par.indexOf('=')), par.slice(par.indexOf('=') + 1)); }
+        return r;
+      },
+    };
+  }
+  /** Un tercero agota los topes de la cuenta y el global desde muchas redes. */
+  const atacar = (login: string) => valkey.mset(`limite:cuenta:${login}`, MAX_CUENTA, 'limite:global', MAX_GLOBAL);
+
+  it('entrar bien da una cookie larga que JavaScript no lee y que solo viaja al entrar', async () => {
+    const { login } = await cuenta('enfermeria');
+    const cookie = (await entrar(login, CLAVE)).headers.getSetCookie().find((c) => c.startsWith('dispositivo-'));
+    expect(cookie).toMatch(/^dispositivo-[0-9a-f]{16}=[\w-]{43};/);
+    expect(cookie).toMatch(/HttpOnly/i);
+    expect(cookie).toMatch(/SameSite=Strict/i);
+    expect(cookie).toMatch(/Path=\/api\/sesion/i);
+    expect(Number(cookie!.match(/Max-Age=(\d+)/i)![1])).toBeGreaterThan(90 * 86400);
+    expect((await entrar(login, 'mal')).headers.getSetCookie()).toEqual([]);
+  });
+
+  it('con los topes agotados por un tercero, la titular entra desde su aparato', async () => {
+    const { login } = await cuenta('coordinacion');
+    const suyo = navegador('198.51.100.30');
+    await suyo.entrar(login, CLAVE);
+    await atacar(login);
+    expect((await suyo.entrar(login, CLAVE)).status).toBe(200);
+    expect((await suyo.entrar(login, CLAVE)).status).toBe(200); // la cookie sigue sirviendo
+    // Un aparato nuevo sí se queda fuera mientras dura el ataque.
+    expect((await navegador('198.51.100.30').entrar(login, CLAVE)).status).toBe(429);
+  });
+
+  it('el aparato conocido tiene su propio tope y no gasta los demás', async () => {
+    const { login } = await cuenta('enfermeria');
+    const suyo = navegador('198.51.100.31');
+    await suyo.entrar(login, CLAVE);
+    const cs: number[] = [];
+    for (let i = 0; i <= MAX_INTENTOS; i++) cs.push((await suyo.entrar(login, 'mal')).status);
+    expect(cs).toEqual([...Array(MAX_INTENTOS).fill(401), 429]);
+    expect(await valkey.mget('limite:origen:198.51.100.31', `limite:cuenta:${login}`, 'limite:global')).toEqual([null, null, null]);
+    expect((await navegador('198.51.100.31').entrar(login, CLAVE)).status).toBe(200);
+  });
+
+  it('la cookie de una cuenta no sirve para otra, ni una inventada', async () => {
+    const [a, b] = [await cuenta('enfermeria'), await cuenta('medico')];
+    const ajeno = navegador('198.51.100.32');
+    await ajeno.entrar(a.login, CLAVE);
+    const otro = navegador('198.51.100.33');
+    await otro.entrar(b.login, CLAVE);
+    const deDispositivo = (n: typeof ajeno) => [...n.cookies.keys()].find((k) => k.startsWith('dispositivo-'))!;
+    ajeno.cookies.set(deDispositivo(otro), ajeno.cookies.get(deDispositivo(ajeno))!);
+    await atacar(b.login);
+    expect((await ajeno.entrar(b.login, CLAVE)).status).toBe(429);
+    ajeno.cookies.set(deDispositivo(otro), randomBytes(32).toString('base64url'));
+    expect((await ajeno.entrar(b.login, CLAVE)).status).toBe(429);
+  });
+
+  it('dos personas que comparten un navegador conservan cada una la suya', async () => {
+    const [a, b] = [await cuenta('coordinacion'), await cuenta('patologia')];
+    const compartido = navegador('198.51.100.34');
+    await compartido.entrar(a.login, CLAVE);
+    await compartido.entrar(b.login, CLAVE);
+    await atacar(a.login); await atacar(b.login);
+    expect((await compartido.entrar(a.login, CLAVE)).status).toBe(200);
+    expect((await compartido.entrar(b.login, CLAVE)).status).toBe(200);
+  });
+
+  it.each([
+    ['cambio de contraseña', async (login: string) => { await crearUsuario(valkey, { login, rol: 'enfermeria', nombre: 'X', contrasena: CLAVE }); }],
+    ['baja y nueva alta', async (login: string) => { await darDeBaja(valkey, login); await crearUsuario(valkey, { login, rol: 'enfermeria', nombre: 'X', contrasena: CLAVE }); }],
+    ['cierre de todas las sesiones', async (login: string) => { await cerrarSesiones(valkey, login); }],
+  ])('deja de ser conocido: %s', async (_n, revocar) => {
+    const { login } = await cuenta('enfermeria');
+    const suyo = navegador('198.51.100.35');
+    await suyo.entrar(login, CLAVE);
+    await revocar(login);
+    await atacar(login);
+    expect((await suyo.entrar(login, CLAVE)).status).toBe(429);
+  });
+});
+
+describe('aviso a coordinación', () => {
+  beforeEach(limpiarLimites);
+  afterAll(limpiarLimites);
+  const avisos = async () => (await valkey.xrange('eventos', '-', '+')).map(([, f]) => Object.fromEntries(Array.from({ length: f.length / 2 }, (_, i) => [f[2 * i], f[2 * i + 1]]))).filter((f) => f.tipo === 'cuenta-bloqueada');
+  const fallar = async (ip: string, login: string, veces: number) => { for (let i = 0; i < veces; i++) await entrarDesde(ip, login, 'mi-clave-secreta'); };
+
+  it('la primera vez que una cuenta llega al tope queda una entrada, sin contraseña ni IP', async () => {
+    const { login } = await cuenta('enfermeria');
+    const antes = await avisos();
+    await fallar('203.0.113.50', login, MAX_INTENTOS - 1);
+    expect(await avisos()).toEqual(antes);
+    await fallar('203.0.113.50', login, 3);
+    await fallar('203.0.113.51', login, MAX_INTENTOS); // otro origen, misma ventana
+    expect((await avisos()).slice(antes.length)).toEqual([{ tipo: 'cuenta-bloqueada', cuenta: login }]);
+    const { token } = await cuenta('coordinacion');
+    const bit = await (await raiz.request('/api/bitacora', conToken(token))).json() as { tipo: string }[];
+    expect(bit.find((x) => x.tipo === 'cuenta-bloqueada')).toMatchObject({ cuenta: login, autor: null });
+  });
+
+  it('una cuenta que no existe no deja aviso: lo tecleado puede ser una contraseña', async () => {
+    const antes = await avisos();
+    await fallar('203.0.113.52', 'mi-clave-por-error', MAX_INTENTOS + 1);
+    expect(await avisos()).toEqual(antes);
   });
 });
 
@@ -331,6 +549,14 @@ describe('origen de la petición', () => {
     expect(origenDe('172.18.0.2', '1.1.1.1, 203.0.113.10')).toBe('203.0.113.10');
     expect(origenDe('172.18.0.2', '203.0.113.10, basura')).toBe('172.18.0.2');
     expect(origenDe('172.18.0.2', undefined)).toBe('172.18.0.2');
+  });
+
+  it('acepta la IP con puerto, como la mandan algunos proxies', () => {
+    process.env.PROXY_CONFIANZA = '1';
+    expect(origenDe('172.18.0.2', '198.51.100.7:41234')).toBe('198.51.100.7');
+    expect(origenDe('172.18.0.2', '[2001:db8:1:2::9]:443')).toBe('2001:db8:1:2::/64');
+    expect(origenDe('172.18.0.2', '[2001:db8:1:2::9]')).toBe('2001:db8:1:2::/64');
+    expect(origenDe('172.18.0.2', '[::ffff:198.51.100.7]:443')).toBe('198.51.100.7');
   });
 
   it('una IPv4 mapeada es la misma IPv4 y una IPv6 cuenta por su /64', () => {

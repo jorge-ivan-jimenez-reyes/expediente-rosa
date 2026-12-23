@@ -37,11 +37,11 @@ export function cifrar(texto: string): string {
 export const NO_SE_PUDO_DESCIFRAR = '[no se pudo descifrar: revisa CLAVE_DATOS]';
 
 // Acepta texto en claro (datos de antes de activar la llave) y lo devuelve igual.
-// Con una llave equivocada no lanza: un solo registro no debe tumbar /pacientes.
-export function descifrar(valor: string): string {
+// null si está cifrado y la llave actual no lo abre.
+function abrir(valor: string): string | null {
   if (!valor.startsWith(PREFIJO)) return valor;
   const k = obtenerLlave();
-  if (!k) return '[cifrado: falta CLAVE_DATOS]';
+  if (!k) return null;
   try {
     const [iv, tag, datos] = valor.slice(PREFIJO.length).split(':');
     const d = createDecipheriv('aes-256-gcm', k, Buffer.from(iv, 'base64'));
@@ -49,9 +49,15 @@ export function descifrar(valor: string): string {
     return Buffer.concat([d.update(Buffer.from(datos, 'base64')), d.final()]).toString('utf8');
   } catch {
     console.error('[cifrado] un valor no se pudo descifrar con la CLAVE_DATOS actual');
-    return NO_SE_PUDO_DESCIFRAR;
+    return null;
   }
 }
+
+export const sePuedeDescifrar = (valor: string) => abrir(valor) !== null;
+
+// Para mostrar, nunca para volver a guardar: con una llave equivocada devuelve un aviso en vez de
+// lanzar, porque un solo registro no debe tumbar /pacientes.
+export const descifrar = (valor: string) => abrir(valor) ?? NO_SE_PUDO_DESCIFRAR;
 
 export const estaCifrado = (valor: string) => valor.startsWith(PREFIJO);
 
