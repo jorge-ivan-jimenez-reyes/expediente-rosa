@@ -26,18 +26,19 @@
         "actualizacion": { "pacienteId": "respuesta-0001", "campos": { "folio": "se descarta", "edad": 55 }, "versionBase": 9, "autor": "enfermeria-1" }
       },
       {
-        "llave": "5c1f6f0e-3f55-4f0f-8a53-9d1f0f1b2a01",
-        "tipo": "alta",
-        "paciente": {
-          "id": "respuesta-0001", "folio": "F-0101", "nombre": "Ma. Eulalia", "apellidoPaterno": "Xicale", "apellidoMaterno": "Ficticia",
-          "nacimiento": "1971-05-20", "comunidad": "Comunidad Ficticia",
-          "consentimiento": "2026-11-21T10:00:00Z", "creadaPor": "enfermeria-1", "creada": "2026-11-21T10:00:00Z"
-        }
+        "llave": "5c1f6f0e-3f55-4f0f-8a53-9d1f0f1b2a04",
+        "tipo": "visita",
+        "visita": { "id": "respuesta-visita", "pacienteId": "respuesta-0001", "fecha": "2026-11-21", "comunidad": "Comunidad Ficticia", "registradaPor": "enfermeria-1" }
+      },
+      {
+        "llave": "5c1f6f0e-3f55-4f0f-8a53-9d1f0f1b2a04",
+        "tipo": "visita",
+        "visita": { "id": "respuesta-visita", "pacienteId": "respuesta-0001", "fecha": "2026-11-21", "comunidad": "Comunidad Ficticia", "registradaPor": "enfermeria-1" }
       }
     ]
   },
   "respuesta": {
-    "aplicados": 3,
+    "aplicados": 4,
     "repetidos": 1,
     "posiblesDuplicados": [
       {

@@ -39,7 +39,7 @@ class ContratoTest {
     @Test fun `lee la respuesta del servidor`() {
         val respuesta = contrato<EjemploRespuesta>("ejemplos/sync-respuesta.json").respuesta
         val leida = JsonContrato.decodeFromJsonElement(RespuestaSync.serializer(), respuesta)
-        assertEquals(3, leida.aplicados)
+        assertEquals(4, leida.aplicados)
         assertEquals(1, leida.repetidos)
         assertEquals("respuesta-0001", leida.posiblesDuplicados.single().con)
         assertEquals(1.0, leida.posiblesDuplicados.single().puntaje)
