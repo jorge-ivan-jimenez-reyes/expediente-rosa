@@ -5,7 +5,7 @@ import BackgroundTasks
 @main
 struct ExpedienteRosaApp: App {
     /// Tarea en segundo plano que baja las jornadas programadas (en Info.plist: BGTaskSchedulerPermittedIdentifiers).
-    static let tareaJornadas = "org.eira.expedienterosa.jornadas"
+    static let tareaJornadas = Config.identificador + ".jornadas"
 
     @State private var almacen = Almacen.compartido
     @Environment(\.scenePhase) private var fase

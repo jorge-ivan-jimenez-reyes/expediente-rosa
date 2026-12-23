@@ -18,7 +18,7 @@ extension DatosPaciente {
     }
     init(_ p: Paciente) {
         self.init(nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno,
-                  nacimiento: p.nacimiento, edad: p.edad, comunidad: p.comunidad)
+                  nacimiento: p.nacimiento, edad: p.edad, edadEn: p.edadDesde, comunidad: p.comunidad)
     }
 }
 

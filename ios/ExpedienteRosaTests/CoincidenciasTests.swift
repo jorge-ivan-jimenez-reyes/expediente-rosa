@@ -6,14 +6,12 @@ final class CoincidenciasTests: XCTestCase {
     private struct Casos: Decodable {
         struct Ficha: Decodable {
             var nombre: String, apellidoPaterno: String
-            var apellidoMaterno: String?, nacimiento: String?, edad: Int?, comunidad: String?
+            var apellidoMaterno: String?, nacimiento: String?, edad: Int?, edadEn: String?, comunidad: String?
 
-            /// El motor toma el año del reloj del teléfono. Se recorre la edad lo mismo que el año del
-            /// caso para que `año actual − edad` dé siempre el año de nacimiento del caso.
+            /// Sin `edadEn`, la edad es la que tenía el año del caso.
             func datos(hoy: Int) -> DatosPaciente {
-                let actual = Calendar.current.component(.year, from: Date())
-                return DatosPaciente(nombre: nombre, apellidoPaterno: apellidoPaterno, apellidoMaterno: apellidoMaterno,
-                                     nacimiento: nacimiento, edad: edad.map { $0 + actual - hoy }, comunidad: comunidad)
+                DatosPaciente(nombre: nombre, apellidoPaterno: apellidoPaterno, apellidoMaterno: apellidoMaterno,
+                              nacimiento: nacimiento, edad: edad, edadEn: edadEn ?? "\(hoy)-06-15", comunidad: comunidad)
             }
         }
         struct Texto: Decodable { var texto: String, esperado: String }

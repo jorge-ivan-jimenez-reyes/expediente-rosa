@@ -10,7 +10,7 @@ enum RevisionHoja {
         let lineas = texto.split(whereSeparator: \.isNewline).map { plegar(String($0)) }
         let todo = plegar(texto)
         var p = paciente(g.paciente, todo: todo)
-        // Formato de EIRA: la comunidad está en «Residencia habitual» (mismo renglón o el siguiente).
+        // En algunos formatos la comunidad está en «Residencia habitual» (mismo renglón o el siguiente).
         if p.comunidad.isEmpty || estados.contains(plegar(p.comunidad)), let r = residencia(en: texto) { p.comunidad = r }
         var estudios: [NuevoEstudio] = []
         for e in g.estudios.map({ estudio($0, lineas: lineas, todo: todo) }) where !estudios.contains(where: { $0.tipo == e.tipo }) {
@@ -53,10 +53,10 @@ enum RevisionHoja {
         if !aparece(comunidad, en: todo) { comunidad = "" }
         var municipio = TextoIA.opcional(g.municipio).map(sinEstado)
         if let m = municipio, !aparece(m, en: todo) { municipio = nil }
-        // En el formato de EIRA el estado sale en «Entidad de nacimiento»: un estado no es la comunidad.
+        // En algunos formatos el estado sale en «Entidad de nacimiento»: un estado no es la comunidad.
         if Self.estados.contains(plegar(comunidad)), let m = municipio { comunidad = m }
 
-        // «Edad en años 55» (formatos de EIRA) antes que cualquier otra «edad» (13.1 Edad de inicio de vida sexual…).
+        // «Edad en años 55» (formatos de papel) antes que cualquier otra «edad» (13.1 Edad de inicio de vida sexual…).
         let edadLeida = (primerGrupo(#/edad en anos\s*_*\s*(\d{2,3})/#, en: todo)
             ?? primerGrupo(#/edad\s*:?\s*(\d{2,3})(?!\s*anos de)/#, en: todo)).flatMap { Int($0) }
         let edad = edadLeida ?? g.edad.flatMap { e in todo.contains(String(e)) && (0...120).contains(e) ? e : nil }
@@ -117,7 +117,7 @@ enum RevisionHoja {
         return nuevo
     }
 
-    /// Sin modelo (simulador o iPhone sin Apple Intelligence): lee los formatos de EIRA con reglas.
+    /// Sin modelo (simulador o iPhone sin Apple Intelligence): lee los formatos conocidos con reglas.
     /// Nombre del renglón de «Nombre» (o el de arriba, donde suele quedar lo escrito a mano),
     /// edad de «Edad en años», comunidad de «Residencia habitual». Lo que no se lee queda vacío.
     static func pacienteSinModelo(_ texto: String) -> NuevaPaciente? {

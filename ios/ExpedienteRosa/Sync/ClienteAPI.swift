@@ -5,7 +5,9 @@ enum ErrorSync: LocalizedError, Equatable {
     case sinSenal                    // NWPathMonitor dice que no hay red (o se simula)
     case sinServidor(String)         // hay red pero el servidor no contesta
     case rechazado(Int, String)      // el servidor contestó con error HTTP
-    case respuestaIncompleta         // el servidor no confirmó todos los eventos del lote
+    case respuestaIncompleta         // la respuesta no cuadra con lo que se mandó
+    case appVieja                    // 426: el servidor ya no habla el protocolo de esta app
+    case servidorViejo               // 426: el servidor todavía no habla el protocolo de esta app
     case enCurso                     // ya hay una sincronización corriendo
     case parInvalido                 // el par de duplicados no trae las dos pacientes
     case sesionVencida               // 401: la sesión venció o la cuenta se dio de baja
@@ -17,10 +19,13 @@ enum ErrorSync: LocalizedError, Equatable {
         case .sinSenal: "Sin señal. Lo capturado queda guardado en el teléfono."
         case .sinServidor(let d): "No se pudo llegar al servidor: \(d)"
         case .rechazado(403, _): "Tu cuenta no tiene permiso para esto."
+        case .rechazado(409, _): "Alguien más ya lo decidió, y vale lo que quedó en el servidor."
         case .rechazado(429, _): "El servidor pidió esperar antes de volver a intentar."
         case .rechazado(let c, _) where c >= 500: "El servidor tuvo un problema (\(c))."
         case .rechazado(let c, _): "El servidor no aceptó lo que se mandó (\(c))."
-        case .respuestaIncompleta: "El servidor no confirmó todos los registros; se reintenta después."
+        case .respuestaIncompleta: "La respuesta del servidor no cuadra con lo que se mandó. No se quitó nada de la cola."
+        case .appVieja: "Esta versión de la app ya no puede mandar registros. Siguen guardados en el teléfono."
+        case .servidorViejo: "El servidor es más viejo que esta app. Los registros siguen guardados en el teléfono."
         case .enCurso: "Ya se está sincronizando."
         case .parInvalido: "El par de duplicados está incompleto."
         case .sesionVencida: "La sesión ya no vale; vuelve a entrar. Tus registros siguen guardados en el teléfono."
@@ -35,6 +40,8 @@ enum ErrorSync: LocalizedError, Equatable {
         case .sesionVencida, .noEntro: "Vuelve a entrar para mandarlos."
         case .rechazado(403, _): "Avisa a coordinación para que revise tu cuenta."
         case .rechazado(429, _): "Espera unos minutos y toca «Sincronizar»."
+        case .appVieja: "Actualiza la app y vuelve a abrirla. No la borres: se perdería lo que falta mandar."
+        case .servidorViejo: "Avisa a coordinación para que actualicen el servidor."
         case .telefono: "Libera espacio y toca «Sincronizar». Si sigue igual, avisa a coordinación."
         default: "Se vuelven a mandar solos al abrir la app o al volver la señal. También puedes tocar «Sincronizar»."
         }
@@ -100,21 +107,49 @@ struct ClienteAPI: Sendable {
         return (try? await pedir(Salud.self, ruta: "salud"))?.ok ?? false
     }
 
-    /// POST /api/sync. Máximo 500 eventos por llamada (el Sincronizador manda de 100 en 100).
-    func sincronizar(_ peticion: SyncPeticion) async throws -> ResultadoSync {
-        try await pedir(ResultadoSync.self, ruta: "sync", metodo: "POST", cuerpo: peticion)
+    /// POST /api/sync con el protocolo 1. Máximo 500 eventos y 2 MB por llamada (el Sincronizador manda menos).
+    func sincronizar(_ peticion: PeticionSync) async throws -> RespuestaSync {
+        try await pedir(RespuestaSync.self, ruta: "sync", metodo: "POST", cuerpo: peticion)
     }
 
-    /// GET /api/pacientes?comunidad= (con sus estudios).
-    func pacientes(comunidad: String?) async throws -> [PacienteDTO] {
+    /// GET /api/decisiones: uniones y separaciones después de `desde`.
+    func decisiones(desde: String?, limite: Int = 500) async throws -> RespuestaDecisiones {
+        var q = [URLQueryItem(name: "limite", value: String(limite))]
+        if let desde { q.append(URLQueryItem(name: "desde", value: desde)) }
+        return try await pedir(RespuestaDecisiones.self, ruta: "decisiones", consulta: q)
+    }
+
+    /// GET /api/pacientes?comunidad= (con sus estudios). Con el `etag` de la bajada anterior, `lista` es nil si nada cambió.
+    func pacientes(comunidad: String?, etag: String? = nil) async throws -> (lista: [PacienteDTO]?, etag: String?) {
         var q: [URLQueryItem] = []
         if let comunidad, !comunidad.isEmpty { q.append(URLQueryItem(name: "comunidad", value: comunidad)) }
-        return try await pedir([PacienteDTO].self, ruta: "pacientes", consulta: q)
+        let (datos, r) = try await enviar(ruta: "pacientes", consulta: q, etag: etag)
+        if r.statusCode == 304 { return (nil, etag) }
+        return (try Self.leer([PacienteDTO].self, datos), r.value(forHTTPHeaderField: "ETag"))
     }
 
-    /// GET /api/duplicados: cola de la coordinadora, el puntaje más alto primero.
-    func duplicados() async throws -> [ParDuplicado] {
-        try await pedir([ParDuplicado].self, ruta: "duplicados")
+    /// GET /api/pacientes/:id. nil si el servidor no la tiene.
+    func paciente(id: String) async throws -> PacienteDTO? {
+        do { return try await pedir(PacienteDTO.self, ruta: "pacientes/\(id)") } catch ErrorSync.rechazado(404, _) { return nil }
+    }
+
+    /// GET /api/organizacion. No pide sesión.
+    func organizacion() async throws -> Organizacion { try await pedir(Organizacion.self, ruta: "organizacion") }
+
+    /// La imagen del logo: una ruta del mismo servidor o `data:image/…;base64,…`. nil si no se puede bajar o es enorme.
+    func logo(_ ruta: String) async -> Data? {
+        if ruta.hasPrefix("data:image/") { return ruta.split(separator: ",", maxSplits: 1).last.flatMap { Data(base64Encoded: String($0)) } }
+        guard ruta.hasPrefix("/"), !ruta.hasPrefix("//"), let url = URL(string: ruta, relativeTo: base) else { return nil }
+        guard let (d, r) = try? await sesion.data(for: URLRequest(url: url, timeoutInterval: espera)),
+              (r as? HTTPURLResponse)?.statusCode == 200, d.count < 1_000_000 else { return nil }
+        return d
+    }
+
+    /// GET /api/duplicados: una página de la cola de la coordinadora, el puntaje más alto primero.
+    func duplicados(cursor: String? = nil, limite: Int = 50) async throws -> PaginaDuplicados {
+        var q = [URLQueryItem(name: "limite", value: String(limite))]
+        if let cursor { q.append(URLQueryItem(name: "cursor", value: cursor)) }
+        return try await pedir(PaginaDuplicados.self, ruta: "duplicados", consulta: q)
     }
 
     /// POST /api/duplicados/resolver. unir = true pasa los estudios de b a a; false las marca como distintas.
@@ -126,7 +161,7 @@ struct ClienteAPI: Sendable {
                             cuerpo: Cuerpo(a: a, b: b, decision: unir ? "unir" : "separar"))
     }
 
-    // MARK: - Reto 1
+    // MARK: - Revisión
 
     /// GET /api/bitacora: quién, qué, cuándo (sin datos clínicos), el más nuevo primero. limite 1–500.
     func bitacora(limite: Int = 50, pacienteId: String? = nil) async throws -> [EntradaBitacora] {
@@ -182,11 +217,31 @@ struct ClienteAPI: Sendable {
 
     private func pedir<T: Decodable>(_ tipo: T.Type, ruta: String, metodo: String = "GET",
                                      consulta: [URLQueryItem] = [], cuerpo: (any Encodable)? = nil) async throws -> T {
+        try Self.leer(T.self, try await enviar(ruta: ruta, metodo: metodo, consulta: consulta, cuerpo: cuerpo).0)
+    }
+
+    private static func leer<T: Decodable>(_ tipo: T.Type, _ datos: Data) throws -> T {
+        do {
+            return try JSONDecoder().decode(T.self, from: datos)
+        } catch {
+            // Un wifi con página de entrada contesta 200 con su propio HTML.
+            throw ErrorSync.sinServidor("contestó algo que no es de Expediente Rosa. Revisa si el wifi pide entrar en una página.")
+        }
+    }
+
+    private func enviar(ruta: String, metodo: String = "GET", consulta: [URLQueryItem] = [], cuerpo: (any Encodable)? = nil,
+                        etag: String? = nil) async throws -> (Data, HTTPURLResponse) {
         var url = base.appending(path: ruta)
-        if !consulta.isEmpty { url.append(queryItems: consulta) }
+        if !consulta.isEmpty, var c = URLComponents(url: url, resolvingAgainstBaseURL: true) {
+            c.queryItems = consulta
+            // URLComponents deja «+» tal cual y el servidor lo lee como espacio.
+            c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            url = c.url ?? url
+        }
         var req = URLRequest(url: url, timeoutInterval: espera)
         req.httpMethod = metodo
         if let t = token() { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
+        if let etag { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }
         if let cuerpo {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONEncoder().encode(cuerpo)
@@ -197,18 +252,19 @@ struct ClienteAPI: Sendable {
         } catch let e as URLError {
             throw ErrorSync.sinServidor(e.localizedDescription)
         }
-        let codigo = (respuesta as? HTTPURLResponse)?.statusCode ?? 0
+        guard let r = respuesta as? HTTPURLResponse else { throw ErrorSync.rechazado(0, "") }
+        let codigo = r.statusCode
         // 401 al entrar es contraseña mala; en cualquier otra ruta, la sesión ya no vale.
         if codigo == 401 && !(ruta == "sesion" && metodo == "POST") { throw ErrorSync.sesionVencida }
-        guard (200..<300).contains(codigo) else {
+        if codigo == 426 {
+            struct Rango: Decodable { var maximo: Int }
+            let maximo = (try? JSONDecoder().decode(Rango.self, from: datos))?.maximo
+            throw maximo.map { $0 < PeticionSync.protocolo } == true ? ErrorSync.servidorViejo : ErrorSync.appVieja
+        }
+        guard (200..<300).contains(codigo) || (codigo == 304 && etag != nil) else {
             throw ErrorSync.rechazado(codigo, String(decoding: datos.prefix(300), as: UTF8.self))
         }
-        do {
-            return try JSONDecoder().decode(T.self, from: datos)
-        } catch {
-            // Un wifi con página de entrada contesta 200 con su propio HTML.
-            throw ErrorSync.sinServidor("contestó algo que no es de Expediente Rosa. Revisa si el wifi pide entrar en una página.")
-        }
+        return (datos, r)
     }
 }
 

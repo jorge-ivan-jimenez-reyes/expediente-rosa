@@ -23,7 +23,7 @@ struct Cuenta: Codable, Equatable, Sendable {
 /// Token de sesión en el Llavero, solo en este teléfono y disponible después del primer desbloqueo
 /// (la sincronización en segundo plano también lo necesita). Nunca en UserDefaults.
 enum Sesion {
-    private static let servicio = "org.eira.expedienterosa.sesion"
+    private static let servicio = Config.identificador + ".sesion"
     private static let cuenta = "token"
 
     static var token: String? {

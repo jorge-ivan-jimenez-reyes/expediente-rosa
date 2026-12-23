@@ -99,10 +99,10 @@ struct EscanearView: View {
                 .buttonStyle(.glass)
                 #if DEBUG
                 Menu {
-                    // Primero las hojas reales de EIRA, llenadas con datos ficticios.
-                    Button("Eulalia, marzo 2025 (EIRA)") { usarEjemplo("eulalia-p1", "jpg") }
-                    Button("Revisión mamaria (EIRA)") { usarEjemplo("eira-mamaria-1", "jpg") }
-                    Button("Citología (EIRA)") { usarEjemplo("eira-citologia", "jpg") }
+                    // Primero formatos de papel reales, llenados con datos ficticios.
+                    Button("Eulalia, marzo 2025") { usarEjemplo("eulalia-p1", "jpg") }
+                    Button("Revisión mamaria") { usarEjemplo("formato-mamaria-1", "jpg") }
+                    Button("Citología") { usarEjemplo("formato-citologia", "jpg") }
                     ForEach(1...3, id: \.self) { i in
                         Button("Hoja \(i)") { usarEjemplo("hoja\(i)", "png") }
                     }

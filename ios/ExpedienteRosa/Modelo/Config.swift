@@ -1,6 +1,9 @@
 import Foundation
 
 enum Config {
+    /// De aquí salen los nombres del Llavero, la tarea en segundo plano y los registros.
+    static let identificador = Bundle.main.bundleIdentifier ?? "expediente-rosa"
+
     /// URL de la API, de Info.plist. Solo en Debug se puede cambiar desde la app (llave "api_url"): en la que se
     /// entrega, mandaría los expedientes y la sesión a donde alguien escriba.
     static var apiURL: URL {

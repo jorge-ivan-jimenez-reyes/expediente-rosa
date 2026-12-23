@@ -1,7 +1,7 @@
 import Foundation
 
-/// Firmas de consentimiento de pacientes que ya se borraron del teléfono. El trazo no viaja al servidor
-/// (allá solo va la fecha), así que esta es la única copia.
+/// Firmas de consentimiento que el servidor no tiene, de pacientes que ya se borraron del teléfono: las de antes del
+/// protocolo 1, cuando el trazo no viajaba. Esta es la única copia.
 enum Firmas {
     static func url(_ pacienteId: String) -> URL {
         let nombre = pacienteId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? pacienteId
@@ -13,6 +13,8 @@ enum Firmas {
         try FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
         try trazo.write(to: u, options: [.atomic, .completeFileProtectionUnlessOpen])
     }
+
+    static func borrar(_ pacienteId: String) { try? FileManager.default.removeItem(at: url(pacienteId)) }
 
     static func leer(_ pacienteId: String) -> Data? { try? Data(contentsOf: url(pacienteId)) }
 }

@@ -3,16 +3,18 @@ import Observation
 import os
 import SwiftData
 
-/// Forma de lo guardado en el teléfono. Para cambiar un modelo: se congela aquí la versión actual,
-/// se agrega `EsquemaV2` y el paso de una a otra en `PlanMigracion.stages`.
-enum EsquemaV1: VersionedSchema {
-    static let versionIdentifier = Schema.Version(1, 0, 0)
+/// Forma de lo guardado en el teléfono. Para cambiar un modelo: se congela la versión actual en su propio archivo
+/// (como `EsquemaV1`), se agrega la siguiente y el paso de una a otra en `PlanMigracion.stages`.
+enum EsquemaV2: VersionedSchema {
+    static let versionIdentifier = Schema.Version(2, 0, 0)
     static var models: [any PersistentModel.Type] { Esquema.modelos }
 }
 
 enum PlanMigracion: SchemaMigrationPlan {
-    static var schemas: [any VersionedSchema.Type] { [EsquemaV1.self] }
-    static var stages: [MigrationStage] { [] }
+    static var schemas: [any VersionedSchema.Type] { [EsquemaV1.self, EsquemaV2.self] }
+    /// Solo agrega campos y cambia un nombre: la hace SwiftData sin código nuestro que pueda fallar a la mitad.
+    /// Lo que está en la cola se traduce al leerlo (`EventoPendiente.dto`), así que el archivo no se reescribe.
+    static var stages: [MigrationStage] { [.lightweight(fromVersion: EsquemaV1.self, toVersion: EsquemaV2.self)] }
 }
 
 /// El archivo con lo capturado. Si no abre, la app no captura: una base vacía parecería
@@ -37,7 +39,7 @@ final class Almacen {
     func abrir() {
         guard contenedor == nil else { return }
         do {
-            contenedor = try ModelContainer(for: Schema(versionedSchema: EsquemaV1.self), migrationPlan: PlanMigracion.self,
+            contenedor = try ModelContainer(for: Schema(versionedSchema: EsquemaV2.self), migrationPlan: PlanMigracion.self,
                                             configurations: ModelConfiguration(url: url))
             falla = nil
             proteger()
@@ -59,7 +61,7 @@ final class Almacen {
             do {
                 try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: ruta)
             } catch {
-                Logger(subsystem: "org.eira.expedienterosa", category: "Almacen").error("Sin protección: \(error.localizedDescription)")
+                Logger(subsystem: Config.identificador, category: "Almacen").error("Sin protección: \(error.localizedDescription)")
             }
         }
     }

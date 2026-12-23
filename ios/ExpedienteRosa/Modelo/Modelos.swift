@@ -40,7 +40,9 @@ final class Paciente {
     var apellidoPaterno: String
     var apellidoMaterno: String?
     var nacimiento: String?          // "YYYY-MM-DD" si se sabe
-    var edad: Int?                   // si solo sabe la edad
+    var edad: Int?                   // si solo sabe la edad: la que tenía en `edadEn`
+    /// «AAAA-MM-DD» en que dijo su edad. nil en las de antes del protocolo 1: usa `edadDesde`.
+    var edadEn: String?
     var comunidad: String
     var municipio: String?
     var consentimiento: Date         // cuándo firmó
@@ -48,22 +50,25 @@ final class Paciente {
     var creadaPor: String
     var creada: Date
     var fusionadaEn: String?
-    // Reto 1 (formato oficial de EIRA). Opcionales o con valor por defecto: SwiftData migra sola.
     var entidadNacimiento: String?
-    var idEira: String?
+    /// El número que le da la organización; cómo le dice sale de `Organizacion.etiquetas`.
+    @Attribute(originalName: "idEira") var idExterno: String?
     /// Versión del servidor (1 en el alta). Las actualizaciones viajan con esta versión como base.
     var version: Int = 1
 
     init(id: String = UUID().uuidString, folio: String = Paciente.nuevoFolio(), nombre: String, apellidoPaterno: String,
-         apellidoMaterno: String? = nil, nacimiento: String? = nil, edad: Int? = nil, comunidad: String, municipio: String? = nil,
+         apellidoMaterno: String? = nil, nacimiento: String? = nil, edad: Int? = nil, edadEn: String? = nil, comunidad: String, municipio: String? = nil,
          consentimiento: Date = .now, consentimientoFirmado: Data? = nil, creadaPor: String, creada: Date = .now) {
         self.id = id; self.folio = folio; self.nombre = nombre; self.apellidoPaterno = apellidoPaterno
-        self.apellidoMaterno = apellidoMaterno; self.nacimiento = nacimiento; self.edad = edad
+        self.apellidoMaterno = apellidoMaterno; self.nacimiento = nacimiento; self.edad = edad; self.edadEn = edadEn
         self.comunidad = comunidad; self.municipio = municipio; self.consentimiento = consentimiento
         self.consentimientoFirmado = consentimientoFirmado; self.creadaPor = creadaPor; self.creada = creada
     }
 
     var nombreCompleto: String { [nombre, apellidoPaterno, apellidoMaterno].compactMap { $0 }.joined(separator: " ") }
+
+    /// El día al que corresponde `edad`. Si no se guardó, el del alta: es lo que supone también el servidor.
+    var edadDesde: String? { edad == nil ? nil : edadEn ?? Dia.texto(creada) }
 
     /// Folio corto legible que se genera sin señal: ER-XXXXXX (sin 0/O/1/I para no confundir al dictarlo).
     static func nuevoFolio() -> String {
@@ -89,10 +94,14 @@ final class Estudio {
     var etapaRaw: String? = nil
     var interpretadoPor: String? = nil
     var interpretadoEn: Date? = nil
+    /// De qué ficha venía antes de una unión, para poder deshacerla.
+    var fichaOriginal: String? = nil
 
     var etapa: Etapa? { get { etapaRaw.flatMap(Etapa.init(rawValue:)) } set { etapaRaw = newValue?.rawValue } }
     var conducta: Conducta? { get { conductaRaw.flatMap(Conducta.init(rawValue:)) } set { conductaRaw = newValue?.rawValue } }
     var tipo: TipoEstudio { get { TipoEstudio(rawValue: tipoRaw) ?? .exploracion } set { tipoRaw = newValue.rawValue } }
+    /// Un tipo que esta versión no conoce se muestra como vino: nunca con el nombre de otro.
+    var tipoNombre: String { TipoEstudio(rawValue: tipoRaw)?.nombre ?? tipoRaw.capitalizandoPrimera }
     /// Ya se interpretó, pero lo bajó una cuenta que no recibe resultados.
     var resultadoSinBajar: Bool { resultado == .pendiente && (etapa == .interpretado || etapa == .avisado) }
     var resultado: Resultado { get { Resultado(rawValue: resultadoRaw) ?? .pendiente } set { resultadoRaw = newValue.rawValue } }
@@ -120,6 +129,8 @@ final class Visita {
     /// Entidad federativa de la jornada («Jalisco») y su nombre («Tuxpan · noviembre 2026»). Opcionales: SwiftData migra sola.
     var estado: String? = nil
     var jornada: String? = nil
+    /// De qué ficha venía antes de una unión, para poder deshacerla.
+    var fichaOriginal: String? = nil
 
     init(id: String = UUID().uuidString, pacienteId: String, fecha: Date = .now, comunidad: String,
          motivo: String? = nil, registradaPor: String, estado: String? = nil, jornada: String? = nil) {
@@ -144,14 +155,12 @@ enum Etapa: String, CaseIterable, Codable, Sendable {
     }
 }
 
-/// Las 32 entidades federativas. Primero las de las jornadas de EIRA.
+/// Las 32 entidades federativas.
 enum Entidades {
-    static let todas = ["Jalisco", "Oaxaca", "Guerrero",
-                        "Aguascalientes", "Baja California", "Baja California Sur", "Campeche", "Chiapas", "Chihuahua",
-                        "Ciudad de México", "Coahuila", "Colima", "Durango", "Estado de México", "Guanajuato", "Hidalgo",
-                        "Michoacán", "Morelos", "Nayarit", "Nuevo León", "Puebla", "Querétaro", "Quintana Roo",
-                        "San Luis Potosí", "Sinaloa", "Sonora", "Tabasco", "Tamaulipas", "Tlaxcala", "Veracruz",
-                        "Yucatán", "Zacatecas"]
+    static let todas = ["Aguascalientes", "Baja California", "Baja California Sur", "Campeche", "Chiapas", "Chihuahua",
+                        "Ciudad de México", "Coahuila", "Colima", "Durango", "Estado de México", "Guanajuato", "Guerrero", "Hidalgo",
+                        "Jalisco", "Michoacán", "Morelos", "Nayarit", "Nuevo León", "Oaxaca", "Puebla", "Querétaro", "Quintana Roo",
+                        "San Luis Potosí", "Sinaloa", "Sonora", "Tabasco", "Tamaulipas", "Tlaxcala", "Veracruz", "Yucatán", "Zacatecas"]
 }
 
 /// Conducta a seguir después del estudio. Mismos valores que el enum de la API.
@@ -172,18 +181,41 @@ enum Conducta: String, CaseIterable, Codable, Sendable {
     }
 }
 
-/// Cola de lo que falta mandar al servidor. Cada evento tiene una llave única:
-/// si el envío se corta y se repite, el servidor (Valkey SET NX) no lo duplica.
+/// Cola de lo que falta mandar al servidor. Cada evento tiene una llave única: si el envío se corta y se repite,
+/// el servidor no lo duplica. Lo confirmado se queda 7 días por si el servidor se restaura de un respaldo.
 @Model
 final class EventoPendiente {
     @Attribute(.unique) var llave: String
-    var tipo: String        // "alta" | "estudio" | "visita" | "actualizacion"
+    var tipo: String        // "alta" | "consentimiento" | "estudio" | "visita" | "actualizacion"
     var payload: Data       // JSON del DTO
     var creado: Date
+    /// Cuándo lo confirmó el servidor. nil: sigue en la cola.
+    var confirmadoEn: Date?
+    /// Por qué no se aceptó la última vez (`MotivoRechazo`). nil: no se ha rechazado.
+    var motivo: String?
+    /// Con `motivo`: se vuelve a mandar solo. Si no, espera a que alguien lo corrija.
+    var reintentable: Bool = false
 
     init(llave: String = UUID().uuidString, tipo: String, payload: Data, creado: Date = .now) {
         self.llave = llave; self.tipo = tipo; self.payload = payload; self.creado = creado
     }
+}
+
+/// Lo que el teléfono sabe del servidor. Un solo renglón, en el mismo archivo que las pacientes para que el cursor
+/// y los `ETag` se guarden junto con lo que describen, o no se guarden.
+@Model
+final class EstadoSync {
+    @Attribute(.unique) var id: String = "unico"
+    /// Identifica a la base del servidor: cambia al restaurar un respaldo.
+    var epoca: String?
+    /// Hasta dónde se aplicaron las uniones y separaciones.
+    var cursor: String?
+    var organizacion: Data?
+    var logo: Data?
+    /// JSON de `[clave de comunidad: Bajada]`.
+    var bajadas: Data?
+
+    init() {}
 }
 
 // Entradas que la UI arma antes de guardar.
@@ -195,6 +227,8 @@ struct NuevaPaciente: Sendable, Hashable {
     var edad: Int?
     var comunidad: String
     var municipio: String?
+    var entidadNacimiento: String? = nil
+    var idExterno: String? = nil
 }
 
 struct NuevoEstudio: Sendable, Hashable {
@@ -207,5 +241,5 @@ struct NuevoEstudio: Sendable, Hashable {
 }
 
 enum Esquema {
-    static let modelos: [any PersistentModel.Type] = [Paciente.self, Estudio.self, Visita.self, EventoPendiente.self]
+    static let modelos: [any PersistentModel.Type] = [Paciente.self, Estudio.self, Visita.self, EventoPendiente.self, EstadoSync.self]
 }

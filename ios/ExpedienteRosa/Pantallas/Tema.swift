@@ -134,6 +134,7 @@ extension Resultado {
 }
 
 extension Estudio {
+    var icono: String { TipoEstudio(rawValue: tipoRaw).map(Tema.icono) ?? "doc.text" }
     /// Texto corto de la etapa: «En laboratorio», «Interpretado por Dra. Ruiz», «Avisada».
     var etapaTexto: String? {
         switch etapa {
@@ -248,6 +249,7 @@ struct CampoTexto: View {
     var titulo: String
     @Binding var texto: String
     var teclado: UIKeyboardType = .default
+    var mayusculas = false
     /// En rosa suave cuando el valor vino de una hoja escaneada y sigue sin cambiar.
     var resaltado = false
     var body: some View {
@@ -256,13 +258,44 @@ struct CampoTexto: View {
             TextField("", text: $texto)
                 .font(.cuerpo)
                 .keyboardType(teclado)
-                .textInputAutocapitalization(.words)
+                .textInputAutocapitalization(mayusculas ? .characters : .words)
                 .autocorrectionDisabled()
                 .padding(.horizontal, Tema.Espacio.m)
                 .frame(minHeight: Tema.toque)
                 .background(resaltado ? Tema.rosaSuave : Tema.campo, in: .rect(cornerRadius: Tema.Radio.campo))
                 .animation(Tema.resorte, value: resaltado)
                 .accessibilityLabel(titulo)
+        }
+    }
+}
+
+/// Las 32 entidades; primero donde trabaja la organización.
+struct SelectorEntidad: View {
+    var titulo: String
+    @Binding var entidad: String
+    @Environment(Sincronizador.self) private var sync
+
+    var body: some View {
+        let (suyas, otras) = sync.organizacion.entidades
+        VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
+            Text(titulo).font(.nota).foregroundStyle(Tema.secundario).accessibilityHidden(true)
+            Picker(titulo, selection: $entidad) {
+                Text("Sin elegir").tag("")
+                // Lo que ya estaba guardado y no es una de las 32 (de una hoja o de otra plataforma) no se cambia solo.
+                if !entidad.isEmpty, !suyas.contains(entidad), !otras.contains(entidad) { Text(entidad).tag(entidad) }
+                if !suyas.isEmpty {
+                    Divider()
+                    ForEach(suyas, id: \.self) { Text($0).tag($0) }
+                }
+                Divider()
+                ForEach(otras, id: \.self) { Text($0).tag($0) }
+            }
+            .pickerStyle(.menu)
+            .tint(entidad.isEmpty ? Tema.secundario : Color.primary)
+            .font(.cuerpo)
+            .frame(maxWidth: .infinity, minHeight: Tema.toque, alignment: .leading)
+            .padding(.horizontal, Tema.Espacio.xs)
+            .background(Tema.campo, in: .rect(cornerRadius: Tema.Radio.campo))
         }
     }
 }
@@ -296,8 +329,7 @@ struct BotonPrincipal: View {
 
 extension Paciente {
     var edadActual: Int? {
-        if let n = nacimiento, let y = Int(n.prefix(4)) { return Calendar.current.component(.year, from: .now) - y }
-        return edad
+        Edad.mostrada(nacimiento: nacimiento, edad: edad, edadEn: edadDesde)
     }
     var subtitulo: String {
         [edadActual.map { "\($0) años" }, comunidad].compactMap { $0 }.joined(separator: " · ")

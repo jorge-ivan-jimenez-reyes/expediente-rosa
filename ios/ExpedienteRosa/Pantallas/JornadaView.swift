@@ -23,7 +23,12 @@ struct JornadaView: View {
                     ProximaJornada()
                     estado
                     QuienVeQue()
-                    if let r = sync.ultimoResultado { tarjetaResultado(r) }
+                    if let r = sync.ultimoResultado, r.confirmados > 0 { tarjetaResultado(r) }
+                    if let falla = sync.fallaDecisiones {
+                        Label("No se bajó lo que decidió coordinación. \(falla)", systemImage: "exclamationmark.triangle.fill")
+                            .font(.nota).foregroundStyle(Tema.ambar)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     if let error {
                         Label(error, systemImage: "exclamationmark.triangle.fill")
                             .font(.nota).foregroundStyle(Tema.rojo)
@@ -35,7 +40,7 @@ struct JornadaView: View {
                     simular
                     servidor
                     #endif
-                    ParaEIRA().padding(.top, Tema.Espacio.l)
+                    MarcaOrganizacion().padding(.top, Tema.Espacio.l)
                 }
                 .padding(Tema.Espacio.l)
                 .animation(Tema.resorte, value: sync.ultimoResultado?.aplicados)
@@ -79,6 +84,13 @@ struct JornadaView: View {
             }
             .animation(Tema.resorte, value: estadoMascota)
             if sync.colaAtorada { atorada }
+            if sync.pendientes > 0 {
+                NavigationLink { ColaView() } label: {
+                    Label(sync.rechazados.isEmpty ? "Ver qué falta mandar" : "Ver qué pasó y corregir", systemImage: "list.bullet")
+                        .font(.cuerpo.weight(.semibold)).frame(minHeight: Tema.toque)
+                }
+                .tint(Tema.rosa)
+            }
             Button {
                 Task { await sincronizar() }
             } label: {
@@ -93,7 +105,7 @@ struct JornadaView: View {
         }
     }
 
-    /// Por qué no se mandó la cola, qué hacer y qué registros no aceptó el servidor.
+    /// Por qué no se mandó la cola y qué hacer. El detalle de cada registro está en `ColaView`.
     private var atorada: some View {
         VStack(alignment: .leading, spacing: Tema.Espacio.s) {
             if let falla = sync.fallaEnvio {
@@ -102,17 +114,9 @@ struct JornadaView: View {
                 Text(falla.queHacer)
             }
             if !sync.rechazados.isEmpty {
-                Label(sync.rechazados.count == 1 ? "1 registro no se pudo mandar" : "\(sync.rechazados.count) registros no se pudieron mandar",
+                Label(sync.rechazados.count == 1 ? "El servidor no aceptó 1 registro" : "El servidor no aceptó \(sync.rechazados.count) registros",
                       systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(Tema.rojo)
-                ForEach(sync.rechazados) { r in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(r.quien) · \(r.que)").fontWeight(.semibold)
-                        Text(r.motivo).foregroundStyle(Tema.secundario)
-                    }
-                    .accessibilityElement(children: .combine)
-                }
-                Text("Avisa a coordinación con estos nombres.")
             }
             Text("Siguen guardados en este teléfono. No borres la app.").foregroundStyle(Tema.secundario)
         }
@@ -159,7 +163,7 @@ struct JornadaView: View {
     }
 
     @ViewBuilder private var camposPreparar: some View {
-        selectorEstado
+        SelectorEntidad(titulo: "Estado", entidad: $entidad)
         HStack(alignment: .bottom, spacing: Tema.Espacio.m) {
             CampoTexto(titulo: "Comunidad", texto: $comunidad)
             Button {
@@ -182,25 +186,6 @@ struct JornadaView: View {
         }
     }
 
-    private var selectorEstado: some View {
-        VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
-            Text("Estado").font(.nota).foregroundStyle(Tema.secundario)
-            Picker("Estado", selection: $entidad) {
-                Text("Sin elegir").tag("")
-                Divider()
-                ForEach(Entidades.todas.prefix(3), id: \.self) { Text($0).tag($0) }
-                Divider()
-                ForEach(Entidades.todas.dropFirst(3), id: \.self) { Text($0).tag($0) }
-            }
-            .pickerStyle(.menu)
-            .tint(entidad.isEmpty ? Tema.secundario : Color.primary)
-            .font(.cuerpo)
-            .frame(maxWidth: .infinity, minHeight: Tema.toque, alignment: .leading)
-            .padding(.horizontal, Tema.Espacio.xs)
-            .background(Tema.campo, in: .rect(cornerRadius: Tema.Radio.campo))
-        }
-    }
-
     private func tarjetaResultado(_ r: ResultadoSync) -> some View {
         Tarjeta {
             Text("Última sincronización").font(.seccion)
@@ -209,9 +194,9 @@ struct JornadaView: View {
                 cifra(r.repetidos, "ya estaban")
                 cifra(r.posiblesDuplicados.count, "a revisar")
             }
-            if let n = r.conflictos?.count, n > 0 {
-                Label(n == 1 ? "1 corrección espera a coordinación: otro teléfono cambió antes esos datos."
-                             : "\(n) correcciones esperan a coordinación: otro teléfono cambió antes esos datos.",
+            if r.conflictos > 0 {
+                Label(r.conflictos == 1 ? "1 registro espera a coordinación: choca con lo que ya había."
+                                        : "\(r.conflictos) registros esperan a coordinación: chocan con lo que ya había.",
                       systemImage: "arrow.triangle.branch")
                     .font(.nota).foregroundStyle(Tema.ambar)
             }

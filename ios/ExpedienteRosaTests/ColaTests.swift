@@ -5,9 +5,10 @@ import SwiftData
 /// La cola de lo capturado: nada se pierde, nada se pisa y lo que falla se ve.
 @MainActor
 final class ColaTests: XCTestCase {
-    private let firma = Data("trazo-ficticio".utf8)
+    private let firma = FirmaCapturada.demo
 
     override func tearDown() async throws { ServidorFalso.alRecibir = nil }
+    override func setUp() async throws { ServidorFalso.alPedir = nil }
 
     private func nuevoSync(token: String? = "t") throws -> Sincronizador {
         let c = try ModelContainer(for: Schema(Esquema.modelos), configurations: ModelConfiguration(isStoredInMemoryOnly: true))
@@ -26,11 +27,11 @@ final class ColaTests: XCTestCase {
     }
 
     private func cola(_ sync: Sincronizador) throws -> [EventoDTO] {
-        try sync.contexto.fetch(FetchDescriptor<EventoPendiente>(sortBy: [SortDescriptor(\.creado)])).compactMap(Sincronizador.dto(de:))
+        try sync.contexto.fetch(FetchDescriptor<EventoPendiente>(sortBy: [SortDescriptor(\.creado)])).filter { $0.confirmadoEn == nil }.compactMap(\.dto)
     }
 
     private func alta(_ nombre: String, en sync: Sincronizador) throws {
-        try sync.repositorio.alta(NuevaPaciente(nombre: nombre, apellidoPaterno: "Zacarías", edad: 47, comunidad: "Prueba"), firma: firma)
+        try sync.repositorio.alta(NuevaPaciente(nombre: nombre, apellidoPaterno: "Zacarías", edad: 47, comunidad: "Prueba"), firma: firma, texto: .demo)
     }
 
     // MARK: Correcciones
@@ -44,7 +45,7 @@ final class ColaTests: XCTestCase {
         let a = try cola(sync).compactMap(\.actualizacion)
         XCTAssertEqual(a.count, 1)
         XCTAssertEqual(a.first?.versionBase, 3)
-        XCTAssertEqual(a.first?.campos, ["nombre": "Hermina", "edad": 48])
+        XCTAssertEqual(a.first?.campos, ["nombre": "Hermina", "edad": 48, "edadEn": .texto(Dia.hoy)])
         XCTAssertEqual(p.nombre, "Hermina")
     }
 
@@ -64,10 +65,10 @@ final class ColaTests: XCTestCase {
         let p = try bajada(sync)
         try sync.repositorio.actualizar(p, campos: ["edad": 48])
         let llego = expectation(description: "llegó al servidor"), seguir = DispatchSemaphore(value: 0)
-        ServidorFalso.alRecibir = { _ in
+        ServidorFalso.alRecibir = { eventos in
             llego.fulfill(); seguir.wait()
             ServidorFalso.alRecibir = { _ in (503, "{}") }   // el siguiente intento ya no entra
-            return (200, #"{"aplicados":1,"repetidos":0,"posiblesDuplicados":[],"conflictos":[]}"#)
+            return ServidorFalso.todos(eventos)
         }
         let envio = Task { try? await sync.sincronizar() }
         await fulfillment(of: [llego], timeout: 5)
@@ -80,7 +81,7 @@ final class ColaTests: XCTestCase {
     func testDespuesDeAplicarseLaSiguienteCorreccionSaleConLaVersionNueva() async throws {
         let sync = try nuevoSync()
         let p = try bajada(sync, version: 3)
-        ServidorFalso.alRecibir = { _ in (200, #"{"aplicados":1,"repetidos":0,"posiblesDuplicados":[],"conflictos":[]}"#) }
+        ServidorFalso.alRecibir = { ServidorFalso.todos($0) }
         try sync.repositorio.actualizar(p, campos: ["edad": 48])
         try await sync.sincronizar()
         try sync.repositorio.actualizar(p, campos: ["edad": 49])
@@ -91,12 +92,10 @@ final class ColaTests: XCTestCase {
     func testDespuesDeUnConflictoLaVersionNoAvanzaYSeAvisa() async throws {
         let sync = try nuevoSync()
         let p = try bajada(sync)
-        ServidorFalso.alRecibir = { _ in
-            (200, #"{"aplicados":1,"repetidos":0,"posiblesDuplicados":[],"conflictos":[{"pacienteId":"p-prueba-001","campos":["edad"]}]}"#)
-        }
+        ServidorFalso.alRecibir = { ServidorFalso.todos($0, "conflicto", ["conflictoId": "c-1"]) }
         try sync.repositorio.actualizar(p, campos: ["edad": 48])
         try await sync.sincronizar()
-        XCTAssertEqual(sync.ultimoResultado?.conflictos?.count, 1)
+        XCTAssertEqual(sync.ultimoResultado?.conflictos, 1)
         try sync.repositorio.actualizar(p, campos: ["edad": 49])
         XCTAssertEqual(try cola(sync).first?.actualizacion?.versionBase, 1)
     }
@@ -109,7 +108,7 @@ final class ColaTests: XCTestCase {
             try alta("Herminia", en: sync)
             ServidorFalso.alRecibir = { _ in (codigo, #"{"error":"no"}"#) }
             _ = try? await sync.sincronizar()
-            XCTAssertEqual(sync.pendientes, 1, "\(codigo)")
+            XCTAssertEqual(sync.pendientes, 2, "\(codigo)")
             XCTAssertTrue(sync.colaAtorada, "\(codigo)")
         }
     }
@@ -120,7 +119,7 @@ final class ColaTests: XCTestCase {
         try alta("Herminia", en: sync)
         ServidorFalso.alRecibir = { _ in (200, "<html>Acepta los términos</html>") }
         _ = try? await sync.sincronizar()
-        XCTAssertEqual(sync.pendientes, 1)
+        XCTAssertEqual(sync.pendientes, 2)
         guard case .sinServidor = sync.fallaEnvio else { return XCTFail("\(String(describing: sync.fallaEnvio))") }
     }
 
@@ -131,7 +130,7 @@ final class ColaTests: XCTestCase {
             try alta("Leocadia", en: sync)
             ServidorFalso.alRecibir = { eventos in
                 let nombres = eventos.compactMap { ($0["paciente"] as? [String: Any])?["nombre"] as? String }
-                return nombres.contains("Leocadia") ? (codigo, "{}") : (200, #"{"aplicados":1,"repetidos":0,"posiblesDuplicados":[]}"#)
+                return nombres.contains("Leocadia") ? (codigo, "{}") : ServidorFalso.todos(eventos)
             }
             try await sync.sincronizar()
             XCTAssertEqual(sync.pendientes, 1, "\(codigo)")
@@ -145,7 +144,7 @@ final class ColaTests: XCTestCase {
         ServidorFalso.alRecibir = { _ in (503, "{}") }
         await sync.ponerAlDia()
         XCTAssertTrue(sync.colaAtorada)
-        ServidorFalso.alRecibir = { _ in (200, #"{"aplicados":1,"repetidos":0,"posiblesDuplicados":[]}"#) }
+        ServidorFalso.alRecibir = { ServidorFalso.todos($0) }
         await sync.ponerAlDia()
         XCTAssertFalse(sync.colaAtorada)
         XCTAssertEqual(sync.pendientes, 0)
@@ -175,21 +174,22 @@ final class ColaTests: XCTestCase {
         try sync.borrarSincronizado()
         XCTAssertEqual(Set(sync.repositorio.pacientes().map(\.nombre)), ["Leocadia", "Herminia"], "Herminia tiene un estudio por mandar")
         XCTAssertEqual(try sync.contexto.fetch(FetchDescriptor<Estudio>()).map(\.pacienteId), [ya.id])
-        XCTAssertEqual(try cola(sync).map(\.tipo), ["alta", "visita", "estudio"])
+        XCTAssertEqual(try cola(sync).map(\.tipo), ["alta", "consentimiento", "visita", "estudio"])
     }
 
-    /// La firma solo existe en el teléfono: no está sincronizada, así que salir no la puede borrar.
+    /// Las de antes del protocolo 1 no viajaban: la firma solo existe en el teléfono y salir no la puede borrar.
     func testLaFirmaSobreviveAlSalirYVuelveConLaPaciente() async throws {
         let sync = try nuevoSync()
         try alta("Herminia", en: sync)
+        for ev in try sync.contexto.fetch(FetchDescriptor<EventoPendiente>()) where ev.tipo == "consentimiento" { sync.contexto.delete(ev) }
         let dto = try XCTUnwrap(try cola(sync).first?.paciente)
         addTeardownBlock { try? FileManager.default.removeItem(at: Firmas.url(dto.id)) }
-        ServidorFalso.alRecibir = { _ in (200, #"{"aplicados":1,"repetidos":0,"posiblesDuplicados":[]}"#) }
+        ServidorFalso.alRecibir = { ServidorFalso.todos($0) }
         try await sync.sincronizar()
         try sync.borrarSincronizado()
         XCTAssertTrue(sync.repositorio.pacientes().isEmpty)
         try sync.importar([dto])
-        XCTAssertEqual(sync.repositorio.pacientes().first?.consentimientoFirmado, firma)
+        XCTAssertEqual(sync.repositorio.pacientes().first?.consentimientoFirmado, firma.dibujo)
     }
 
     /// Una bajada que empezó antes de salir no puede volver a llenar el teléfono.

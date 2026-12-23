@@ -46,13 +46,17 @@ targets:
       configs:
         # Las hojas de ejemplo son para la demo: no van en la app que se entrega.
         Release:
-          EXCLUDED_SOURCE_FILE_NAMES: "hoja?.png eulalia-*.jpg eira-*.jpg"
+          EXCLUDED_SOURCE_FILE_NAMES: "hoja?.png eulalia-*.jpg formato-*.jpg"
   ExpedienteRosaTests:
     type: bundle.unit-test
     platform: iOS
     sources:
       - ExpedienteRosaTests
       - path: ../contrato/casos-coincidencias.json
+        buildPhase: resources
+      - path: ../contrato/casos-edad.json
+        buildPhase: resources
+      - path: ../contrato/ejemplos/protocolo-1.json
         buildPhase: resources
     dependencies:
       - target: ExpedienteRosa

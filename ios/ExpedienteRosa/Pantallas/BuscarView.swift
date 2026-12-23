@@ -507,7 +507,7 @@ private struct YaVinieron: View {
     private func detalle(_ p: Paciente, ultimo: Estudio?) -> String {
         var partes: [String] = []
         if let e = p.edadActual { partes.append("\(e) años") }
-        if let u = ultimo { partes.append("\(u.tipo.nombre), \(Self.cuando(u.fecha))") }
+        if let u = ultimo { partes.append("\(u.tipoNombre), \(Self.cuando(u.fecha))") }
         else { partes.append("Sin estudios") }
         return partes.joined(separator: " · ")
     }
@@ -592,6 +592,5 @@ extension NuevaPaciente: Identifiable {
 
 /// Edad a partir de "AAAA-MM-DD" para la búsqueda.
 private func edadDesde(_ nacimiento: String?) -> String {
-    guard let n = nacimiento, let y = Int(n.prefix(4)) else { return "" }
-    return String(Calendar.current.component(.year, from: .now) - y)
+    Edad.mostrada(nacimiento: nacimiento, edad: nil, edadEn: nil).map(String.init) ?? ""
 }

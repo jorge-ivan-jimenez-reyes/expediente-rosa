@@ -14,9 +14,11 @@ struct EditarDatosView: View {
     @State private var comunidad: String
     @State private var municipio: String
     @State private var entidad: String
-    @State private var idEira: String
+    @State private var idExterno: String
     @State private var error: String?
     @State private var guardado = false
+    /// La edad con la que se abrió: la de hoy, no la que dijo hace años.
+    private let edadInicial: Int?
 
     init(paciente: Paciente) {
         self.paciente = paciente
@@ -24,11 +26,12 @@ struct EditarDatosView: View {
         _paterno = State(initialValue: paciente.apellidoPaterno)
         _materno = State(initialValue: paciente.apellidoMaterno ?? "")
         _nacimiento = State(initialValue: paciente.nacimiento ?? "")
-        _edad = State(initialValue: paciente.edad.map(String.init) ?? "")
+        edadInicial = paciente.nacimiento == nil ? paciente.edadActual : paciente.edad
+        _edad = State(initialValue: edadInicial.map(String.init) ?? "")
         _comunidad = State(initialValue: paciente.comunidad)
         _municipio = State(initialValue: paciente.municipio ?? "")
         _entidad = State(initialValue: paciente.entidadNacimiento ?? "")
-        _idEira = State(initialValue: paciente.idEira ?? "")
+        _idExterno = State(initialValue: paciente.idExterno ?? "")
     }
 
     /// Campos distintos a los guardados. Un campo vaciado no viaja: la API no deja borrar.
@@ -45,10 +48,12 @@ struct EditarDatosView: View {
         texto("comunidad", comunidad, paciente.comunidad)
         texto("municipio", municipio, paciente.municipio)
         texto("entidadNacimiento", entidad, paciente.entidadNacimiento)
-        texto("idEira", idEira, paciente.idEira)
-        if let n = Int(edad.limpio), n != paciente.edad { c["edad"] = .numero(n) }
+        texto("idExterno", idExterno, paciente.idExterno)
+        if let n = Int(edad.limpio), n != edadInicial { c["edad"] = .numero(n) }
         return c
     }
+
+    private var formulario: Formulario { sync.organizacion.formulario }
 
     var body: some View {
         NavigationStack {
@@ -63,10 +68,10 @@ struct EditarDatosView: View {
                 Section {
                     campo("Nacimiento", $nacimiento, ayuda: "AAAA-MM-DD", teclado: .numbersAndPunctuation)
                     campo("Edad", $edad, teclado: .numberPad)
-                    campo("Entidad de nacimiento", $entidad)
+                    if formulario.entidadNacimiento != .oculto { campo("Entidad de nacimiento", $entidad) }
                     campo("Comunidad", $comunidad)
-                    campo("Municipio", $municipio)
-                    campo("ID EIRA", $idEira, mayusculas: true)
+                    if formulario.municipio != .oculto { campo("Municipio", $municipio) }
+                    if formulario.idExterno != .oculto { campo(sync.organizacion.etiquetas.idExterno, $idExterno, mayusculas: true) }
                 } footer: {
                     Text("Solo se mandan los campos que cambies.").foregroundStyle(Tema.secundario)
                 }
@@ -86,7 +91,7 @@ struct EditarDatosView: View {
             .sensoryFeedback(.success, trigger: guardado)
             #if DEBUG
             .onAppear {
-                if ModoCaptura.pantalla == "editar", idEira.isEmpty { idEira = "EIRA-0142"; entidad = "Oaxaca" }
+                if ModoCaptura.pantalla == "editar", idExterno.isEmpty { idExterno = "PR-0142"; entidad = "Oaxaca" }
             }
             #endif
         }
@@ -115,8 +120,18 @@ struct EditarDatosView: View {
     }
 }
 
-/// Nombre legible de un campo de la paciente (bitácora y conflictos).
+/// Nombre legible de un campo (bitácora, conflictos y lo que el servidor no aceptó).
+@MainActor
 enum CampoPaciente {
+    /// Cómo le dice la organización a su número. Lo pone `Sincronizador` al cargarla.
+    static var idExterno = Organizacion.neutra.etiquetas.idExterno
+
+    /// Para ir a media frase: solo se baja la primera letra, y la etiqueta de la organización se queda como es.
+    static func enFrase(_ k: String) -> String {
+        let n = nombre(k)
+        return k == "idExterno" ? n : n.prefix(1).lowercased() + n.dropFirst()
+    }
+
     static func nombre(_ k: String) -> String {
         switch k {
         case "nombre": "Nombre"
@@ -127,7 +142,22 @@ enum CampoPaciente {
         case "comunidad": "Comunidad"
         case "municipio": "Municipio"
         case "entidadNacimiento": "Entidad de nacimiento"
-        case "idEira": "ID EIRA"
+        case "idExterno", "idEira": idExterno   // la bitácora de antes del protocolo 1 trae el nombre viejo
+        case "edadEn": "Fecha de la edad"
+        case "folio": "Folio"
+        case "fecha": "Fecha"
+        case "tipo": "Tipo"
+        case "resultado": "Resultado"
+        case "clasificacion": "Clasificación"
+        case "conducta": "Conducta"
+        case "nota": "Nota"
+        case "motivo": "Motivo"
+        case "estado": "Estado"
+        case "jornada": "Jornada"
+        case "etapa": "Etapa"
+        case "registradoPor", "registradaPor", "creadaPor": "Quién registró"
+        case "version": "Versión del texto"
+        case "aceptado": "Fecha de la firma"
         default: k
         }
     }

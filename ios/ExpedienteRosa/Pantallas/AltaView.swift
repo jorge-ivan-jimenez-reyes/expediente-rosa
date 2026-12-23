@@ -1,5 +1,4 @@
 import SwiftUI
-import PencilKit
 
 /// Alta con consentimiento firmado. Sin firma no se guarda (LFPDPPP 2025: datos de
 /// salud piden consentimiento expreso y por escrito).
@@ -10,12 +9,17 @@ struct AltaView: View {
     @Environment(Sincronizador.self) private var sync
     @Environment(\.dismiss) private var cerrar
     @State private var datos = DatosAlta()
-    @State private var lienzo = PKCanvasView()
+    @State private var firma: FirmaCapturada?
+    /// El texto que se le muestra a esta paciente. No cambia aunque a media captura se baje una versión nueva.
+    @State private var texto: TextoConsentimiento?
     @State private var guardada = false
     @State private var error: String?
     @State private var avisos = 0
 
-    private var faltan: [String] { datos.faltan }
+    private var faltan: [String] {
+        datos.faltan + (texto == nil ? [Self.faltaTexto] : firma == nil ? ["firma"] : [])
+    }
+    private static let faltaTexto = "texto de consentimiento"
     private var listo: Bool { faltan.isEmpty }
 
     var body: some View {
@@ -37,7 +41,11 @@ struct AltaView: View {
                         }
                         Renglon {
                             CampoTexto(titulo: "Comunidad", texto: $datos.comunidad)
-                            CampoTexto(titulo: "Municipio", texto: $datos.municipio)
+                            if datos.formulario.municipio != .oculto { CampoTexto(titulo: "Municipio", texto: $datos.municipio) }
+                        }
+                        if datos.formulario.entidadNacimiento != .oculto { SelectorEntidad(titulo: "Entidad de nacimiento", entidad: $datos.entidad) }
+                        if datos.formulario.idExterno != .oculto {
+                            CampoTexto(titulo: sync.organizacion.etiquetas.idExterno, texto: $datos.idExterno, mayusculas: true)
                         }
                         Toggle("Sabe su fecha de nacimiento", isOn: $datos.sabeFecha.animation(Tema.resorte))
                             .font(.cuerpo)
@@ -61,11 +69,11 @@ struct AltaView: View {
                     .id("datos")
 
                     Tarjeta {
-                        Text("Consentimiento").font(.seccion)
-                        Text(Consentimiento.texto)
-                            .font(.cuerpo)
-                            .foregroundStyle(Tema.secundario)
-                        firma
+                        ConsentimientoYFirma(texto: texto, firma: $firma) {
+                            await sync.bajarOrganizacion()
+                            texto = sync.organizacion.consentimiento
+                            datos.formulario = sync.organizacion.formulario
+                        }
                     }
                     .id("firma")
 
@@ -107,55 +115,26 @@ struct AltaView: View {
             .sensoryFeedback(.success, trigger: guardada)
           }
         }
-        .onAppear { datos = DatosAlta(inicial) }
-    }
-
-    private var firma: some View {
-        VStack(alignment: .trailing, spacing: Tema.Espacio.s) {
-            ZStack(alignment: .bottomLeading) {
-                LienzoFirma(lienzo: $lienzo, hayFirma: $datos.hayFirma)
-                    .frame(height: 160)
-                    .background(Tema.campo, in: .rect(cornerRadius: Tema.Radio.campo))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: Tema.Radio.campo)
-                            .strokeBorder(datos.hayFirma ? Tema.rosa : Tema.secundario.opacity(0.5),
-                                          style: StrokeStyle(lineWidth: 1.5, dash: datos.hayFirma ? [] : [6]))
-                    }
-                if !datos.hayFirma {
-                    Text("Firma de la paciente")
-                        .font(.nota).foregroundStyle(Tema.secundario)
-                        .padding(Tema.Espacio.m)
-                        .allowsHitTesting(false)
-                }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(datos.hayFirma ? "Firma capturada" : "Espacio para la firma de la paciente")
-            if datos.hayFirma {
-                Button("Borrar firma", systemImage: "arrow.uturn.backward") {
-                    lienzo.drawing = PKDrawing(); datos.hayFirma = false
-                }
-                .font(.nota)
-                .frame(minHeight: Tema.toque)
-                .tint(Tema.rosa)
-            }
+        .onAppear {
+            datos = DatosAlta(inicial, formulario: sync.organizacion.formulario)
+            texto = sync.organizacion.consentimiento
         }
-        .animation(Tema.resorte, value: datos.hayFirma)
     }
 
     private func irAFalta(_ lector: ScrollViewProxy) {
         avisos += 1
-        let destino = faltan.contains("firma") && faltan.count == 1 ? "firma" : "datos"
-        withAnimation(Tema.resorte) { lector.scrollTo(destino, anchor: destino == "firma" ? .bottom : .top) }
+        let destino = datos.faltan.isEmpty ? "firma" : "datos"
+        withAnimation(Tema.resorte) { lector.scrollTo(destino, anchor: .top) }
     }
 
     /// Solo es la posición inicial de la rueda; no se guarda hasta que la muevan.
     private static let dondeEmpiezaLaRueda = Calendar.current.date(byAdding: .year, value: -40, to: .now)!
 
     private func guardar() {
-        guard listo else { return }
+        guard listo, let firma, let texto else { return }
         let p = datos.paciente
         do {
-            let nueva = try sync.repositorio.alta(p, firma: lienzo.drawing.dataRepresentation())
+            let nueva = try sync.repositorio.alta(p, firma: firma, texto: texto)
             withAnimation(Tema.resorteLogro) { guardada = true }
             Task {
                 try? await Task.sleep(for: .milliseconds(900))
@@ -169,25 +148,28 @@ struct AltaView: View {
 
 /// Lo escrito en el alta. Empieza vacío: un valor puesto por la app se guardaría como si lo hubiera dicho la paciente.
 struct DatosAlta: Equatable {
-    var nombre = "", paterno = "", materno = "", comunidad = "", municipio = ""
+    var nombre = "", paterno = "", materno = "", comunidad = "", municipio = "", entidad = "", idExterno = ""
     var edad = ""
     var sabeFecha = false
     var nacimiento: Date?
-    var hayFirma = false
+    /// Qué campos pide la organización.
+    var formulario = Formulario()
 
     static let edades = 12...110
 
     init() {}
 
-    init(_ p: NuevaPaciente) {
+    init(_ p: NuevaPaciente, formulario: Formulario = Formulario()) {
+        self.formulario = formulario
         nombre = p.nombre; paterno = p.apellidoPaterno; materno = p.apellidoMaterno ?? ""
         comunidad = p.comunidad; municipio = p.municipio ?? ""
+        entidad = p.entidadNacimiento ?? ""; idExterno = p.idExterno ?? ""
         edad = p.edad.map(String.init) ?? ""
         nacimiento = p.nacimiento.flatMap(FechasIA.fecha)
         sabeFecha = nacimiento != nil
     }
 
-    var faltan: [String] {
+    @MainActor var faltan: [String] {
         var f: [String] = []
         if nombre.limpio.isEmpty { f.append("nombre") }
         if paterno.limpio.isEmpty { f.append("apellido paterno") }
@@ -197,48 +179,22 @@ struct DatosAlta: Equatable {
         } else if !(Int(edad.limpio).map(Self.edades.contains) ?? false) {
             f.append("edad")
         }
-        if !hayFirma { f.append("firma") }
+        for (campo, regla, valor) in [("municipio", formulario.municipio, municipio), ("entidadNacimiento", formulario.entidadNacimiento, entidad),
+                                      ("idExterno", formulario.idExterno, idExterno)] where regla == .obligatorio && valor.limpio.isEmpty {
+            f.append(CampoPaciente.enFrase(campo))
+        }
         return f
     }
 
     var paciente: NuevaPaciente {
         NuevaPaciente(nombre: nombre.limpio, apellidoPaterno: paterno.limpio, apellidoMaterno: materno.limpio.nilSiVacio,
                       nacimiento: sabeFecha ? nacimiento.map(FechasIA.texto) : nil, edad: sabeFecha ? nil : Int(edad.limpio),
-                      comunidad: comunidad.limpio, municipio: municipio.limpio.nilSiVacio)
+                      comunidad: comunidad.limpio, municipio: visible(municipio, formulario.municipio),
+                      entidadNacimiento: visible(entidad, formulario.entidadNacimiento), idExterno: visible(idExterno, formulario.idExterno))
     }
-}
 
-enum Consentimiento {
-    static let texto = """
-    Acepto que EIRA Movimiento Rosa registre mi nombre, edad, comunidad y los estudios que me hagan, \
-    para reconocerme en mis siguientes visitas y darme seguimiento. Mis datos no se comparten con nadie \
-    fuera del programa. Puedo pedir verlos, corregirlos o borrarlos cuando quiera.
-    """
-}
-
-/// Lienzo de PencilKit para la firma con el dedo.
-struct LienzoFirma: UIViewRepresentable {
-    @Binding var lienzo: PKCanvasView
-    @Binding var hayFirma: Bool
-
-    func makeUIView(context: Context) -> PKCanvasView {
-        lienzo.drawingPolicy = .anyInput
-        lienzo.tool = PKInkingTool(.pen, color: .label, width: 3)
-        lienzo.backgroundColor = .clear
-        lienzo.delegate = context.coordinator
-        return lienzo
-    }
-    func updateUIView(_ uiView: PKCanvasView, context: Context) {}
-    func makeCoordinator() -> Coordinador { Coordinador(hayFirma: $hayFirma) }
-
-    final class Coordinador: NSObject, PKCanvasViewDelegate {
-        var hayFirma: Binding<Bool>
-        init(hayFirma: Binding<Bool>) { self.hayFirma = hayFirma }
-        func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-            let firmo = !canvasView.drawing.strokes.isEmpty
-            if hayFirma.wrappedValue != firmo { hayFirma.wrappedValue = firmo }
-        }
-    }
+    /// Un campo oculto no se manda aunque venga de una hoja escaneada: nadie lo revisó.
+    private func visible(_ texto: String, _ regla: Formulario.Campo) -> String? { regla == .oculto ? nil : texto.limpio.nilSiVacio }
 }
 
 /// Confirmación al guardar. Es un logro: aquí sí hay rebote.

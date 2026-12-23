@@ -34,7 +34,7 @@ enum ErrorInteligencia: Error, LocalizedError {
 /// Todo es opcional: si el modelo no está (simulador, iPhone sin Apple Intelligence,
 /// o sin español), las funciones devuelven nil y la UI sigue sin las líneas del modelo.
 enum Inteligencia {
-    private static let log = Logger(subsystem: "org.eira.expedienterosa", category: "Inteligencia")
+    private static let log = Logger(subsystem: Config.identificador, category: "Inteligencia")
 
     /// Mismo modelo del sistema, con la guardrail pensada para transformar texto que da el usuario
     /// (resumir, extraer). Los datos de salud de una hoja disparan menos falsos positivos así.
@@ -92,7 +92,7 @@ enum Inteligencia {
         var hoja = HojaLeida(textoCrudo: texto, paciente: nil, estudios: [])
         guard !TextoIA.limpio(texto).isEmpty else { return hoja }
         guard disponible else {
-            hoja.paciente = RevisionHoja.pacienteSinModelo(texto)   // sin modelo: reglas del formato de EIRA
+            hoja.paciente = RevisionHoja.pacienteSinModelo(texto)   // sin modelo: reglas de los formatos conocidos
             return hoja
         }
         let sesion = LanguageModelSession(model: modelo, instructions: """
@@ -124,7 +124,7 @@ enum Inteligencia {
     static func explicar(_ c: Candidata, para q: NuevaPaciente) async -> String? {
         let p = c.paciente
         let guardada = NuevaPaciente(nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno,
-                                     nacimiento: p.nacimiento, edad: p.edad, comunidad: p.comunidad, municipio: p.municipio)
+                                     nacimiento: p.nacimiento, edad: p.edadActual, comunidad: p.comunidad, municipio: p.municipio)
         return await explicar(buscada: q, candidata: guardada, puntaje: c.puntaje, razones: c.razones)
     }
 

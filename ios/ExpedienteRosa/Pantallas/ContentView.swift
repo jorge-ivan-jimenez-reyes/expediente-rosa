@@ -15,14 +15,21 @@ struct ContentView: View {
         // ProgressView chico y un overlay tomaría su tamaño.
         ZStack {
             principal.frame(maxWidth: .infinity, maxHeight: .infinity)
-            if arrancando { Arranque { arrancando = false } }
+            if arrancando { Arranque(organizacion: organizacion) { arrancando = false } }
         }
+    }
+
+    private var organizacion: Organizacion {
+        #if DEBUG
+        if VarianteCaptura.actual == .arranque { return .demo }
+        #endif
+        return sync?.organizacion ?? .neutra
     }
 
     @ViewBuilder private var principal: some View {
         #if DEBUG
         if ModoCaptura.pantalla != nil {
-            RaizCaptura()
+            if VarianteCaptura.actual == nil { RaizCaptura() } else { RaizVariante() }
         } else {
             raiz
         }
@@ -57,6 +64,7 @@ struct ContentView: View {
             }
             Inteligencia.precalentar()
             ExpedienteRosaApp.programarJornadas()
+            await sync?.bajarOrganizacion()   // no pide sesión: el nombre y el texto quedan listos antes de entrar
         }
         .alert("No se pudo borrar lo que ya se mandó", isPresented: $quedoSinBorrar) {
             Button("Entendido") {}
@@ -100,6 +108,9 @@ struct Pestanas: View {
                 aviso("\(sync.pendientes) sin mandar. Ver por qué", icono: "exclamationmark.triangle.fill") { pestana = "jornada" }
             }
         }
+        .alert("Aviso del servidor", isPresented: Binding { sync.aviso != nil } set: { if !$0 { sync.aviso = nil } }) {
+            Button("Entendido") {}
+        } message: { Text(sync.aviso ?? "") }
         .animation(Tema.resorte, value: sync.necesitaEntrar)
         .animation(Tema.resorte, value: sync.colaAtorada)
         .sheet(isPresented: $reentrar) {

@@ -56,7 +56,7 @@ enum LecturaEstudio {
         if !enMismo.isEmpty { partes.append(enMismo) }
         for l in lineas[(i + 1)...] {
             let p = RevisionHoja.plegar(l)
-            if p.hasPrefix("contacto") || p.contains("eiraac") || p.contains("sello") { break }
+            if p.hasPrefix("contacto") || p.contains("@") || p.contains("www") || p.contains("sello") { break }
             if !l.isEmpty { partes.append(l) }
         }
         let n = partes.joined(separator: " ")
