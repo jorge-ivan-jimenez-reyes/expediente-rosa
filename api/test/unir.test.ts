@@ -699,13 +699,13 @@ describe('GET /decisiones', () => {
 
     expect(await mandar(vieja, municipio)).toEqual({ status: 409, error: expect.any(String), epoca: 'restaurada' });
     expect(await otro.hgetall(`paciente:${p.id}`)).toEqual(antes);
-    expect(bitacora).toBeGreaterThan(0);
     expect(await otro.xlen('eventos')).toBe(bitacora);
     expect(await otro.zcard('conflictos')).toBe(0);
 
     const r = await mandar('restaurada', alta(p), apellido, municipio);
     expect(r.resultados.map((x: any) => x.estado)).toEqual(['repetido', 'aplicado', 'aplicado']);
     expect(await otro.zcard('conflictos')).toBe(0);
+    expect(await otro.xlen('eventos')).toBeGreaterThan(bitacora); // la cuenta de arriba sí ve las correcciones
   });
 
   it('uniones cruzadas con estudios y correcciones entrando: nada se pierde ni se repite, y cada decisión tiene su renglón', async () => {
