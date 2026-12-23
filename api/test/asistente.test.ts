@@ -1,6 +1,6 @@
 // Asistente de coordinación: armado del contexto (puro) y la ruta en modo sin modelo.
 // La ruta usa Valkey real en la DB 10 (se limpia) y un binario que no existe.
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { armar, interpretar, revisar, LIMITE_CONTEXTO, type Fuente } from '../src/asistente';
 import { comoRol } from './ayuda';
@@ -130,6 +130,7 @@ describe('POST /api/asistente sin modelo', async () => {
   beforeAll(async () => {
     expect(process.env.VALKEY_URL).toMatch(/\/10$/); // nunca borrar la DB de la demo
     await valkey.flushdb();
+    vi.setSystemTime(AHORA); // los plazos de seguimiento se cuentan desde hoy
     const eventos = [
       { llave: randomUUID(), tipo: 'alta', paciente: { id: pid, folio: 'T-001', nombre: 'Eulalia', apellidoPaterno: 'García', comunidad: 'Tuxpan', consentimiento: '2026-11-21', creadaPor: 'enf-1', creada: '2026-11-21' } },
       { llave: randomUUID(), tipo: 'estudio', estudio: { id: randomUUID(), pacienteId: pid, tipo: 'mastografia', fecha: '2026-11-21', resultado: 'anormal', clasificacion: 'BI-RADS 4', registradoPor: 'med-1' } },
@@ -137,7 +138,7 @@ describe('POST /api/asistente sin modelo', async () => {
     const r = await app.request('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dispositivo: 'test', eventos }) });
     expect(r.status).toBe(200);
   });
-  afterAll(async () => { await valkey.flushdb(); await cerrar(); });
+  afterAll(async () => { vi.useRealTimers(); await valkey.flushdb(); await cerrar(); });
 
   const preguntar = (cuerpo: object) => app.request('/api/asistente', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(cuerpo) });
 
