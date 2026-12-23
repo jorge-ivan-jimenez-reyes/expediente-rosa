@@ -252,6 +252,38 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(lista?.count, 10)
     }
 
+    /// Enfermería no recibe el resultado, pero sí tiene que poder saber si el estudio está: con eso se revisa el recibo.
+    func testElReciboSeRevisaConLoQueEnfermeriaPuedeVerDeLaAPI() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["API_PRUEBAS"] == nil, "sin API_PRUEBAS")
+        let d = UserDefaults.standard, antes = ["login", "nombre", "rol"].map { ($0, d.object(forKey: $0)) }
+        defer { for (k, v) in antes { d.set(v, forKey: k) } }
+        let entra = { (login: String, rol: Rol) in d.set(login, forKey: "login"); d.set(login, forKey: "nombre"); d.set(rol.rawValue, forKey: "rol") }
+        let ctx = try nuevoContexto()
+        entra("medica", .medico)
+        try await entrarAlReal()
+        let s = Sincronizador(contexto: ctx, api: real, autor: "tel-recibo", vigilarRed: false)
+        let p = try s.repositorio.alta(NuevaPaciente(nombre: "Eufrosina", apellidoPaterno: "Prueba", edad: 51, comunidad: "Prueba-XCTest-\(UUID().uuidString.prefix(6))"), firma: firma, texto: .demo)
+        let e = try s.repositorio.agregarEstudio(NuevoEstudio(tipo: .mastografia, resultado: .anormal, clasificacion: "BI-RADS 4"), a: p)
+
+        entra("enfermera", .enfermeria)
+        let token = try await real.entrar(usuario: "enfermera", contrasena: ProcessInfo.processInfo.environment["CLAVE_PRUEBAS"] ?? "demo-rosa-2026").token
+        s.api.token = { token }
+        try await s.sincronizar()
+        let recibo = try XCTUnwrap(try ctx.fetch(FetchDescriptor<ReciboEstudio>()).first)
+        XCTAssertEqual(recibo.id, e.id)
+
+        // Como si el servidor se hubiera restaurado: a uno lo tiene y al otro no.
+        let otro = ReciboEstudio(de: EstudioDTO(id: UUID().uuidString, pacienteId: p.id, tipo: "papanicolaou", fecha: ISO.texto(.now), resultado: nil,
+                                                nota: nil, registradoPor: "medica"), paciente: "Eufrosina Prueba", fecha: .now)
+        ctx.insert(otro)
+        try XCTUnwrap(try ctx.fetch(FetchDescriptor<EstadoSync>()).first).epoca = "otra"
+        try ctx.save()
+        try await s.sincronizar()
+        XCTAssertNil(s.fallaDecisiones)
+        XCTAssertEqual(s.perdidos.map(\.id), [otro.id])
+        XCTAssertFalse(recibo.porRevisar)
+    }
+
     /// El servidor vuelve a un respaldo anterior a una captura ya confirmada: el teléfono la manda de nuevo y queda una sola vez.
     /// Regresa la base de `VALKEY_PRUEBAS` (host:puerto) con un RDB real, así que solo va contra un Valkey desechable
     /// arrancado con `--save '' --enable-debug-command yes`.
