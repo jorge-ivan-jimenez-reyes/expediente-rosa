@@ -1,30 +1,62 @@
 # Android
 
-Todavía no hay una app de Android que se pueda instalar. En Android se usará la PWA.
+App nativa en Kotlin, Jetpack Compose y Material 3. Hace lo mismo que la de iPhone en campo: entrar, bajar la comunidad, buscar, dar de alta con consentimiento y firma, registrar visitas y estudios, corregir datos, ver qué no se mandó y, para coordinación, revisar duplicados. Todo se guarda primero en el teléfono y se manda al volver la señal.
 
-Lo que hay es `nucleo/`, un módulo de Kotlin sin pantallas y sin SDK de Android, para que una app futura no empiece de cero:
+**No está lista para usarse con pacientes.** No se ha probado en un teléfono físico. Qué corre y qué no, abajo en «Probar».
 
-- `Coincidencias`: el mismo motor que `api/src/coincidencias.ts`. Pasa `contrato/casos-coincidencias.json` con los mismos números.
-- `Contrato`: los tipos de `POST /api/sync`, comprobados contra `contrato/ejemplos/` y `contrato/sync.schema.json`.
-- `ColaEventos`: la cola de lo capturado sin señal. Cada evento lleva su llave desde que se captura y solo se borra cuando el servidor lo confirma.
+| Módulo | Qué tiene |
+|---|---|
+| `nucleo/` | Las reglas, sin nada de Android: contrato, coincidencias, edad, captura, cola, cliente HTTP y sincronización. Se prueba en la JVM. |
+| `app/` | Room, Keystore, WorkManager y las pantallas. No repite reglas: si algo no necesita Android, va en `nucleo/`. |
 
-Faltan las pantallas, Room, el cliente HTTP, el inicio de sesión, la firma del consentimiento y WorkManager.
+## Cómo guarda y manda
 
-## Cuándo se construye la app
+- Cada captura queda junto con su evento en una transacción de Room (`Almacen` es la interfaz; `AlmacenRoom`, la de verdad).
+- La cola va en orden y solo suelta lo que el servidor confirmó por su nombre. Lo rechazado se queda, con su motivo, en Jornada y en el expediente. Un JSON dañado se aparta sin detener a los demás.
+- Lo confirmado se guarda 7 días: si el servidor restaura un respaldo (cambia `epoca`), se vuelve a mandar.
+- Al salir se borra del teléfono lo que ya está en el servidor. Lo que falta mandar se queda.
+- Una base dañada no se borra: la app lo dice y no deja capturar encima.
 
-Cuando se cumplan las dos: la organización que la va a usar trabaja con teléfonos Android, y la PWA falla en un equipo barato en modo avión durante una sesión de práctica.
+## Seguridad
+
+El token va cifrado con una llave del Keystore. Nada va a los respaldos de Google ni a otro teléfono. La pantalla no se puede capturar ni se ve en recientes. Solo HTTPS; la variante de desarrollo permite HTTP hacia la computadora y nada más. La base de datos **no** tiene cifrado propio: depende del cifrado del teléfono, así que tiene que tener bloqueo de pantalla (la app avisa si no).
+
+## Qué cambia por organización
+
+Nombre, logo, color, texto de consentimiento, campos del alta, tipos de estudio y estados salen de `GET /organizacion` y se guardan para usarlos sin señal. No hay nada de una organización en el código. Un color que no se lee bien no se usa. Sin texto de consentimiento no hay altas.
+
+## Compilar
+
+JDK 17 o más y el SDK de Android (plataforma 37.1, build-tools 37.0.0) en `ANDROID_HOME`. No hace falta Android Studio.
+
+```sh
+cd android
+./gradlew :app:assembleDebug -Prosa.api=http://10.0.2.2:8787/api   # 10.0.2.2: la computadora, desde el emulador
+./gradlew :app:assembleRelease -Prosa.api=https://servidor/api     # sin https no compila; sale sin firmar
+```
+
+`-Prosa.capturas` permite tomar capturas de pantalla en la variante de desarrollo.
 
 ## Probar
 
-Solo hace falta Docker:
+| Qué | Cómo | Necesita |
+|---|---|---|
+| Núcleo | `android/probar.sh` | Solo Docker |
+| Núcleo, Room, sincronización y pantallas | `./gradlew :nucleo:test :app:testDebugUnitTest` | SDK |
+| Camino real: modo avión, matar la app, volver la señal, llegó una sola vez | `android/probar-emulador.sh` | Emulador o teléfono, y una API de pruebas |
 
-```sh
-android/probar.sh
-```
+Las pruebas de pantallas dejan una captura de cada una en `app/build/capturas/`. `./gradlew :nucleo:servidorFalso` levanta un servidor que cumple el contrato en el puerto 8815, para usar la app a mano. Solo datos ficticios.
 
-La primera vez baja Gradle y las dependencias al volumen `rosa-gradle`. Para borrarlo: `docker volume rm rosa-gradle`.
+La primera vez, `probar.sh` baja Gradle al volumen `rosa-gradle`; se borra con `docker volume rm rosa-gradle`.
 
-## Cambiar un caso o el contrato
+## Falta
+
+- Escanear hojas con la cámara, dictado, resumen y explicación con IA, y en Revisión los conflictos, el seguimiento y la bitácora: están en el iPhone o en el panel.
+- Firma de la app para distribuirla.
+- La conducta que se propone al elegir BI-RADS o Bethesda es la misma que en el iPhone y necesita validación médica.
+
+## Cambiar un caso, el contrato o la base
 
 - Un caso nuevo de coincidencias va en `contrato/casos-coincidencias.json`. El puntaje es el que da TypeScript (`pnpm test` lo muestra al fallar). `defecto` marca un resultado conocido que está mal.
 - El contrato se cambia en `api/src/esquemas.ts` y se regenera con `pnpm contrato` dentro de `api/`.
+- Cambiar una tabla pide subir la versión de `Base` y escribir su migración. Nunca destructiva: hay capturas sin mandar.

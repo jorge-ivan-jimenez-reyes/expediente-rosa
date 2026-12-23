@@ -23,3 +23,20 @@ jobs:
         with:
           persist-credentials: false
       - run: android/probar.sh
+
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # El JDK y el SDK de Android ya vienen en la máquina; Gradle baja la plataforma que falte.
+      - run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      - run: ./gradlew --no-daemon --console=plain :app:testDebugUnitTest :app:lintDebug
+      # Las instrumentadas solo se compilan: aquí no hay emulador.
+      - run: ./gradlew --no-daemon --console=plain :app:assembleDebug :app:assembleDebugAndroidTest
+      - run: ./gradlew --no-daemon --console=plain :app:assembleRelease -Prosa.api=https://ejemplo.invalid/api

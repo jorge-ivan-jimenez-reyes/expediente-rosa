@@ -217,7 +217,7 @@ asistente/               binario Swift opcional con Foundation Models que redact
 api/scripts/seed.ts      carga de datos ficticios por POST /api/sync
 api/test/                pruebas (vitest)
 contrato/                casos de coincidencias, JSON Schema de /api/sync y ejemplos, para todos los clientes
-android/                 lógica en Kotlin para una futura app; todavía no hay app (ver android/README.md)
+android/                 app nativa en Kotlin y Compose, sin probar en teléfono físico (ver android/README.md)
 ios/project.yml          proyecto XcodeGen
 ios/ExpedienteRosa/      app: Modelo, Sync, Coincidencias, Inteligencia, Pantallas, Recursos
 ios/ExpedienteRosaTests/ pruebas XCTest
