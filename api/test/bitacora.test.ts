@@ -4,7 +4,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { comoRol } from './ayuda';
 
-process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_BITACORA ?? 'redis://localhost:6379/9';
+process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_BITACORA ?? new URL('/9', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
 const { default: raiz, valkey, cerrar } = await import('../src/index');
 const app = comoRol(raiz, valkey, 'enfermeria');
 

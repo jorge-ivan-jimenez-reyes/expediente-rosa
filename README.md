@@ -60,7 +60,7 @@ El recorrido completo está en [`docs/happy-path.md`](docs/happy-path.md).
 
 ```bash
 git clone https://github.com/jorge-ivan-jimenez-reyes/expediente-rosa.git && cd expediente-rosa
-docker compose up -d
+ORGANIZACION=eira docker compose up -d   # sin ORGANIZACION atiende una fundación de ejemplo
 curl http://localhost:8787/api/salud
 # {"ok":true,"valkey":"PONG","cifrado":false}
 ```
@@ -83,14 +83,16 @@ Para revisar a mano:
 
 ```bash
 TOKEN=$(curl -s -X POST localhost:8787/api/sesion -H 'content-type: application/json' \
-  -d '{"usuario":"coordinacion","contrasena":"demo-eira-2026"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+  -d '{"usuario":"coordinacion","contrasena":"demo-rosa-2026"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 curl -H "authorization: Bearer $TOKEN" http://localhost:8787/api/estadisticas
 curl -H "authorization: Bearer $TOKEN" 'http://localhost:8787/api/buscar?nombre=Eulalia&apellidoPaterno=Garsia&apellidoMaterno=Luna&edad=67'
 ```
 
 ### 3. Panel web
 
-Abre http://localhost:8787/panel. Entra con `coordinacion` (tablero, seguimiento y bitácora) o `patologia` (muestras por interpretar), contraseña `demo-eira-2026`. En la app de iPhone, `enfermera`, `medico` o `coordinacion` con la misma contraseña. El rol sale de la cuenta y su nombre queda en la bitácora.
+Nombre, logo, colores, etiquetas, formulario, consentimiento y plazos salen de un archivo de `panel/organizaciones`, sin tocar código: [docs/despliegue.md](docs/despliegue.md#la-organización). Los que vienen en el repo traen textos de consentimiento ficticios y reglas clínicas sin validar, y el panel lo avisa.
+
+Abre http://localhost:8787/panel. Entra con `coordinacion` (tablero, seguimiento, conflictos y bitácora) o `patologia` (muestras por interpretar), contraseña `demo-rosa-2026`. En la app de iPhone, `enfermera`, `medico` o `coordinacion` con la misma contraseña. El rol sale de la cuenta y su nombre queda en la bitácora.
 
 ### 4. App de iPhone
 
@@ -146,7 +148,7 @@ Para compilarlo hace falta una Mac con macOS 26 o posterior y Apple Intelligence
 ```bash
 cd asistente && swift build -c release
 # binario: asistente/.build/release/asistente (la API lo busca ahí; otra ruta: ASISTENTE_BIN)
-echo '{"pregunta":"¿Cuántas hay?","contexto":"RESPUESTA CALCULADA: 2 pacientes."}' | .build/release/asistente
+echo '{"pregunta":"¿Cuántas hay?","contexto":"RESPUESTA CALCULADA: 2 pacientes.","organizacion":"Fundación Ejemplo"}' | .build/release/asistente
 ```
 
 Compilarlo no lo activa. Hay que arrancar la API, fuera de Docker, con `ASISTENTE_MODELO=1`; con cualquier otro valor, o sin la variable, el binario no se ejecuta:
@@ -158,11 +160,20 @@ cd api && ASISTENTE_MODELO=1 pnpm start
 
 Al arrancar así, la API precalienta el modelo. La primera respuesta en frío puede tardar 20 a 30 s; las siguientes, de 2 a 8 s. Si está activado pero no hay Apple Intelligence o el binario falla, sale la redacción fija y el panel dice por qué.
 
-Para desplegarlo con el modelo hay dos caminos. El primero es una Mac en la oficina de coordinación con la API, Valkey y el binario; el panel se abre desde la red de la oficina. El segundo deja la API en la nube y el asistente en la Mac de coordinación: esa Mac corre su propia API apuntando al mismo Valkey (`VALKEY_URL`) y es la única que llama al modelo. En los dos casos los datos de salud solo se leen en una máquina de EIRA.
+`pnpm evaluar` mide el asistente con gente ficticia: preguntas con faltas de ortografía, folios que no existen, comunidades parecidas e instrucciones metidas en un nombre, y miles de redacciones dañadas a propósito, que deben descartarse todas. Con el modelo activado y el binario compilado, corre además el modelo real; `--ver` enseña lo que se descartó. El banco está en `api/test/banco-asistente.ts`.
+
+```bash
+cd api && pnpm evaluar
+ASISTENTE_MODELO=1 pnpm evaluar --ver
+```
+
+El 23-dic-2026, en una Mac con macOS 27.3.1, el modelo real redactó las 37 preguntas del banco: 2 salieron idénticas a la redacción fija y 35 se descartaron, entre ellas una que puso en San Martín Peras un vencido que no lo está. Hoy activarlo no cambia lo que se lee en el panel; solo agrega espera.
+
+Para desplegarlo con el modelo hay dos caminos. El primero es una Mac en la oficina de coordinación con la API, Valkey y el binario; el panel se abre desde la red de la oficina. El segundo deja la API en la nube y el asistente en la Mac de coordinación: esa Mac corre su propia API apuntando al mismo Valkey (`VALKEY_URL`) y es la única que llama al modelo. En los dos casos los datos de salud solo se leen en una máquina de la organización.
 
 ## Credenciales
 
-Las cuentas de la demo usan la contraseña pública `demo-eira-2026`; para una cuenta real, `pnpm usuario` en `api/` explica cómo crearla. No hay llaves de terceros porque la IA corre en el teléfono y, para el asistente, en la Mac de la API. Las variables de la API están en `.env.example` y los valores por defecto sirven para correrlo en local: `VALKEY_URL` (`redis://localhost:6379`) y `PORT` (`8787`). `ASISTENTE_MODELO` viene vacía: el modelo del asistente está apagado y solo `1` lo activa.
+Las cuentas de la demo usan la contraseña pública `demo-rosa-2026`; para una cuenta real, `pnpm usuario` en `api/` explica cómo crearla. No hay llaves de terceros porque la IA corre en el teléfono y, para el asistente, en la Mac de la API. Las variables de la API están en `.env.example` y los valores por defecto sirven para correrlo en local: `VALKEY_URL` (`redis://localhost:6379`) y `PORT` (`8787`). `ASISTENTE_MODELO` viene vacía: el modelo del asistente está apagado y solo `1` lo activa.
 
 `CLAVE_DATOS` es opcional: una llave de 32 bytes en base64 que cifra en reposo, con AES-256-GCM, la nota de cada estudio y el consentimiento. Sin ella la API guarda en claro y lo avisa en el log. `docker-compose.yml` la toma del ambiente o de `.env`, igual que `NODE_ENV` y `PROXY_CONFIANZA`. Para probar el cifrado, genera la llave una sola vez en `.env`, que Git ignora:
 
@@ -199,7 +210,8 @@ Todo va bajo `/api`. El detalle de cada respuesta está en [`SPEC.md`](SPEC.md#e
 | `GET /pacientes?comunidad=` · `GET /pacientes/:id` | «Bajar» antes de salir; una paciente con visitas y estudios |
 | `GET /buscar?nombre=&apellidoPaterno=&edad=&comunidad=` | Coincidencias con puntaje y razones (valkey-search o sets por bloque) |
 | `GET /duplicados` · `POST /duplicados/resolver` | Cola de posibles duplicados; unir o separar |
-| `GET /conflictos` · `POST /conflictos/:id/resolver` | Cambios hechos sobre una versión vieja de la ficha |
+| `GET /conflictos` · `POST /conflictos/:id/resolver` | Lo que chocó: cambios sobre una versión vieja, o el mismo registro con otro contenido |
+| `GET /decisiones` | Uniones y separaciones en orden, para los teléfonos |
 | `GET /seguimiento` · `POST /seguimiento/:id/atendido` | Anormales pendientes, vencidos primero; a enfermería, todo lo que falta avisar |
 | `GET /patologia` · `POST /estudios/:id/interpretacion` · `POST /estudios/:id/avisado` | Papanicolaous por interpretar, resultado Bethesda y aviso a la paciente |
 | `GET /resumen?estado=&comunidad=` | Personas, estudios y anormales por estado y comunidad |
@@ -217,7 +229,7 @@ asistente/               binario Swift opcional con Foundation Models que redact
 api/scripts/seed.ts      carga de datos ficticios por POST /api/sync
 api/test/                pruebas (vitest)
 contrato/                casos de coincidencias, JSON Schema de /api/sync y ejemplos, para todos los clientes
-android/                 lógica en Kotlin para una futura app; todavía no hay app (ver android/README.md)
+android/                 app nativa en Kotlin y Compose, sin probar en teléfono físico (ver android/README.md)
 ios/project.yml          proyecto XcodeGen
 ios/ExpedienteRosa/      app: Modelo, Sync, Coincidencias, Inteligencia, Pantallas, Recursos
 ios/ExpedienteRosaTests/ pruebas XCTest

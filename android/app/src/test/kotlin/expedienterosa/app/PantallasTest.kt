@@ -1,0 +1,404 @@
+package expedienterosa.app
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.view.WindowManager
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import expedienterosa.app.datos.Base
+import expedienterosa.nucleo.Campo
+import expedienterosa.nucleo.Colores
+import expedienterosa.nucleo.EstadoEvento
+import expedienterosa.nucleo.Etiquetas
+import expedienterosa.nucleo.Firma
+import expedienterosa.nucleo.Formulario
+import expedienterosa.nucleo.JsonContrato
+import expedienterosa.nucleo.NuevaPaciente
+import expedienterosa.nucleo.Organizacion
+import expedienterosa.nucleo.ParDuplicado
+import expedienterosa.nucleo.PacienteRemota
+import expedienterosa.nucleo.ServidorFalso
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowNetworkCapabilities
+import java.io.File
+
+/** Las pantallas de verdad sobre Room y un servidor HTTP. Deja una captura de cada una en `build/capturas`. */
+@RunWith(AndroidJUnit4::class)
+class PantallasTest {
+    @get:Rule val c = createEmptyComposeRule()
+    private val app = ApplicationProvider.getApplicationContext<AppDePrueba>()
+    private val servidor get() = app.servidor
+    private lateinit var pantalla: ActivityScenario<PantallaPrincipal>
+
+    @Before fun conSenal() {
+        val redes = app.getSystemService(ConnectivityManager::class.java)
+        val red = ShadowNetworkCapabilities.newInstance().also { shadowOf(it).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) }
+        shadowOf(redes).setNetworkCapabilities(redes.activeNetwork, red)
+    }
+
+    @After fun cerrar() {
+        if (::pantalla.isInitialized) pantalla.close()
+        app.reiniciar()
+        servidor.close()
+    }
+
+    // Ayudas
+
+    private fun abrir() { pantalla = ActivityScenario.launch(PantallaPrincipal::class.java) }
+    private fun esperar(texto: String) = hasta("no apareció «$texto»") { c.onAllNodesWithText(texto, substring = true).fetchSemanticsNodes().isNotEmpty() }
+    private fun hasta(que: String, listo: () -> Boolean) {
+        try {
+            c.waitUntil(que, 10_000) { c.waitForIdle(); listo() } // sin esto la pantalla no avanza mientras espera
+        } catch (e: ComposeTimeoutException) {
+            captura("falla")
+            throw e
+        }
+    }
+    private fun boton(texto: String) = c.onNode(hasText(texto) and hasClickAction() and !hasSetTextAction())
+    private fun tocar(texto: String) { esperar(texto); boton(texto).performClick() }
+    private fun campo(titulo: String) = c.onNode(hasText(titulo) and hasSetTextAction())
+    private fun ver(texto: String) = c.onAllNodesWithText(texto, substring = true).onFirst().assertExists()
+
+    private fun entrar(rol: String) {
+        abrir()
+        esperar("Usuario")
+        campo("Usuario").performTextInput("$rol-1")
+        campo("Contraseña").performTextInput("secreta")
+        tocar("Entrar")
+        esperar("Apellido paterno")
+    }
+
+    private fun captura(nombre: String) {
+        c.waitForIdle()
+        pantalla.onActivity { a ->
+            val v = a.window.decorView
+            val mapa = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888).also { v.draw(Canvas(it)) }
+            File("build/capturas").apply { mkdirs() }.resolve("$nombre.png").outputStream().use { mapa.compress(Bitmap.CompressFormat.PNG, 90, it) }
+        }
+    }
+
+    private fun firmar() {
+        c.onNodeWithContentDescription("Espacio para la firma de la paciente").performScrollTo().performTouchInput {
+            swipe(centerLeft.copy(x = width * 0.2f), center.copy(y = height * 0.3f), 300)
+            swipe(center.copy(y = height * 0.3f), centerRight.copy(x = width * 0.8f), 300)
+        }
+    }
+
+    private fun <T> enBase(b: () -> T): T = runBlocking(Dispatchers.IO) { b() }
+
+    /** Deja en el servidor una paciente con estudio, capturada desde otro lado. */
+    private fun sembrar(nombre: String = "María Guadalupe", paterno: String = "Hernández", comunidad: String = "San Ficticio"): String {
+        val id = "p-${servidor.pacientes.size + 1}"
+        servidor.aplicar(JsonContrato.decodeFromString("""{"llave":"alta-$id","tipo":"alta","paciente":{"id":"$id","folio":"ER-ABC23$id","nombre":"$nombre","apellidoPaterno":"$paterno","edad":52,"edadEn":"2025-11-01","comunidad":"$comunidad","consentimiento":"2025-11-01T10:00:00-06:00","creadaPor":"otra","creada":"2025-11-01T10:00:00-06:00"}}"""))
+        servidor.aplicar(JsonContrato.decodeFromString("""{"llave":"visita-$id","tipo":"visita","visita":{"id":"v-$id","pacienteId":"$id","fecha":"2025-11-01T10:00:00-06:00","comunidad":"$comunidad","registradaPor":"otra"}}"""))
+        servidor.aplicar(JsonContrato.decodeFromString("""{"llave":"estudio-$id","tipo":"estudio","estudio":{"id":"e-$id","pacienteId":"$id","tipo":"mastografia","fecha":"2025-11-01T10:00:00-06:00","resultado":"anormal","clasificacion":"BI-RADS 4","conducta":"referencia","registradoPor":"otra","visitaId":"v-$id","etapa":"interpretado"}}"""))
+        return id
+    }
+
+    private fun bajar(comunidad: String) {
+        tocar("Jornada")
+        esperar("Preparar jornada")
+        campo("Comunidad").performScrollTo().performTextReplacement(comunidad)
+        boton("Bajar").performScrollTo().performClick()
+        esperar("en el teléfono")
+    }
+
+    // Recorridos
+
+    @Test fun `enfermería baja la comunidad, da de alta con firma, registra la visita y sincroniza`() {
+        sembrar()
+        entrar("enfermeria")
+        captura("02-buscar-vacio")
+        bajar("San Ficticio")
+        captura("03-jornada")
+        tocar("Buscar")
+        esperar("Ya vinieron")
+        captura("04-ya-vinieron")
+        campo("Nombre").performTextInput("Rosa")
+        campo("Apellido paterno").performTextInput("Inventada")
+        campo("Edad").performTextInput("47")
+        tocar("Es nueva")
+        esperar("Falta: firma")
+        ver("Texto ficticio de prueba.")
+        firmar()
+        esperar("Guardar")
+        captura("05-alta-firmada")
+        tocar("Guardar")
+        esperar("Rosa Inventada")
+        tocar("Registrar visita")
+        esperar("Visita de hoy registrada")
+        boton("Visita de hoy registrada").assertIsNotEnabled()
+        captura("06-expediente-enfermeria")
+        c.onNodeWithContentDescription("Atrás").performClick()
+        tocar("Jornada")
+        esperar("registros por mandar")
+        tocar("Sincronizar")
+        hasta("no llegaron los 4 registros") { servidor.registros.size == 4 }
+        esperar("0")
+        val nueva = servidor.pacientes.values.single { it["apellidoPaterno"]!!.jsonPrimitive.content == "Inventada" }
+        assertEquals("San Ficticio", nueva["comunidad"]!!.jsonPrimitive.content)
+        assertEquals("2026-12-23", nueva["edadEn"]!!.jsonPrimitive.content)
+        assertTrue(servidor.registros.values.any { it["firma"]?.jsonObject?.get("trazos") != null })
+    }
+
+    @Test fun `reconoce a la que regresa y dice por qué, sin enseñar resultados a enfermería`() {
+        sembrar()
+        entrar("enfermeria")
+        bajar("San Ficticio")
+        tocar("Buscar")
+        campo("Nombre").performTextInput("Ma. Lupe")
+        campo("Apellido paterno").performTextInput("Hernandes")
+        esperar("Es ella")
+        ver("apellido paterno parecido")
+        captura("07-candidata")
+        tocar("Es ella")
+        esperar("Resultados: solo médico")
+        ver("Interpretado")
+        c.onNodeWithText("Anormal").assertDoesNotExist()
+        c.onNodeWithText("BI-RADS 4", substring = true).assertDoesNotExist()
+        c.onNodeWithText("Agregar estudio").assertDoesNotExist()
+    }
+
+    @Test fun `el médico ve el resultado y agrega un estudio`() {
+        sembrar()
+        entrar("medico")
+        bajar("San Ficticio")
+        tocar("Buscar")
+        tocar("Hernández, María Guadalupe")
+        esperar("BI-RADS 4 · Referencia")
+        ver("Anormal")
+        c.onNodeWithText("Registrar visita").assertDoesNotExist()
+        captura("08-expediente-medico")
+        tocar("Agregar estudio")
+        esperar("Falta: tipo")
+        c.onNode(hasText("Tipo") and !hasText("Falta: tipo")).performClick()
+        tocar("Mastografía")
+        c.onNode(hasText("Clasificación")).performClick()
+        tocar("BI-RADS 5")
+        esperar("Va a entrar a seguimiento: BI-RADS 5.")
+        captura("09-estudio")
+        tocar("Guardar")
+        esperar("23 de diciembre de 2026")
+        assertEquals(listOf("visita", "estudio"), enBase { app.telefono.almacen.eventos(EstadoEvento.PENDIENTE) }.map { it.tipo })
+    }
+
+    @Test fun `editar solo manda lo que cambió y no deja borrar`() {
+        val id = sembrar()
+        entrar("enfermeria")
+        bajar("San Ficticio")
+        tocar("Buscar")
+        tocar("Hernández, María Guadalupe")
+        tocar("Editar datos")
+        esperar("Apellido materno")
+        ver("Sin cambios")
+        campo("Nombre").performTextReplacement("")
+        esperar("Sin cambios")
+        campo("Nombre").performTextReplacement("Guadalupe")
+        captura("10-editar")
+        tocar("Guardar")
+        esperar("Guadalupe Hernández")
+        val evento = enBase { app.telefono.almacen.eventos(EstadoEvento.PENDIENTE) }.single().json
+        assertEquals("""{"nombre":"Guadalupe"}""", JsonContrato.parseToJsonElement(evento).jsonObject["actualizacion"]!!.jsonObject["campos"].toString())
+        assertTrue(id in evento)
+    }
+
+    @Test fun `coordinación une con confirmación y se entera si alguien decidió antes`() {
+        val a = sembrar("María", "Pérez")
+        val b = sembrar("Mariana", "Pérez")
+        fun remota(id: String) = JsonContrato.decodeFromJsonElement(PacienteRemota.serializer(), servidor.pacientes[id]!!)
+        servidor.pares += ParDuplicado("duplicado:1", 0.91, "nombre parecido, misma comunidad", remota(a), remota(b))
+        entrar("coordinacion")
+        tocar("Revisión")
+        esperar("¿Es la misma persona?")
+        captura("11-revision")
+        tocar("Unir")
+        esperar("¿Unir estos dos expedientes?")
+        c.onAllNodesWithText("Unir")[1].performClick()
+        esperar("Nada por revisar")
+        assertEquals(1, servidor.decisiones.size)
+
+        servidor.pares += ParDuplicado("duplicado:2", 0.9, "nombre parecido", remota(a), remota(b))
+        c.onNodeWithContentDescription("Actualizar").performClick()
+        esperar("¿Es la misma persona?")
+        servidor.enVezDe = { if (it.metodo == "POST" && it.ruta.startsWith("/duplicados")) { servidor.pares.clear(); 409 to """{"error":"Ya se habían unido."}""" } else null }
+        tocar("Son distintas")
+        esperar("Ya se habían unido. Vale la decisión que ya estaba en el servidor.")
+    }
+
+    @Test fun `revisión solo la ve coordinación`() {
+        entrar("enfermeria")
+        c.onNodeWithText("Revisión").assertDoesNotExist()
+    }
+
+    @Test fun `lo que el servidor no aceptó se ve con nombre y motivo, y se arregla`() {
+        entrar("enfermeria")
+        runBlocking {
+            app.telefono.capturar { alta(NuevaPaciente("Rosa", "Rechazada", edad = "40", comunidad = "San Ficticio"), ServidorFalso.ORGANIZACION, FIRMA) }
+        }
+        servidor.enVezDe = { p -> if (p.ruta == "/sync") 200 to respuestaQueRechaza(p.texto) else null }
+        tocar("Jornada")
+        tocar("Sincronizar")
+        esperar("1 registro no se pudo mandar")
+        ver("Rosa Rechazada · Alta")
+        ver("El servidor no aceptó el dato «nombre»")
+        captura("12-rechazado")
+    }
+
+    private fun respuestaQueRechaza(cuerpo: String): String {
+        val eventos = JsonContrato.parseToJsonElement(cuerpo).jsonObject["eventos"] as kotlinx.serialization.json.JsonArray
+        val r = eventos.joinToString(",") {
+            val llave = it.jsonObject["llave"]!!
+            if (it.jsonObject["tipo"]!!.jsonPrimitive.content == "alta") """{"llave":$llave,"estado":"rechazado","motivo":"dato-invalido:paciente.nombre","reintentable":false}"""
+            else """{"llave":$llave,"estado":"aplicado"}"""
+        }
+        return """{"protocolo":1,"epoca":"${servidor.epoca}","resultados":[$r],"posiblesDuplicados":[]}"""
+    }
+
+    @Test fun `salir avisa lo que falta mandar y no lo borra`() {
+        entrar("enfermeria")
+        servidor.enVezDe = { if (it.ruta == "/sync") 503 to "" else null }
+        runBlocking { app.telefono.capturar { alta(NuevaPaciente("Rosa", "Pendiente", edad = "40", comunidad = "C"), ServidorFalso.ORGANIZACION, FIRMA) } }
+        tocar("Jornada")
+        c.onNode(hasText("Salir") and hasClickAction()).performScrollTo().performClick()
+        esperar("2 registros sin mandar. Se quedan guardados")
+        c.onAllNodesWithText("Salir").fetchSemanticsNodes().size.let { c.onAllNodesWithText("Salir")[it - 1].performClick() }
+        esperar("Contraseña")
+        captura("01-entrar")
+        assertEquals(2, enBase { app.telefono.almacen.eventos(EstadoEvento.PENDIENTE) }.size)
+    }
+
+    @Test fun `la sesión vencida deja seguir capturando y se vuelve a entrar sin perder nada`() {
+        entrar("enfermeria")
+        servidor.sesiones.clear()
+        runBlocking { app.telefono.capturar { alta(NuevaPaciente("Rosa", "Pendiente", edad = "40", comunidad = "C"), ServidorFalso.ORGANIZACION, FIRMA) } }
+        tocar("Jornada")
+        tocar("Sincronizar")
+        esperar("La sesión ya no vale.")
+        captura("13-sesion-vencida")
+        tocar("Entrar")
+        esperar("Vuelve a entrar")
+        campo("Contraseña").performTextInput("x")
+        tocar("Entrar")
+        hasta("no llegó la paciente") { servidor.pacientes.size == 1 }
+    }
+
+    @Test fun `girar el teléfono no borra lo escrito ni la firma`() {
+        entrar("enfermeria")
+        campo("Nombre").performTextInput("Rosa")
+        campo("Apellido paterno").performTextInput("Girada")
+        tocar("Es nueva")
+        esperar("Falta: comunidad")
+        firmar()
+        pantalla.recreate()
+        esperar("Falta: comunidad, edad de 12 a 110")
+        c.onNodeWithContentDescription("Firma capturada").assertExists()
+        campo("Nombre").assertExists()
+        ver("Girada")
+        c.onNodeWithContentDescription("Atrás").performClick()
+        esperar("¿Salir sin guardar?")
+    }
+
+    @Test fun `la organización pone nombre, color, campos y texto, y se usan sin señal`() {
+        servidor.organizacion = JsonContrato.encodeToJsonElement(
+            Organizacion.serializer(),
+            ServidorFalso.ORGANIZACION.copy(
+                nombre = "Clínica Otra", colores = Colores("#1B4F8A", "#FFFFFF"), etiquetas = Etiquetas("CURP interna"), estudios = listOf("papanicolaou"),
+                formulario = Formulario(Campo.OCULTO, Campo.OPCIONAL, Campo.OBLIGATORIO),
+            ),
+        )
+        entrar("enfermeria")
+        c.waitForIdle()
+        pantalla.close()
+        servidor.close()
+        app.reiniciar()
+        abrir()
+        esperar("Clínica Otra")
+        campo("Nombre").performTextInput("Rosa")
+        campo("Apellido paterno").performTextInput("Sin Señal")
+        tocar("Es nueva")
+        esperar("CURP interna")
+        ver("Entidad de nacimiento (opcional)")
+        c.onNodeWithText("Municipio", substring = true).assertDoesNotExist()
+        captura("14-otra-organizacion")
+    }
+
+    @Test fun `una base dañada bloquea la captura y no se borra`() {
+        val archivo = app.getDatabasePath(Base.ARCHIVO).apply { parentFile!!.mkdirs(); writeBytes(ByteArray(8192) { 7 }) }
+        abrir()
+        esperar("No se pudo abrir lo guardado")
+        captura("15-almacen-cerrado")
+        c.onNodeWithText("Usuario").assertDoesNotExist()
+        assertEquals(8192, archivo.length())
+    }
+
+    @Test fun `la ventana no se puede capturar ni sale en recientes`() {
+        abrir()
+        pantalla.onActivity { assertTrue(it.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0) }
+    }
+
+    @Test fun `con letra al doble y modo oscuro la acción sigue a la vista`() {
+        RuntimeEnvironment.setFontScale(2f)
+        RuntimeEnvironment.setQualifiers("+night")
+        sembrar()
+        entrar("medico")
+        bajar("San Ficticio")
+        captura("16-jornada-grande-oscuro")
+        tocar("Buscar")
+        c.onNode(hasScrollAction()).assertExists()
+        c.onNode(hasText("Hernández, María Guadalupe")).performScrollTo().performClick()
+        esperar("Agregar estudio")
+        boton("Agregar estudio").assertIsDisplayed()
+        captura("17-expediente-grande-oscuro")
+    }
+
+    @Test fun `todo lo que se toca mide al menos 48 y dice qué es`() {
+        entrar("enfermeria")
+        for (seccion in listOf("Buscar", "Jornada")) {
+            tocar(seccion)
+            c.waitForIdle()
+            for (n in c.onAllNodes(hasClickAction()).fetchSemanticsNodes()) {
+                val dp = n.touchBoundsInRoot.height / n.layoutInfo.density.density
+                assertTrue("$seccion: ${n.config} mide $dp", dp >= 47.5f)
+                val dice = SemanticsMatcher("texto") { s -> SemanticsProperties.Text in s.config || SemanticsProperties.ContentDescription in s.config || SemanticsProperties.EditableText in s.config }
+                assertTrue("$seccion: sin nombre ${n.config}", dice.matches(n))
+            }
+        }
+    }
+
+    private companion object { val FIRMA = Firma.de("dedo", listOf(listOf(0.1f to 0.2f, 0.5f to 0.6f))) }
+}

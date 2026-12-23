@@ -17,6 +17,8 @@ data class DatosPaciente(
     /** AAAA-MM-DD */
     val nacimiento: String? = null,
     val edad: Int? = null,
+    /** Día en que tenía esa [edad]. Sin él se toma como la de hoy. */
+    val edadEn: String? = null,
     val comunidad: String? = null,
 )
 
@@ -92,7 +94,8 @@ object Coincidencias {
 
     /** `null` si no hay fecha ni edad, o si la fecha no empieza con un año. «0000-00-00» tampoco cuenta. */
     private fun anio(p: DatosPaciente, anioActual: Int): Int? =
-        if (!p.nacimiento.isNullOrEmpty()) p.nacimiento.take(4).trim().toIntOrNull()?.takeIf { it != 0 } else p.edad?.let { anioActual - it }
+        if (!p.nacimiento.isNullOrEmpty()) p.nacimiento.take(4).trim().toIntOrNull()?.takeIf { it != 0 }
+        else p.edad?.let { (p.edadEn?.take(4)?.toIntOrNull() ?: anioActual) - it }
 
     /** Solo se compara contra pacientes que comparten alguna llave. */
     fun llavesBloque(p: DatosPaciente, anioActual: Int): List<String> {
@@ -103,6 +106,12 @@ object Coincidencias {
             if (materno.isEmpty()) null else "am:${materno.take(4)}",
             anio(p, anioActual)?.let { "ap-anio:${paterno.take(3)}:$it" },
         )
+    }
+
+    /** Con las que se busca: también con los apellidos volteados, que es como los escribe quien los oye al revés. */
+    fun llavesBusqueda(p: DatosPaciente, anioActual: Int): List<String> {
+        val materno = p.apellidoMaterno?.ifEmpty { null } ?: return llavesBloque(p, anioActual)
+        return (llavesBloque(p, anioActual) + llavesBloque(p.copy(apellidoPaterno = materno, apellidoMaterno = p.apellidoPaterno), anioActual)).distinct()
     }
 
     private fun parecido(a: String, b: String): Double {
@@ -126,7 +135,7 @@ object Coincidencias {
 
         val anioA = anio(a, anioActual)
         val anioB = anio(b, anioActual)
-        if (!a.nacimiento.isNullOrEmpty() && a.nacimiento == b.nacimiento) {
+        if (anioA != null && !a.nacimiento.isNullOrEmpty() && a.nacimiento == b.nacimiento) {
             puntaje += 0.15
             razones += "misma fecha de nacimiento"
         } else if (anioA != null && anioB != null) {
@@ -144,4 +153,19 @@ object Coincidencias {
         }
         return ResultadoCoincidencia(puntaje.coerceIn(0.0, 1.0), razones)
     }
+
+    /** Las de [fichas] que podrían ser la misma persona, la más parecida primero. Igual que `buscarCandidatas` en la API. */
+    fun buscar(q: DatosPaciente, fichas: List<Ficha>, anioActual: Int, umbral: Double = UMBRAL_POSIBLE): List<Candidata> {
+        val llaves = llavesBusqueda(q, anioActual).toSet()
+        return fichas.mapNotNull { f ->
+            val otra = f.paciente.paraComparar()
+            if (llavesBloque(otra, anioActual).none { it in llaves }) return@mapNotNull null
+            val r = comparar(q, otra, anioActual)
+            if (r.puntaje >= umbral) Candidata(f, r.puntaje, r.razones) else null
+        }.sortedByDescending { it.puntaje }
+    }
 }
+
+data class Candidata(val ficha: Ficha, val puntaje: Double, val razones: List<String>)
+
+fun Paciente.paraComparar() = DatosPaciente(nombre, apellidoPaterno, apellidoMaterno, nacimiento, edad, edadEn, comunidad)

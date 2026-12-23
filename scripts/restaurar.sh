@@ -3,6 +3,8 @@
 #   scripts/restaurar.sh --llave ARCHIVO [--reemplazar] RESPALDO.rdb.age
 # Carga y revisa el respaldo en un Valkey aparte antes de detener nada. Si algo no cuadra, la
 # base queda como estaba. Con --reemplazar, la base anterior se aparta; no se borra.
+# Un respaldo trae las sesiones, bajas y contraseñas de ese día: aquí se cierran todas las sesiones
+# y se suspenden todas las cuentas, antes de que la API pueda leer la base. Se reactivan con usuario.js.
 set -euo pipefail
 source "$(dirname "$0")/respaldo-comun.sh"
 en_datos() { dc run --rm --no-deps -T --entrypoint sh valkey "$@"; }
@@ -37,19 +39,38 @@ dc run --rm -T --user "$(id -u):$(id -g)" -v "$LLAVE:/llave:ro" age -d -i /llave
 
 # Valkey con appendonly ignora un dump.rdb suelto y arrancaría vacío. Por eso se carga sin AOF,
 # se activa y se guarda el AOF ya escrito. Imprime las cuentas y un valor cifrado de muestra.
-REVISION=$(en_datos -s <<'SH'
+# Antes de escribir ese AOF se cierra lo que el respaldo revive: así no hay un momento en que la base
+# restaurada sirva para entrar, aunque este script se corte o alguien prenda la API a mano.
+REVISION=$(en_datos -s "$(openssl rand -hex 16)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" <<'SH'
 set -eu
 cd /data/restaurando
 cli() { valkey-cli -s /run/valkey/restaurar.sock "$@" | tr -d '\r'; }
 valkey-server --port 0 --unixsocket /run/valkey/restaurar.sock --dir "$PWD" --save '' --appendonly no --logfile "$PWD/log" &
 until [ "$(cli ping 2>/dev/null)" = PONG ]; do kill -0 $! 2>/dev/null || { tail -5 log >&2; exit 1; }; sleep 0.2; done
+# Sin `generacion` tampoco entra una versión de la API que no conozca `suspendida`. La época nueva les
+# dice a los teléfonos que esta base no tiene lo que mandaron después del respaldo.
+cli eval "local c,n='0',0 repeat local r=redis.call('SCAN',c,'COUNT',1000) c=r[1]
+  for _,k in ipairs(r[2]) do
+    if k:sub(1,7)=='sesion:' or k:sub(1,12)=='dispositivo:' then redis.call('DEL',k)
+    elseif k:sub(1,8)=='usuario:' then redis.call('HSET',k,'suspendida',ARGV[2]) redis.call('HDEL',k,'generacion') end
+  end until c=='0'
+  redis.call('SET','epoca',ARGV[1])
+  repeat local r=redis.call('SCAN',c,'COUNT',1000) c=r[1]
+  for _,k in ipairs(r[2]) do
+    if k:sub(1,7)=='sesion:' or k:sub(1,12)=='dispositivo:' then return 'quedó una sesión' end
+    if k:sub(1,8)=='usuario:' and redis.call('HEXISTS',k,'suspendida')==1 and redis.call('HEXISTS',k,'generacion')==0 then n=n+1
+    elseif k:sub(1,8)=='usuario:' then return 'quedó una cuenta activa' end
+  end until c=='0'
+  return 'cerrado '..n" 0 "$1" "$2"
 cli config set appendonly yes >/dev/null
 while cli info persistence | grep -qE '^aof_rewrite_(in_progress|scheduled):1'; do sleep 0.2; done
 cli info persistence | grep -q '^aof_last_bgrewrite_status:ok' || { tail -5 log >&2; exit 1; }
 cli info keyspace
-cli eval "local c='0' repeat local r=redis.call('SCAN',c,'COUNT',1000,'TYPE','hash') c=r[1]
-  for _,k in ipairs(r[2]) do for _,x in ipairs(redis.call('HVALS',k)) do if x:sub(1,7)=='enc:v1:' then return 'muestra '..x end end end
-  until c=='0' return ''" 0
+cli eval "local t=redis.call('GET','migracion:llave') if t then return 'muestra '..t end
+  local n=0 local vistas={} local b='[%w+/]' local forma='enc:v1:'..b:rep(16)..':'..b:rep(22)..'==:'..b..'*=*'
+  for _,tipo in ipairs({'hash','list'}) do local c='0' repeat local r=redis.call('SCAN',c,'COUNT',1000,'TYPE',tipo) c=r[1]
+  for _,k in ipairs(r[2]) do for _,x in ipairs(tipo=='hash' and redis.call('HVALS',k) or redis.call('LRANGE',k,0,-1)) do
+  for m in x:gmatch(forma) do if #m<20000 then n=n+1 vistas[n]='muestra '..m if n==200 then return vistas end end end end end until c=='0' end return vistas" 0
 cli shutdown nosave
 wait
 rm dump.rdb log
@@ -57,15 +78,24 @@ SH
 ) || falla "Valkey no pudo cargar el respaldo"
 ESPERADAS=$(cuentas <<<"$REVISION")
 MUESTRA=$(sed -n 's/^muestra //p' <<<"$REVISION")
+SUSPENDIDAS=$(sed -n 's/^cerrado \([0-9]*\)$/\1/p' <<<"$REVISION")
+[[ -n "$SUSPENDIDAS" ]] || falla "no se pudieron cerrar las sesiones y cuentas del respaldo"
 
 # Una máquina nueva nace con otra CLAVE_DATOS. Con ella, la API mostraría las notas como
 # ilegibles y guardaría las nuevas con la llave equivocada.
 if [[ -n "$MUESTRA" ]]; then
-  dc run --rm --no-deps -T -e MUESTRA="$MUESTRA" --entrypoint node api --input-type=module -e '
+  # Una base vieja puede mezclar llaves: hasta 200 muestras, y tiene que abrir al menos la mitad, como al arrancar la API.
+  dc run --rm --no-deps -T --entrypoint node api --input-type=module -e '
     import { createDecipheriv } from "node:crypto";
-    const [iv, tag, datos] = process.env.MUESTRA.slice(7).split(":").map((x) => Buffer.from(x, "base64"));
+    import { readFileSync } from "node:fs";
+    let cerrados = 0;
+    const muestras = readFileSync(0, "utf8").trim().split("\n");
+    for (const m of muestras) try {
+    const [iv, tag, datos] = m.slice(7).split(":").map((x) => Buffer.from(x, "base64"));
     const d = createDecipheriv("aes-256-gcm", Buffer.from(process.env.CLAVE_DATOS, "base64"), iv).setAuthTag(tag);
-    d.update(datos); d.final();' </dev/null || falla "la CLAVE_DATOS no es la de este respaldo. Pon en .env la que se guardó fuera del servidor"
+    d.update(datos); d.final();
+    } catch { cerrados++; }
+    process.exit(cerrados > muestras.length - cerrados ? 1 : 0);' <<<"$MUESTRA" || falla "la CLAVE_DATOS no es la de este respaldo. Pon en .env la que se guardó fuera del servidor"
 else
   echo "Aviso: el respaldo no trae campos cifrados; no se pudo comprobar CLAVE_DATOS" >&2
 fi
@@ -86,3 +116,5 @@ QUEDARON=$(api_valkey INFO keyspace | cuentas)
 [[ "$QUEDARON" == "$ESPERADAS" ]] || falla "las cuentas no cuadran: esperaba «$ESPERADAS», hay «$QUEDARON». La API queda detenida; la base anterior está en $APARTE"
 dc up -d --wait api
 echo "Restaurado: $ESPERADAS llaves. La base anterior quedó en $APARTE; bórrala cuando ya no haga falta."
+echo "Nadie puede entrar todavía: se cerraron las sesiones y quedaron suspendidas las $SUSPENDIDAS cuentas. Mira la lista, repite las bajas posteriores al respaldo y reactiva:"
+echo "  docker compose -f compose.prod.yml exec api node dist/usuario.js lista"

@@ -1,0 +1,421 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "ecb81e96bff5f5efe1f3ea84b8ee47c1",
+    "entities": [
+      {
+        "tableName": "ficha",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`version` INTEGER NOT NULL, `fusionadaEn` TEXT, `firmaGuardada` INTEGER NOT NULL, `id` TEXT NOT NULL, `folio` TEXT NOT NULL, `nombre` TEXT NOT NULL, `apellidoPaterno` TEXT NOT NULL, `apellidoMaterno` TEXT, `nacimiento` TEXT, `edad` INTEGER, `edadEn` TEXT, `comunidad` TEXT NOT NULL, `municipio` TEXT, `consentimiento` TEXT NOT NULL, `creadaPor` TEXT NOT NULL, `creada` TEXT NOT NULL, `entidadNacimiento` TEXT, `idExterno` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "version",
+            "columnName": "version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fusionadaEn",
+            "columnName": "fusionadaEn",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "firmaGuardada",
+            "columnName": "firmaGuardada",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "paciente.id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "paciente.folio",
+            "columnName": "folio",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "paciente.nombre",
+            "columnName": "nombre",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "paciente.apellidoPaterno",
+            "columnName": "apellidoPaterno",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "paciente.apellidoMaterno",
+            "columnName": "apellidoMaterno",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "paciente.nacimiento",
+            "columnName": "nacimiento",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "paciente.edad",
+            "columnName": "edad",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "paciente.edadEn",
+            "columnName": "edadEn",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "paciente.comunidad",
+            "columnName": "comunidad",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "paciente.municipio",
+            "columnName": "municipio",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "paciente.consentimiento",
+            "columnName": "consentimiento",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "paciente.creadaPor",
+            "columnName": "creadaPor",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "paciente.creada",
+            "columnName": "creada",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "paciente.entidadNacimiento",
+            "columnName": "entidadNacimiento",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "paciente.idExterno",
+            "columnName": "idExterno",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "estudio",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `pacienteId` TEXT NOT NULL, `tipo` TEXT NOT NULL, `fecha` TEXT NOT NULL, `resultado` TEXT, `nota` TEXT, `registradoPor` TEXT NOT NULL, `visitaId` TEXT, `clasificacion` TEXT, `conducta` TEXT, `etapa` TEXT, `interpretadoPor` TEXT, `interpretadoEn` TEXT, `avisadoPor` TEXT, `avisadoEn` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "estudio.id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "estudio.pacienteId",
+            "columnName": "pacienteId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "estudio.tipo",
+            "columnName": "tipo",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "estudio.fecha",
+            "columnName": "fecha",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "estudio.resultado",
+            "columnName": "resultado",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "estudio.nota",
+            "columnName": "nota",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "estudio.registradoPor",
+            "columnName": "registradoPor",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "estudio.visitaId",
+            "columnName": "visitaId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "estudio.clasificacion",
+            "columnName": "clasificacion",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "estudio.conducta",
+            "columnName": "conducta",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "estudio.etapa",
+            "columnName": "etapa",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "estudio.interpretadoPor",
+            "columnName": "interpretadoPor",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "estudio.interpretadoEn",
+            "columnName": "interpretadoEn",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "estudio.avisadoPor",
+            "columnName": "avisadoPor",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "estudio.avisadoEn",
+            "columnName": "avisadoEn",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_estudio_pacienteId",
+            "unique": false,
+            "columnNames": [
+              "pacienteId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_estudio_pacienteId` ON `${TABLE_NAME}` (`pacienteId`)"
+          }
+        ]
+      },
+      {
+        "tableName": "visita",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `pacienteId` TEXT NOT NULL, `fecha` TEXT NOT NULL, `comunidad` TEXT NOT NULL, `motivo` TEXT, `registradaPor` TEXT NOT NULL, `estado` TEXT, `jornada` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "visita.id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "visita.pacienteId",
+            "columnName": "pacienteId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "visita.fecha",
+            "columnName": "fecha",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "visita.comunidad",
+            "columnName": "comunidad",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "visita.motivo",
+            "columnName": "motivo",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "visita.registradaPor",
+            "columnName": "registradaPor",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "visita.estado",
+            "columnName": "estado",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "visita.jornada",
+            "columnName": "jornada",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_visita_pacienteId",
+            "unique": false,
+            "columnNames": [
+              "pacienteId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_visita_pacienteId` ON `${TABLE_NAME}` (`pacienteId`)"
+          }
+        ]
+      },
+      {
+        "tableName": "evento",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`orden` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `llave` TEXT NOT NULL, `json` TEXT NOT NULL, `tipo` TEXT NOT NULL, `pacienteId` TEXT NOT NULL, `registroId` TEXT, `creado` INTEGER NOT NULL, `estado` TEXT NOT NULL, `confirmado` INTEGER, `conflictoId` TEXT, `motivo` TEXT, `reintentable` INTEGER NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "orden",
+            "columnName": "orden",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "llave",
+            "columnName": "llave",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "json",
+            "columnName": "json",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tipo",
+            "columnName": "tipo",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "pacienteId",
+            "columnName": "pacienteId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "registroId",
+            "columnName": "registroId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "creado",
+            "columnName": "creado",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "estado",
+            "columnName": "estado",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "confirmado",
+            "columnName": "confirmado",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "conflictoId",
+            "columnName": "conflictoId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "motivo",
+            "columnName": "motivo",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "reintentable",
+            "columnName": "reintentable",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "orden"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_evento_llave",
+            "unique": true,
+            "columnNames": [
+              "llave"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_evento_llave` ON `${TABLE_NAME}` (`llave`)"
+          },
+          {
+            "name": "index_evento_estado_orden",
+            "unique": false,
+            "columnNames": [
+              "estado",
+              "orden"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_evento_estado_orden` ON `${TABLE_NAME}` (`estado`, `orden`)"
+          }
+        ]
+      },
+      {
+        "tableName": "ajuste",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`llave` TEXT NOT NULL, `valor` TEXT NOT NULL, PRIMARY KEY(`llave`))",
+        "fields": [
+          {
+            "fieldPath": "llave",
+            "columnName": "llave",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "valor",
+            "columnName": "valor",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "llave"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'ecb81e96bff5f5efe1f3ea84b8ee47c1')"
+    ]
+  }
+}

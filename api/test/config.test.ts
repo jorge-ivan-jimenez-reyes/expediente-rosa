@@ -6,6 +6,7 @@ const buena = {
   NODE_ENV: 'production',
   VALKEY_URL: `redis://api:${randomBytes(24).toString('hex')}@valkey:6379`,
   CLAVE_DATOS: randomBytes(32).toString('base64'),
+  ORGANIZACION: 'ejemplo',
 };
 
 describe('configuración de producción', () => {
@@ -15,6 +16,8 @@ describe('configuración de producción', () => {
     ['sin CLAVE_DATOS', { CLAVE_DATOS: undefined }, 'CLAVE_DATOS'],
     ['CLAVE_DATOS vacía', { CLAVE_DATOS: '' }, 'CLAVE_DATOS'],
     ['CLAVE_DATOS corta', { CLAVE_DATOS: 'Y29ydGE=' }, 'CLAVE_DATOS'],
+    ['sin ORGANIZACION', { ORGANIZACION: undefined }, 'ORGANIZACION'],
+    ['ORGANIZACION vacía, como la deja compose', { ORGANIZACION: '' }, 'ORGANIZACION'],
     ['sin VALKEY_URL', { VALKEY_URL: undefined }, 'VALKEY_URL'],
     ['Valkey sin contraseña', { VALKEY_URL: 'redis://valkey:6379' }, 'VALKEY_URL'],
     ['Valkey sin usuario', { VALKEY_URL: 'redis://:una-contrasena-bien-larga@valkey:6379' }, 'VALKEY_URL'],

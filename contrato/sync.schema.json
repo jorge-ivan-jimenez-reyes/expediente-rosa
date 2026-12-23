@@ -50,6 +50,10 @@
                     "minimum": 0,
                     "maximum": 120
                   },
+                  "edadEn": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+                  },
                   "comunidad": {
                     "type": "string",
                     "minLength": 1
@@ -67,6 +71,10 @@
                     "type": "string"
                   },
                   "entidadNacimiento": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "idExterno": {
                     "type": "string",
                     "minLength": 1
                   },
@@ -107,10 +115,12 @@
                 "type": "object",
                 "properties": {
                   "id": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "pacienteId": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "tipo": {
                     "type": "string",
@@ -200,7 +210,8 @@
                     "minLength": 1
                   },
                   "pacienteId": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "fecha": {
                     "type": "string",
@@ -258,7 +269,8 @@
                 "type": "object",
                 "properties": {
                   "pacienteId": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "campos": {
                     "type": "object",
@@ -283,6 +295,10 @@
                         "minimum": 0,
                         "maximum": 120
                       },
+                      "edadEn": {
+                        "type": "string",
+                        "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+                      },
                       "comunidad": {
                         "type": "string",
                         "minLength": 1
@@ -291,6 +307,10 @@
                         "type": "string"
                       },
                       "entidadNacimiento": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "idExterno": {
                         "type": "string",
                         "minLength": 1
                       },
@@ -327,6 +347,11 @@
                       },
                       {
                         "required": [
+                          "edadEn"
+                        ]
+                      },
+                      {
+                        "required": [
                           "comunidad"
                         ]
                       },
@@ -342,10 +367,20 @@
                       },
                       {
                         "required": [
+                          "idExterno"
+                        ]
+                      },
+                      {
+                        "required": [
                           "idEira"
                         ]
                       }
-                    ]
+                    ],
+                    "dependentRequired": {
+                      "edadEn": [
+                        "edad"
+                      ]
+                    }
                   },
                   "versionBase": {
                     "type": "integer",

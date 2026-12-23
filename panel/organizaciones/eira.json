@@ -2,5 +2,42 @@
   "nombre": "EIRA",
   "nombreLegal": "Movimiento Rosa A.C.",
   "logo": "/panel/eira-logo.png",
-  "estados": ["Jalisco", "Oaxaca", "Guerrero"]
+  "estados": [
+    "Jalisco",
+    "Oaxaca",
+    "Guerrero"
+  ],
+  "etiquetas": {
+    "idExterno": "Folio EIRA"
+  },
+  "consentimiento": {
+    "version": "2026-12-a",
+    "titulo": "Consentimiento (texto de prueba)",
+    "parrafos": [
+      "Acepto que EIRA Movimiento Rosa registre mi nombre, edad, comunidad y los estudios que me hagan, para reconocerme en mis siguientes visitas y darme seguimiento.",
+      "Mis datos no se comparten con nadie fuera del programa.",
+      "Puedo pedir verlos, corregirlos o borrarlos cuando quiera."
+    ],
+    "ficticio": true
+  },
+  "consentimientosAnteriores": [],
+  "formulario": {
+    "municipio": "opcional",
+    "entidadNacimiento": "opcional",
+    "idExterno": "opcional"
+  },
+  "estudios": [
+    "mastografia",
+    "ultrasonido",
+    "papanicolaou",
+    "exploracion"
+  ],
+  "reglas": {
+    "version": "2026-12-a",
+    "validadas": false,
+    "plazos": {
+      "prioritarioDias": 15,
+      "controlMeses": 6
+    }
+  }
 }

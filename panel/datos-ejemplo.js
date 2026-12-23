@@ -99,7 +99,7 @@
   const porId = new Map(pacientes.map((p) => [p.id, p]));
   const norm = (s) => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
   const filtra = (q) => (p) => (!q.estado || norm(p.estado) === norm(q.estado)) && (!q.comunidad || norm(p.comunidad) === norm(q.comunidad));
-  const enSeguimiento = (e) => e.resultado === 'anormal' && e.etapa !== 'avisado';
+  const enSeguimiento = (e) => e.resultado === 'anormal' && !e.atendida;
   const limiteDe = (e) => Date.parse(e.fecha + 'T00:00:00-06:00') + 15 * DIA;
   const pendientePatologia = (e) => e.tipo === 'papanicolaou' && (e.etapa === 'tomado' || e.etapa === 'en-laboratorio');
 
@@ -166,7 +166,7 @@
         const limite = limiteDe(e);
         return {
           estudioId: e.id, tipo: e.tipo, fecha: e.fecha, motivo: e.clasificacion && e.clasificacion !== 'Bethesda: Negativa' ? 'Bethesda anormal' : 'resultado anormal',
-          fechaLimite: new Date(limite).toISOString(), vencido: limite < Date.now(), diasRestantes: Math.ceil((limite - Date.now()) / DIA),
+          fechaLimite: new Date(limite).toISOString(), vencido: limite < Date.now(), diasRestantes: Math.ceil((limite - Date.now()) / DIA), avisadoEn: e.avisadoEn,
           paciente: { id: p.id, folio: p.folio, nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno, comunidad: p.comunidad },
         };
       })
@@ -185,11 +185,11 @@
     return { status: 200, datos: { ok: true, resultado, seguimiento: resultado === 'anormal' } };
   }
 
-  function avisado(id, cuerpo) {
+  function marcar(id, cuerpo, tipo) {
     const e = estudios.find((x) => x.id === id);
     if (!e || !enSeguimiento(e)) return { status: 404, datos: { error: 'no está en seguimiento' } };
-    e.etapa = 'avisado';
-    bitacora.unshift({ id: `${Date.now()}-0`, cuando: new Date().toISOString(), tipo: 'avisado', autor: (cuerpo && cuerpo.autor) || null, dispositivo: 'panel', pacienteId: e.pacienteId, estudioId: e.id });
+    if (tipo === 'avisado') { e.etapa = 'avisado'; e.avisadoEn = new Date().toISOString(); } else e.atendida = true;
+    bitacora.unshift({ id: `${Date.now()}-0`, cuando: new Date().toISOString(), tipo, autor: (cuerpo && cuerpo.autor) || null, dispositivo: 'panel', pacienteId: e.pacienteId, estudioId: e.id });
     return { status: 200, datos: { ok: true } };
   }
 
@@ -204,7 +204,7 @@
     { comunidad: 'San Martín Peras', estado: 'Oaxaca', municipio: 'San Martín Peras, Oaxaca', fecha: '2026-11-25', equipo: ['Dra. Laura Méndez', 'Enf. Rosa Ortiz'], nota: null },
     { comunidad: 'Huejuquilla', estado: 'Jalisco', municipio: 'Huejuquilla el Alto, Jalisco', fecha: '2026-12-02', equipo: [], nota: null },
     { comunidad: 'Metlatónoc', estado: 'Guerrero', municipio: 'Metlatónoc, Guerrero', fecha: '2026-12-09', equipo: [], nota: null },
-  ].map((j) => ({ id: uuid(), autor: 'Coordinación EIRA', creada: new Date(HOY - 2 * DIA).toISOString(), ...j }));
+  ].map((j) => ({ id: uuid(), autor: 'Coordinación', creada: new Date(HOY - 2 * DIA).toISOString(), ...j }));
   const conConteos = (j) => {
     const ps = pacientes.filter((p) => norm(p.comunidad) === norm(j.comunidad));
     const ids = new Set(ps.map((p) => p.id));
@@ -232,6 +232,48 @@
     return { status: 200, datos: { ok: true } };
   }
 
+  // Un conflicto de cada tipo, y una firma: las mismas formas que GET /conflictos y /pacientes/:id/consentimientos.
+  const TRAZOS = [[[0.08, 0.62], [0.14, 0.3], [0.19, 0.22], [0.2, 0.45], [0.17, 0.72], [0.25, 0.5], [0.31, 0.44], [0.33, 0.6], [0.4, 0.46], [0.46, 0.58], [0.55, 0.42], [0.62, 0.6], [0.74, 0.4], [0.9, 0.52]], [[0.12, 0.8], [0.86, 0.74]], [[0.7, 0.2]]];
+  const consentimientos = new Map();
+  pacientes.forEach((p, i) => {
+    p.consentimiento = visitas.find((v) => v.pacienteId === p.id).fecha;
+    p.municipio = `${p.comunidad}, ${p.estado}`;
+    p.edadEn = p.consentimiento.slice(0, 10);
+    if (i % 3) p.idExterno = `X-${1000 + i}`;
+    p.firmaGuardada = i % 4 !== 3;
+    if (!p.firmaGuardada) return;
+    p.consentimientoVersion = i % 4 === 2 ? 'ejemplo-1' : '2026-12-a';
+    consentimientos.set(p.id, [{
+      id: uuid(), pacienteId: p.id, version: p.consentimientoVersion, huellaTexto: '2627362354a9a4fd3d5032529f0aaaf122f073280f7483729bff3ffba745b749',
+      aceptado: p.consentimiento, registradoPor: 'Rocío Hernández', firma: { metodo: uno(['dedo', 'lapiz', 'mouse']), trazos: TRAZOS }, ...(i % 4 === 1 ? { textoDesconocido: true } : {}),
+    }]);
+  });
+  function firmados(id) {
+    if (!porId.has(id)) return { status: 404, datos: { error: 'no existe' } };
+    bitacora.unshift({ id: `${Date.now()}-0`, cuando: new Date().toISOString(), tipo: 'consentimiento-consultado', autor: 'Coordinación (demo)', dispositivo: null, pacienteId: id });
+    return { status: 200, datos: consentimientos.get(id) || [] };
+  }
+  const conflictos = [
+    ['correccion', 'version-distinta', (p) => ({ versionBase: 1, versionActual: 2, campos: [{ campo: 'apellidoMaterno', propuesto: 'Durán', actual: p.apellidoMaterno, alRecibir: 'Duran' }, { campo: 'edad', propuesto: p.edad + 1, actual: p.edad, alRecibir: p.edad }] })],
+    ['alta', 'contenido-distinto', (p) => ({ campos: [{ campo: 'nombre', propuesto: 'Ma. Rosa', actual: p.nombre, alRecibir: p.nombre }, { campo: 'comunidad', propuesto: p.comunidad, actual: p.comunidad, alRecibir: p.comunidad }, { campo: 'folio', propuesto: 'X-9', actual: p.folio, alRecibir: p.folio }] })],
+    ['estudio', 'contenido-distinto', (p) => { const e = estudios.find((x) => x.pacienteId === p.id); return { campos: [], actual: e, propuesto: { ...e, resultado: e.resultado === 'anormal' ? 'normal' : 'anormal', clasificacion: 'BI-RADS 4', nota: 'Nódulo en cuadrante superior' } }; }],
+    ['visita', 'contenido-distinto', (p) => { const v = visitas.find((x) => x.pacienteId === p.id); return { campos: [], actual: v, propuesto: { ...v, motivo: 'recoger resultados' } }; }],
+    ['consentimiento', 'contenido-distinto', (p) => { const { firma, ...c } = consentimientos.get(p.id)[0]; return { campos: [], actual: { ...c, firma: { metodo: firma.metodo } }, propuesto: { ...c, version: 'ejemplo-1', firma: { metodo: 'lapiz' }, textoDesconocido: true } }; }],
+    ['correccion', 'ficha-unida', (p) => ({ versionBase: 1, versionActual: 3, campos: [{ campo: 'idExterno', propuesto: 'X-77', actual: p.idExterno || null, alRecibir: p.idExterno || null }] })],
+  ].map(([tipo, motivo, arma], i) => {
+    const p = pacientes[i * 4 + 1]; // de los que sí tienen firma
+    const { id, folio, nombre, apellidoPaterno, apellidoMaterno, comunidad } = p;
+    return { id: uuid(), tipo, motivo, pacienteId: id, autor: 'Rocío Hernández', dispositivo: 'ios-1a2b', creado: new Date(HOY - (10 - i) * 3600000).toISOString(), ...arma(p), paciente: { id, folio, nombre, apellidoPaterno, apellidoMaterno, comunidad } };
+  });
+  conflictos.push({ id: uuid(), tipo: 'correccion', motivo: 'paciente-no-existe', pacienteId: uuid(), autor: 'Rocío Hernández', dispositivo: 'ios-1a2b', creado: new Date(HOY).toISOString(), versionBase: 1, versionActual: null, campos: [{ campo: 'edad', propuesto: 51, actual: null, alRecibir: null }], paciente: null });
+  function resolverConflicto(id, cuerpo) {
+    const i = conflictos.findIndex((c) => c.id === id);
+    if (i < 0) return { status: 404, datos: { error: 'no está pendiente' } };
+    const [c] = conflictos.splice(i, 1);
+    bitacora.unshift({ id: `${Date.now()}-0`, cuando: new Date().toISOString(), tipo: `conflicto-${cuerpo.decision}`, autor: 'Coordinación (demo)', dispositivo: null, pacienteId: c.pacienteId, conflictoId: id });
+    return { status: 200, datos: { ok: true } };
+  }
+
   // Enrutador con la misma forma que la API: (método, ruta con query, cuerpo) → { status, datos }.
   function responder(metodo, ruta, cuerpo) {
     const url = new URL(ruta, 'http://ejemplo');
@@ -242,13 +284,16 @@
     if (metodo === 'GET' && partes[0] === 'seguimiento' && partes[1] === 'incompletos') return { status: 200, datos: [] };
     if (metodo === 'GET' && partes[0] === 'seguimiento') return { status: 200, datos: seguimiento(q) };
     if (metodo === 'GET' && partes[0] === 'bitacora') return { status: 200, datos: bitacora.slice(0, Number(q.limite) || 50) };
+    if (metodo === 'GET' && partes[0] === 'conflictos') return { status: 200, datos: conflictos.slice() };
+    if (metodo === 'POST' && partes[0] === 'conflictos' && partes[2] === 'resolver') return resolverConflicto(partes[1], cuerpo);
+    if (metodo === 'GET' && partes[0] === 'pacientes' && partes[2] === 'consentimientos') return firmados(partes[1]);
     if (metodo === 'GET' && partes[0] === 'pacientes' && partes[1]) return paciente(partes[1]);
     if (metodo === 'GET' && partes[0] === 'jornadas') return { status: 200, datos: listaJornadas(q) };
     if (metodo === 'POST' && partes[0] === 'jornadas') return programar(cuerpo);
     if (metodo === 'DELETE' && partes[0] === 'jornadas' && partes[1]) return cancelar(partes[1], q);
     if (metodo === 'POST' && partes[0] === 'estudios' && partes[2] === 'interpretacion') return interpretar(partes[1], cuerpo || {});
-    if (metodo === 'POST' && partes[0] === 'estudios' && partes[2] === 'avisado') return avisado(partes[1], cuerpo);
-    if (metodo === 'POST' && partes[0] === 'seguimiento' && partes[2] === 'atendido') return avisado(partes[1], cuerpo);
+    if (metodo === 'POST' && partes[0] === 'estudios' && partes[2] === 'avisado') return marcar(partes[1], cuerpo, 'avisado');
+    if (metodo === 'POST' && partes[0] === 'seguimiento' && partes[2] === 'atendido') return marcar(partes[1], cuerpo, 'seguimiento-atendido');
     return { status: 404, datos: { error: 'sin datos de ejemplo para ' + url.pathname } };
   }
 

@@ -1,4 +1,52 @@
 {
   "nombre": "Fundación Ejemplo",
-  "estados": ["Chiapas", "Puebla"]
+  "colores": {
+    "primario": "#0B5D66",
+    "sobrePrimario": "#FFFFFF"
+  },
+  "estados": [
+    "Chiapas",
+    "Puebla"
+  ],
+  "etiquetas": {
+    "idExterno": "Número de registro"
+  },
+  "consentimiento": {
+    "version": "ejemplo-2",
+    "titulo": "Consentimiento de ejemplo (texto de prueba)",
+    "parrafos": [
+      "Texto ficticio de prueba. No es un consentimiento válido.",
+      "Acepto que Fundación Ejemplo registre mi nombre, edad, comunidad y los estudios que me hagan para darme seguimiento."
+    ],
+    "ficticio": true
+  },
+  "consentimientosAnteriores": [
+    {
+      "version": "ejemplo-1",
+      "titulo": "Consentimiento de ejemplo (texto de prueba)",
+      "parrafos": [
+        "Texto ficticio de prueba, primera versión."
+      ],
+      "ficticio": true
+    }
+  ],
+  "formulario": {
+    "municipio": "opcional",
+    "entidadNacimiento": "oculto",
+    "idExterno": "opcional"
+  },
+  "estudios": [
+    "mastografia",
+    "ultrasonido",
+    "papanicolaou",
+    "exploracion"
+  ],
+  "reglas": {
+    "version": "2026-12-a",
+    "validadas": false,
+    "plazos": {
+      "prioritarioDias": 15,
+      "controlMeses": 6
+    }
+  }
 }

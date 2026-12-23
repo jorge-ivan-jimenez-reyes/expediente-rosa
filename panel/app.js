@@ -61,9 +61,24 @@
     return hoy.getFullYear() - a - ((hoy.getMonth() + 1 < m || (hoy.getMonth() + 1 === m && hoy.getDate() < d)) ? 1 : 0);
   };
   const plural = (k, uno, varios) => `${n(k)} ${k === 1 ? uno : varios}`;
+  const ABREVIADO = { mastografia: 'mast.', ultrasonido: 'ultr.', papanicolaou: 'pap.', exploracion: 'expl.' };
   const TIPO_ESTUDIO = { mastografia: 'Mastografía', ultrasonido: 'Ultrasonido', papanicolaou: 'Papanicolaou', exploracion: 'Exploración' };
-  // Nombre, logo y estados de la organización: GET /api/organizacion.
-  let org = { nombre: '', estados: [] };
+  // Identidad, etiquetas, formulario, estudios y reglas de la organización: GET /api/organizacion.
+  // Mientras no se sepa, las reglas cuentan como sin validar.
+  let org = { nombre: '', estados: [], etiquetas: { idExterno: 'Número externo' }, formulario: {}, estudios: Object.keys(TIPO_ESTUDIO), consentimiento: null, reglas: { validadas: false } };
+  function usarOrganizacion(o) {
+    org = { ...org, ...o };
+    // En medio de una frase va con minúscula, salvo que empiece con siglas («NSS»).
+    const nombre = org.etiquetas.idExterno;
+    CAMPOS.idExterno = CAMPOS.idEira = /^\p{Lu}(?!\p{Lu})/u.test(nombre) ? nombre[0].toLowerCase() + nombre.slice(1) : nombre;
+    if (org.colores) {
+      const raiz = document.documentElement;
+      raiz.dataset.colores = '';
+      raiz.style.setProperty('--org-primario', org.colores.primario);
+      raiz.style.setProperty('--org-sobre', org.colores.sobrePrimario);
+    }
+  }
+  const captura = (tipo) => org.estudios.includes(tipo);
   const logoOrg = (alto, alt) => (org.logo ? h('img', { src: org.logo, alt, height: String(alto) }) : null);
   const reducido = matchMedia('(prefers-reduced-motion: reduce)');
   // Mascota (panel/mascota.js). Decorativa; si el archivo no cargó, el panel sigue igual.
@@ -95,7 +110,8 @@
 
   const llamar = (ruta, metodo, cuerpo) => fetch(ruta, {
     method: metodo,
-    headers: cuerpo ? { 'content-type': 'application/json' } : undefined,
+    // La cookie es de todo el navegador: así el servidor rechaza lo de una pestaña abierta con otra cuenta.
+    headers: { ...(cuerpo ? { 'content-type': 'application/json' } : {}), ...(usuario ? { 'x-cuenta': usuario.login } : {}) },
     body: cuerpo ? JSON.stringify(cuerpo) : undefined,
   });
   async function pedir(ruta, { metodo = 'GET', cuerpo } = {}) {
@@ -152,6 +168,7 @@
     { id: 'tablero', titulo: 'Tablero' },
     { id: 'jornadas', titulo: 'Jornadas' },
     { id: 'seguimiento', titulo: 'Seguimiento' },
+    { id: 'conflictos', titulo: 'Conflictos' },
     { id: 'bitacora', titulo: 'Bitácora' },
     { id: 'asistente', titulo: 'Asistente' },
   ];
@@ -176,7 +193,8 @@
     if (!usuario) { pintarBarra(null); return vistaEntrada(vista); }
     const permitidas = vistasDe(usuario).map((v) => v.id);
     // Coordinación llega a Patología solo desde un folio del asistente, en solo lectura.
-    if (usuario.rol !== 'patologia') permitidas.push('patologia');
+    // A un expediente se llega desde un conflicto, el seguimiento o la bitácora.
+    if (usuario.rol !== 'patologia') permitidas.push('patologia', 'expediente');
     if (!permitidas.includes(ruta)) return ir(permitidas[0]);
     pintarBarra(ruta);
     vista.replaceChildren();
@@ -185,12 +203,16 @@
     if (ruta === 'patologia') limpiar = await vistaPatologia(vista, q) || limpiar;
     if (ruta === 'seguimiento') limpiar = await vistaSeguimiento(vista, q) || limpiar;
     if (ruta === 'bitacora') limpiar = await vistaBitacora(vista, q) || limpiar;
+    if (ruta === 'conflictos') limpiar = await vistaConflictos(vista) || limpiar;
+    if (ruta === 'expediente') limpiar = await vistaExpediente(vista, q) || limpiar;
     if (ruta === 'asistente') limpiar = await vistaAsistente(vista, q) || limpiar;
     if (ruta === 'tablero' || ruta === 'bitacora') vista.append(botonPreguntar(q));
   }
 
   function pintarBarra(ruta) {
-    const barra = $('#barra');
+    const barra = $('#barra'), reglas = $('#reglas');
+    reglas.hidden = org.reglas.validadas || !['medico', 'coordinacion'].includes(usuario?.rol);
+    reglas.textContent = `Los plazos de seguimiento no los ha validado un médico de ${org.nombre || 'la organización'}. No los uses para decidir sobre una paciente.`;
     if (!usuario) { barra.hidden = true; return; }
     barra.hidden = false;
     $('#demo').hidden = !DEMO;
@@ -248,7 +270,8 @@
 
   async function salir() {
     if (DEMO) { location.href = '/panel/'; return; }
-    await fetch('/api/sesion', { method: 'DELETE' }).catch(() => {});
+    const res = await llamar('/api/sesion', 'DELETE').catch(() => null);
+    if (!res?.ok && res?.status !== 401) { avisar('La sesión sigue abierta en este equipo.', { tipo: 'error', detalle: 'No se pudo cerrar en el servidor. Intenta otra vez antes de irte.' }); return; }
     usuario = null;
     ir('');
   }
@@ -272,7 +295,7 @@
           },
         },
           h('h2', { id: 'reentrar-titulo' }, 'Vuelve a entrar'),
-          h('p', {}, `Pasó un tiempo sin actividad. Escribe tu contraseña para seguir como ${usuario.nombre}; lo que tienes en pantalla se queda.`),
+          h('p', {}, `La sesión venció, o entró otra cuenta en este navegador. Escribe tu contraseña para seguir como ${usuario.nombre}; lo que tienes en pantalla se queda.`),
           h('label', { class: 'campo' }, h('span', {}, 'Contraseña'), contrasena),
           errorEl,
           h('div', { class: 'acciones' },
@@ -323,7 +346,7 @@
       h('div', { class: 'titulo-entrada' }, saluda, h('h1', {}, 'Entrar')),
       form,
       h('p', { class: 'demo' }, '¿No puedes entrar? Pídele a coordinación que te cambie la contraseña.'),
-      local ? h('p', { class: 'demo' }, 'Demo local: usuario coordinacion o patologia, contraseña demo-eira-2026.') : null,
+      local ? h('p', { class: 'demo' }, 'Demo local: usuario coordinacion o patologia, contraseña demo-rosa-2026.') : null,
     )));
     login.focus();
   }
@@ -448,9 +471,9 @@
       h('dt', {}, ico ? icono(ico) : null, titulo), h('dd', {}, n(valor)), sub ? h('div', { class: 'sub' }, sub) : null);
     const cifras = h('dl', { class: 'cifras' },
       cifra('Personas únicas', r.personasUnicas, plural(r.visitas ?? 0, 'visita', 'visitas')),
-      cifra('Estudios', e.total, `${n(e.porTipo?.papanicolaou)} papanicolaous`),
+      cifra('Estudios', e.total, org.estudios.map((t) => `${n(e.porTipo?.[t])} ${ABREVIADO[t]}`).join(' · ')),
       cifra('Anormales', r.anormales, e.total ? `${Math.round((r.anormales / e.total) * 1000) / 10} % de los estudios` : null, r.anormales ? 'anormal' : null),
-      cifra('Pendientes de patología', r.pendientesPatologia, 'papanicolaous sin leer', r.pendientesPatologia ? 'pendiente' : null),
+      captura('papanicolaou') || r.pendientesPatologia ? cifra('Pendientes de patología', r.pendientesPatologia, 'papanicolaous sin leer', r.pendientesPatologia ? 'pendiente' : null) : null,
       cifra('Seguimiento vencido', r.seguimientoVencido, h('a', { href: '#/' + conQuery('seguimiento', { comunidad: filtros.comunidad }) }, 'Ver seguimiento'), r.seguimientoVencido ? 'anormal' : null),
     );
 
@@ -996,8 +1019,8 @@
     sel.append(...[...nombres].sort((a, b) => a.localeCompare(b, 'es')).map((c) => h('option', { value: c, selected: c === comunidad }, c)));
 
     const contar = () => {
-      const vencidas = filas.filter((f) => f.vencido).length;
-      resumenEl.textContent = filas.length ? `${plural(filas.length, 'paciente', 'pacientes')} sin avisar · ${n(vencidas)} ${vencidas === 1 ? 'vencida' : 'vencidas'}` : 'Nadie pendiente';
+      const vencidos = filas.filter((f) => f.vencido).length, sinAvisar = filas.filter((f) => !f.avisadoEn).length;
+      resumenEl.textContent = filas.length ? `${plural(filas.length, 'estudio', 'estudios')} en seguimiento · ${n(sinAvisar)} sin avisar · ${n(vencidos)} ${vencidos === 1 ? 'vencido' : 'vencidos'}` : 'Nadie pendiente';
       marcarCuenta('seguimiento', filas.length || null);
     };
     contar();
@@ -1010,38 +1033,47 @@
     const tbody = h('tbody', {}, filas.map((f) => {
       const tr = h('tr', { 'data-id': f.estudioId, class: q.folio && f.paciente.folio === q.folio ? 'elegida' : null });
       const dias = Math.abs(f.diasRestantes);
+      // Son dos pasos: avisarle no la saca de la lista; la saca que alguien confirme que ya la atendieron.
+      const paso = () => (f.avisadoEn ? 'Marcar atendida' : 'Marcar avisada');
+      const avisadaEl = h('small', {}, f.avisadoEn ? `Avisada el ${fechaCorta(f.avisadoEn)}` : 'Sin avisar');
       const boton = h('button', {
         class: 'boton secundario chico', type: 'button',
-        'aria-label': `Marcar avisada a ${nombreCompleto(f.paciente)}`,
+        'aria-label': `${paso()} a ${nombreCompleto(f.paciente)}`,
         onclick: async () => {
           boton.disabled = true; boton.setAttribute('aria-busy', 'true'); boton.textContent = 'Guardando…';
           const id = encodeURIComponent(f.estudioId);
-          const res = await pedir(`/api/estudios/${id}/avisado`, { metodo: 'POST', cuerpo: {} });
-          if (res.ok || res.status === 404) {
-            avisar(`${nombreCompleto(f.paciente)} marcada como avisada.`, { tipo: 'normal', detalle: res.ok ? 'Sale de la lista y queda en la bitácora.' : 'Ya no estaba en seguimiento.' });
+          const res = await pedir(f.avisadoEn ? `/api/seguimiento/${id}/atendido` : `/api/estudios/${id}/avisado`, { metodo: 'POST', cuerpo: { pacienteId: f.paciente.id, ...(f.avisadoEn ? { fechaLimite: f.fechaLimite, resultado: f.resultado, interpretadoEn: f.interpretadoEn } : {}) } });
+          if (res.ok && !f.avisadoEn) {
+            f.avisadoEn = res.datos?.estudio?.avisadoEn || new Date().toISOString();
+            avisar(`${nombreCompleto(f.paciente)} marcada como avisada.`, { tipo: 'normal', detalle: 'Sigue en la lista hasta que la marques como atendida.' });
+            avisadaEl.textContent = `Avisada el ${fechaCorta(f.avisadoEn)}`;
+            boton.disabled = false; boton.removeAttribute('aria-busy'); boton.textContent = paso(); boton.setAttribute('aria-label', `${paso()} a ${nombreCompleto(f.paciente)}`);
+            contar();
+          } else if (res.ok || (res.status === 404 && f.avisadoEn)) {
+            avisar(`${nombreCompleto(f.paciente)} marcada como atendida.`, { tipo: 'normal', detalle: res.ok ? 'Sale de la lista y queda en la bitácora.' : 'Ya no estaba en seguimiento.' });
             filas.splice(filas.indexOf(f), 1);
             await sacar(tr);
             contar();
             if (!filas.length) vistaSeguimientoVacia(cuerpo);
           } else {
-            boton.disabled = false; boton.removeAttribute('aria-busy'); boton.textContent = 'Marcar avisada';
-            avisar('No se guardó el aviso.', { tipo: 'error', detalle: `Falló porque ${porque(res)}. Intenta otra vez.` });
+            boton.disabled = false; boton.removeAttribute('aria-busy'); boton.textContent = paso();
+            avisar('No se guardó.', { tipo: 'error', detalle: res.datos?.motivo === 'cambio' ? 'Llegó otro resultado o la ficha se unió a otra. Vuelve a abrir la lista y revísalo.' : `Falló porque ${porque(res)}. Intenta otra vez.` });
           }
         },
-      }, 'Marcar avisada');
+      }, paso());
       tr.append(
         h('td', {}, h('div', { class: 'limite' },
-          h('b', { class: f.vencido ? 'estado-anormal' : null }, f.vencido ? icono('anormal') : null, f.vencido ? `Venció hace ${plural(dias, 'día', 'días')}` : (f.diasRestantes === 0 ? 'Vence hoy' : `Quedan ${plural(dias, 'día', 'días')}`)),
+          h('b', { class: f.vencido ? 'estado-anormal' : null }, f.vencido ? icono('anormal') : null, f.vencido ? (dias ? `Venció hace ${plural(dias, 'día', 'días')}` : 'Venció hace menos de 1 día') : (f.diasRestantes === 0 ? 'Vence hoy' : `Quedan ${plural(dias, 'día', 'días')}`)),
           h('small', {}, `Límite: ${fechaCorta(f.fechaLimite)}`))),
-        h('td', {}, h('div', { class: 'persona' }, h('b', {}, nombreCompleto(f.paciente)), h('small', { class: 'mono' }, f.paciente.folio))),
+        h('td', {}, h('div', { class: 'persona' }, enlaceExpediente(f.paciente), h('small', { class: 'mono' }, f.paciente.folio))),
         h('td', {}, f.paciente.comunidad),
         h('td', {}, h('div', { class: 'persona' }, h('b', { style: 'font-weight:500' }, TIPO_ESTUDIO[f.tipo] || f.tipo), h('small', {}, `del ${fechaCorta(f.fecha)}`))),
         h('td', { class: 'tenue' }, f.motivo ? f.motivo[0].toUpperCase() + f.motivo.slice(1) : 'Resultado anormal'),
-        h('td', { class: 'n' }, boton));
+        h('td', { class: 'n' }, h('div', { class: 'persona' }, boton, avisadaEl)));
       return tr;
     }));
     cuerpo.replaceChildren(h('div', { class: 'tabla-caja' }, h('table', {},
-      h('caption', { class: 'solo-lector' }, 'Pacientes con resultado anormal sin avisar. Vencidas primero.'),
+      h('caption', { class: 'solo-lector' }, 'Estudios que piden seguimiento. Vencidos primero.'),
       h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Plazo'), h('th', { scope: 'col' }, 'Paciente'), h('th', { scope: 'col' }, 'Comunidad'), h('th', { scope: 'col' }, 'Estudio'), h('th', { scope: 'col' }, 'Motivo'), h('th', { scope: 'col' }, h('span', { class: 'solo-lector' }, 'Acción')))),
       tbody)));
     tbody.querySelector('tr.elegida')?.scrollIntoView({ block: 'center', behavior: reducido.matches ? 'auto' : 'smooth' });
@@ -1057,13 +1089,273 @@
     caja.replaceChildren(titulo, h('div', { class: 'tabla-caja' }, h('table', {},
       h('thead', {}, h('tr', {}, ['Paciente', 'Comunidad', 'Estudio', 'Por qué', 'Fecha'].map((t) => h('th', { scope: 'col' }, t)))),
       h('tbody', {}, filas.map((f) => h('tr', {},
-        h('td', {}, h('div', { class: 'persona' }, h('b', {}, nombreCompleto(f.paciente)), h('small', { class: 'mono' }, f.paciente.folio))),
+        h('td', {}, h('div', { class: 'persona' }, enlaceExpediente(f.paciente), h('small', { class: 'mono' }, f.paciente.folio))),
         h('td', {}, f.paciente.comunidad), h('td', {}, TIPO_ESTUDIO[f.tipo] || f.tipo),
-        h('td', {}, f.motivo === 'por-confirmar' ? 'Llegó como anormal y patología no lo ha leído' : 'BI-RADS 0 sin otra imagen después'), h('td', {}, fechaCorta(f.fecha))))))));
+        h('td', {}, INCOMPLETO[f.motivo] || f.motivo), h('td', {}, fechaCorta(f.fecha))))))));
   }
+  const INCOMPLETO = {
+    'birads-0': 'BI-RADS 0 sin otra imagen después', 'por-confirmar': 'Llegó como anormal y patología no lo ha leído',
+    'en-conflicto': 'Llegó con otro contenido y espera en Conflictos',
+  };
   function vistaSeguimientoVacia(cuerpo) {
-    cuerpo.replaceChildren(vacioConMascota('Todas avisadas', 'Cuando patología marque un resultado anormal, la paciente aparece aquí con su fecha límite.'));
+    cuerpo.replaceChildren(vacioConMascota('Nadie en seguimiento', 'Cuando un estudio pida seguimiento, la paciente aparece aquí con su fecha límite.'));
   }
+  // ---------- Conflictos ----------
+  // Lo que llegó y chocó con lo que ya había. Se ven las dos versiones completas y decide una persona.
+  const hrefExpediente = (id) => '#/' + conQuery('expediente', { id });
+  const enlaceExpediente = (p) => h('a', { class: 'enlace-persona', href: hrefExpediente(p.id) }, nombreCompleto(p));
+  const TIPO_CONFLICTO = {
+    correccion: { titulo: 'Corrección de datos', aceptar: 'Aplicar lo que llegó', pregunta: '¿Cambiar la ficha por lo que llegó?', listo: 'Se aplicó lo que llegó.' },
+    alta: { titulo: 'Alta repetida', aceptar: 'Aplicar lo que llegó', pregunta: '¿Cambiar la ficha por lo que llegó?', listo: 'Se aplicó lo que llegó.' },
+    estudio: { titulo: 'Estudio', aceptar: 'Agregar como otro estudio', pregunta: '¿Agregarlo como otro estudio? El que ya estaba se queda.', listo: 'Se agregó como otro estudio.' },
+    visita: { titulo: 'Visita', aceptar: 'Agregar como otra visita', pregunta: '¿Agregarla como otra visita? La que ya estaba se queda.', listo: 'Se agregó como otra visita.' },
+    consentimiento: { titulo: 'Consentimiento', aceptar: 'Agregar como otro consentimiento', pregunta: '¿Agregarlo como otro consentimiento? El que ya estaba se queda.', listo: 'Se agregó como otro consentimiento.' },
+  };
+  const MOTIVO_CONFLICTO = {
+    'version-distinta': 'Alguien cambió la ficha antes de que llegara esta corrección.',
+    'paciente-no-existe': 'La paciente no está en el servidor.',
+    'contenido-distinto': 'Ya había un registro con la misma clave y otros datos.',
+    'ficha-unida': 'La ficha se unió a otra y sus datos no eran iguales.',
+  };
+  const ETIQUETA_CAMPO = {
+    folio: 'folio', consentimiento: 'consentimiento', creadaPor: 'la dio de alta', creada: 'fecha del alta',
+    tipo: 'estudio', fecha: 'fecha', resultado: 'resultado', clasificacion: 'clasificación', conducta: 'conducta', etapa: 'etapa', nota: 'nota',
+    registradoPor: 'lo registró', registradaPor: 'la registró', visitaId: 'visita', motivo: 'motivo', estado: 'estado', jornada: 'jornada',
+    interpretadoPor: 'lo interpretó', interpretadoEn: 'interpretado el', cedula: 'cédula', avisadoPor: 'avisó', avisadoEn: 'avisada el',
+    version: 'versión del texto', huellaTexto: 'huella del texto', aceptado: 'aceptó el', 'firma.metodo': 'firmó con', textoDesconocido: 'texto no reconocido',
+    'declarado.resultado': 'resultado según el teléfono', 'declarado.clasificacion': 'clasificación según el teléfono', 'declarado.conducta': 'conducta según el teléfono',
+    'declarado.etapa': 'etapa según el teléfono', 'declarado.nota': 'nota según el teléfono',
+  };
+  const VALOR = {
+    ...TIPO_ESTUDIO, pendiente: 'Pendiente', normal: 'Normal', anormal: 'Anormal',
+    tomado: 'Tomado', 'en-laboratorio': 'En laboratorio', interpretado: 'Interpretado', avisado: 'Avisada',
+    'rutina-1-anio': 'Rutina en 1 año', 'mastografia-tamizaje': 'Mastografía de tamizaje', 'imagen-complementaria': 'Imagen complementaria', 'evaluacion-6-meses': 'Evaluación en 6 meses', referencia: 'Referencia',
+    dedo: 'Dedo', lapiz: 'Lápiz', mouse: 'Mouse',
+  };
+  const CON_VALOR = new Set(['tipo', 'resultado', 'etapa', 'conducta', 'firma.metodo', 'declarado.resultado', 'declarado.etapa', 'declarado.conducta']);
+  const fechaLarga = (iso) => new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'short', year: 'numeric', ...(iso.length > 10 ? { hour: '2-digit', minute: '2-digit', hour12: false } : {}), timeZone: TZ })
+    .format(new Date(iso.length === 10 ? iso + 'T12:00:00-06:00' : iso));
+  const mayuscula = (t) => t[0].toUpperCase() + t.slice(1);
+  const nombreCampo = (campo) => mayuscula(ETIQUETA_CAMPO[campo] || CAMPOS[campo] || campo); // uno que no conocemos se ve con su nombre, no se esconde
+  function valorDe(campo, v) {
+    if (v == null || v === '') return h('span', { class: 'tenue' }, campo === 'resultado' ? 'El servidor no lo mandó' : 'Sin dato');
+    if (typeof v === 'boolean') return v ? 'Sí' : 'No';
+    if (CON_VALOR.has(campo)) return VALOR[v] || String(v);
+    if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}(T|$)/.test(v) && !Number.isNaN(Date.parse(v))) return fechaLarga(v);
+    if (campo === 'huellaTexto') return h('span', { class: 'mono' }, `${String(v).slice(0, 12)}…`);
+    return typeof v === 'object' ? JSON.stringify(v) : String(v);
+  }
+  // { firma: { metodo } } → { 'firma.metodo': … }: cada dato en su renglón.
+  const plano = (o, prefijo = '') => Object.entries(o || {}).reduce((t, [k, v]) => (
+    v && typeof v === 'object' && !Array.isArray(v) ? { ...t, ...plano(v, `${prefijo}${k}.`) } : { ...t, [prefijo + k]: v }), {});
+  const SIN_MOSTRAR = new Set(['id', 'pacienteId', 'firma.trazos', 'fichaOriginal']);
+  // Los que acepta una corrección. Aceptar un alta repetida no toca los demás.
+  const CORREGIBLES = new Set(['nombre', 'apellidoPaterno', 'apellidoMaterno', 'nacimiento', 'edad', 'edadEn', 'comunidad', 'municipio', 'entidadNacimiento', 'idExterno', 'idEira']);
+
+  function filasConflicto(c) {
+    // En corrección y alta se compara contra la ficha; en lo demás, un registro completo contra el otro.
+    const p = plano(c.propuesto), a = plano(c.actual);
+    if (!['estudio', 'visita', 'consentimiento'].includes(c.tipo)) {
+      const filas = (c.campos || []).map((f) => ({ ...f, fijo: f.propuesto == null || !CORREGIBLES.has(f.campo) }));
+      if (c.tipo !== 'alta' || !c.propuesto || !c.actual) return filas;
+      // El folio y lo demás que no se corrige: aceptar no lo cambia, pero hay que verlo antes de cerrar.
+      const fijos = Object.keys(p).filter((k) => !SIN_MOSTRAR.has(k) && !CORREGIBLES.has(k) && JSON.stringify(p[k]) !== JSON.stringify(a[k]));
+      return [...filas, ...fijos.map((campo) => ({ campo, propuesto: p[campo], actual: a[campo] ?? null, fijo: true }))];
+    }
+    if (c.tipo === 'estudio') { p.resultado ??= null; a.resultado ??= null; }
+    if (p.visitaId === a.visitaId) { delete p.visitaId; delete a.visitaId; } // un identificador solo dice algo si cambia
+    return [...new Set([...Object.keys(p), ...Object.keys(a)])].filter((k) => !SIN_MOSTRAR.has(k)).map((campo) => ({ campo, propuesto: p[campo] ?? null, actual: a[campo] ?? null }));
+  }
+
+  async function vistaConflictos(vista) {
+    document.title = 'Conflictos · Expediente Rosa';
+    let pendientes = [], cerrado = false;
+    const meta = h('p', { class: 'meta' }, 'Cargando…');
+    const cuerpo = h('div', {}, h('section', { class: 'panel' }, h('p', { class: 'cargando' }, 'Cargando…')));
+    vista.append(h('div', { class: 'encabezado' }, h('div', {}, h('h1', {}, 'Conflictos'), meta)), cuerpo);
+
+    const contar = () => {
+      meta.textContent = pendientes.length ? `${pendientes.length > 100 ? 'Más de 100 pendientes' : plural(pendientes.length, 'pendiente', 'pendientes')}, del más viejo al más nuevo. Nada se borra: lo que no aceptes queda guardado.` : 'Nada por decidir';
+      marcarCuenta('conflictos', pendientes.length || null);
+    };
+    const vacio = () => cuerpo.replaceChildren(h('section', { class: 'panel' }, vacioConMascota('Sin conflictos', 'Cuando dos aparatos manden datos distintos de lo mismo, aparecen aquí.')));
+
+    async function cargar() {
+      const r = await pedir('/api/conflictos');
+      if (cerrado) return;
+      if (!r.ok) {
+        meta.textContent = '';
+        cuerpo.replaceChildren(h('section', { class: 'panel' }, h('p', { class: 'error' }, `No se pudieron leer los conflictos (${porque(r)}). `), h('button', { class: 'boton secundario chico', type: 'button', onclick: cargar }, 'Reintentar')));
+        return;
+      }
+      pendientes = r.datos || [];
+      contar();
+      if (!pendientes.length) return vacio();
+      cuerpo.replaceChildren(h('ol', { class: 'conflictos', 'aria-label': 'Conflictos pendientes' }, pendientes.map(tarjeta)));
+    }
+
+    function tarjeta(c) {
+      const tipo = TIPO_CONFLICTO[c.tipo] || TIPO_CONFLICTO.correccion;
+      const idTitulo = `conflicto-${c.id}`;
+      const acciones = h('div', { class: 'acciones' });
+      const li = h('li', { class: 'panel conflicto', 'aria-labelledby': idTitulo, tabindex: '-1' },
+        h('div', { class: 'conflicto-cabeza' },
+          h('h2', { id: idTitulo }, c.paciente ? enlaceExpediente(c.paciente) : 'Paciente sin ficha', c.paciente ? h('span', { class: 'mono' }, c.paciente.folio) : null),
+          h('p', {}, h('b', {}, tipo.titulo), ` · ${MOTIVO_CONFLICTO[c.motivo] || c.motivo}`),
+          c.pacienteActual ? h('p', { class: 'otra-paciente' }, 'Son de dos pacientes. Lo de hoy es de ', enlaceExpediente(c.pacienteActual), ' ', h('span', { class: 'mono' }, c.pacienteActual.folio), c.paciente ? `; lo que llegó, de ${nombreCompleto(c.paciente)}.` : '.') : null,
+          c.firmaDistinta ? h('p', {}, 'La firma también es distinta. Aquí no se muestra ninguna de las dos.') : null,
+          h('p', { class: 'nota' }, `Lo mandó ${autorTexto(c.autor || c.dispositivo)} · ${cuando(c.creado)}`)),
+        h('div', { class: 'tabla-caja' }, h('table', { class: 'comparar' },
+          h('caption', { class: 'solo-lector' }, 'Lo que hay hoy junto a lo que llegó'),
+          h('thead', {}, h('tr', {}, ['Dato', 'Hoy', 'Lo que llegó'].map((t) => h('th', { scope: 'col' }, t)))),
+          h('tbody', {}, filasConflicto(c).map((f) => {
+            const distinto = JSON.stringify(f.propuesto ?? null) !== JSON.stringify(f.actual ?? null);
+            const cambio = f.alRecibir !== undefined && JSON.stringify(f.alRecibir ?? null) !== JSON.stringify(f.actual ?? null);
+            return h('tr', { class: distinto ? 'distinto' : null },
+              h('th', { scope: 'row' }, nombreCampo(f.campo), distinto ? h('span', { class: 'marca-distinto' }, 'Distinto') : null),
+              h('td', { 'data-lado': 'Hoy' }, valorDe(f.campo, f.actual), cambio ? h('small', {}, 'Cuando llegó decía: ', valorDe(f.campo, f.alRecibir)) : null),
+              h('td', { 'data-lado': 'Lo que llegó' }, valorDe(f.campo, f.propuesto), f.fijo && distinto ? h('small', {}, f.propuesto == null ? 'No venía. No se borra aunque lo aceptes' : 'No cambia aunque lo aceptes') : null));
+          })))),
+        acciones);
+
+      function preguntar(decision) {
+        const acepta = decision === 'aceptar';
+        const si = h('button', { class: 'boton principal', type: 'button', onclick: () => resolver(decision, si, no) }, acepta ? 'Sí, ' + tipo.aceptar[0].toLowerCase() + tipo.aceptar.slice(1) : 'Sí, dejar como está');
+        const no = h('button', { class: 'boton quieto', type: 'button', onclick: () => pintarAcciones(decision) }, 'Regresar');
+        acciones.replaceChildren(h('div', { class: 'decidir', role: 'group', 'aria-label': 'Confirmar', onkeydown: (ev) => { if (ev.key === 'Escape') no.click(); } },
+          h('p', {}, acepta ? tipo.pregunta : '¿Dejar el expediente como está? Lo que llegó no entra al expediente, pero queda guardado.'), si, no));
+        no.focus();
+      }
+      async function resolver(decision, si, no) {
+        si.disabled = no.disabled = true; si.setAttribute('aria-busy', 'true'); si.textContent = 'Guardando…';
+        const r = await pedir(`/api/conflictos/${encodeURIComponent(c.id)}/resolver`, { metodo: 'POST', cuerpo: decision === 'aceptar' ? { decision, visto: { pacienteId: c.pacienteId, version: c.versionActual } } : { decision } });
+        if (cerrado) return;
+        if (r.status === 409 && r.datos?.motivo === 'cambio') {
+          avisar('La ficha cambió mientras la revisabas.', { tipo: 'error', detalle: 'No se guardó nada. Aquí están los datos de ahora.' });
+          await cargar();
+          return document.getElementById(idTitulo)?.closest('li').focus();
+        }
+        if (!r.ok && r.status !== 404) {
+          avisar('No se guardó tu decisión.', { tipo: 'error', detalle: r.status === 409 && typeof r.datos?.error === 'string' ? mayuscula(r.datos.error) + '.' : `Falló porque ${porque(r)}. Intenta otra vez.` });
+          return pintarAcciones(decision);
+        }
+        avisar(r.ok ? (decision === 'aceptar' ? tipo.listo : 'El expediente quedó como estaba.') : 'Alguien más ya lo había resuelto.', { detalle: r.ok ? 'Queda en la bitácora.' : null });
+        const i = pendientes.indexOf(c);
+        pendientes.splice(i, 1);
+        await sacar(li);
+        contar();
+        // El servidor manda los primeros 100: antes de decir que no queda nada, se pregunta otra vez.
+        if (!pendientes.length) { await cargar(); $('#vista').focus(); } else cuerpo.querySelectorAll('.conflicto')[Math.min(i, pendientes.length - 1)]?.focus();
+      }
+      function pintarAcciones(enfocar) {
+        const aceptar = h('button', { class: 'boton secundario', type: 'button', disabled: !c.paciente, onclick: () => preguntar('aceptar') }, tipo.aceptar);
+        const rechazar = h('button', { class: 'boton secundario', type: 'button', onclick: () => preguntar('rechazar') }, 'Dejar como está');
+        acciones.replaceChildren(aceptar, rechazar, c.paciente ? '' : h('span', { class: 'falta' }, 'Falta: la ficha de la paciente'));
+        if (enfocar) (enfocar === 'aceptar' ? aceptar : rechazar).focus();
+      }
+      pintarAcciones();
+      return li;
+    }
+
+    await cargar();
+    return () => { cerrado = true; };
+  }
+
+  // ---------- Expediente ----------
+  // La edad que cumplió hoy: por su nacimiento o, si no se sabe, la que tenía más los años que han pasado.
+  const edadHoy = (p) => (p.nacimiento ? edadDe(p.nacimiento) : p.edad == null ? null : p.edad + (p.edadEn ? edadDe(p.edadEn) : 0));
+
+  async function vistaExpediente(vista, q) {
+    document.title = 'Expediente · Expediente Rosa';
+    let cerrado = false;
+    const cuerpo = h('div', { class: 'expediente' }, h('section', { class: 'panel' }, h('p', { class: 'cargando' }, 'Cargando…')));
+    vista.append(cuerpo);
+    const r = await pedir(`/api/pacientes/${encodeURIComponent(q.id || '')}`);
+    if (cerrado) return;
+    if (!r.ok) {
+      cuerpo.replaceChildren(h('section', { class: 'panel' }, h('p', { class: 'error' }, r.status === 404 ? 'No hay una paciente con ese expediente.' : `No se pudo leer el expediente (${porque(r)}).`)));
+      return;
+    }
+    const p = r.datos, edad = edadHoy(p);
+    const dato = (titulo, valor, clase) => h('div', {}, h('dt', {}, titulo), h('dd', { class: clase || null }, valor));
+    // Lo que la organización no usa no sale, salvo que ya traiga algo escrito.
+    const configurable = (campo, valor) => {
+      const uso = org.formulario[campo] || 'opcional';
+      if (uso === 'oculto' && !valor) return null;
+      return dato(campo === 'idExterno' ? org.etiquetas.idExterno : nombreCampo(campo), valor || (uso === 'obligatorio' ? h('span', { class: 'falta' }, 'Falta') : 'Sin dato'));
+    };
+    const estudios = (p.estudios || []).slice().sort((a, b) => b.fecha.localeCompare(a.fecha));
+    const visitas = (p.visitas || []).slice().sort((a, b) => b.fecha.localeCompare(a.fecha));
+    const seccion = (id, titulo, sub, ...hijos) => h('section', { class: 'panel', 'aria-labelledby': id },
+      h('div', { class: 'panel-cabeza' }, h('h2', { class: 'panel-titulo', id }, titulo), sub ? h('p', {}, sub) : null), ...hijos);
+    const tabla = (cabezas, filas) => h('div', { class: 'tabla-caja' }, h('table', {},
+      h('thead', {}, h('tr', {}, cabezas.map((t) => h('th', { scope: 'col' }, t)))), h('tbody', {}, filas.map((f) => h('tr', {}, f.map((x) => h('td', {}, x)))))));
+    const resultado = (e) => (e.resultado
+      ? h('span', { class: 'con-icono' }, icono(ICONOS[e.resultado] ? e.resultado : 'pendiente'), VALOR[e.resultado] || e.resultado)
+      : 'El servidor no lo mandó');
+
+    cuerpo.replaceChildren(
+      h('div', { class: 'encabezado' }, h('div', {}, h('h1', {}, nombreCompleto(p)), h('p', { class: 'meta' }, h('span', { class: 'mono' }, p.folio), p.comunidad))),
+      p.fusionadaEn ? h('section', { class: 'panel' }, h('p', {}, 'Esta ficha se unió a otra. ', h('a', { class: 'enlace-persona', href: hrefExpediente(p.fusionadaEn) }, 'Abrir la que quedó'))) : '',
+      seccion('t-datos', 'Datos', null, h('dl', { class: 'ficha' },
+        dato('Edad', edad == null ? 'Sin dato' : `${edad} años`),
+        p.nacimiento ? dato('Nacimiento', fechaLarga(p.nacimiento)) : null,
+        configurable('municipio', p.municipio), configurable('entidadNacimiento', p.entidadNacimiento), configurable('idExterno', p.idExterno ?? p.idEira))),
+      seccionConsentimiento(p, seccion),
+      seccion('t-estudios', 'Estudios', plural(estudios.length, 'estudio', 'estudios'), estudios.length ? tabla(['Fecha', 'Estudio', 'Resultado', 'Clasificación', 'Etapa', 'Nota'], estudios.map((e) => [
+        fechaLarga(e.fecha.slice(0, 10)), TIPO_ESTUDIO[e.tipo] || e.tipo,
+        h('div', { class: 'persona' }, resultado(e), e.declarado?.resultado ? h('small', {}, `El teléfono decía: ${VALOR[e.declarado.resultado] || e.declarado.resultado}`) : null),
+        h('div', { class: 'persona' }, e.clasificacion || 'Sin dato', e.conducta ? h('small', {}, VALOR[e.conducta] || e.conducta) : null), VALOR[e.etapa] || e.etapa || 'Sin dato', e.nota || '',
+      ])) : h('p', { class: 'tenue' }, 'Sin estudios.')),
+      seccion('t-visitas', 'Visitas', plural(visitas.length, 'visita', 'visitas'), visitas.length ? tabla(['Fecha', 'Comunidad', 'Jornada', 'Motivo'],
+        visitas.map((v) => [fechaLarga(v.fecha), v.comunidad, v.jornada || 'Sin dato', v.motivo || 'Sin dato'])) : h('p', { class: 'tenue' }, 'Sin visitas.')),
+    );
+    return () => { cerrado = true; };
+  }
+
+  // Los trazos vienen entre 0 y 1. Un trazo de un solo punto es un punto, no una línea.
+  function dibujarFirma(firma, descripcion) {
+    const LADO = 500; // la misma escala en los dos ejes; el alto, hasta donde llegó la firma
+    const alto = Math.max(0.3, ...(firma.trazos || []).flat().map(([, y]) => y + 0.02)) * LADO;
+    const xy = ([x, y]) => `${(x * LADO).toFixed(1)} ${(y * LADO).toFixed(1)}`;
+    return s('svg', { viewBox: `0 0 ${LADO} ${alto.toFixed(1)}`, class: 'firma-trazos', role: 'img', 'aria-label': descripcion },
+      (firma.trazos || []).map((t) => (t.length > 1
+        ? s('path', { d: 'M' + t.map(xy).join('L') })
+        : s('circle', { cx: t[0][0] * LADO, cy: t[0][1] * LADO, r: 1.5 }))));
+  }
+
+  function seccionConsentimiento(p, seccion) {
+    const cuerpo = h('div', { class: 'consentimientos', 'aria-live': 'polite' });
+    const ver = h('button', { class: 'boton secundario chico', type: 'button', onclick: abrir }, 'Ver consentimiento firmado');
+    // No se pide solo: cada consulta queda en la bitácora con el nombre de quien la hizo.
+    cuerpo.append(p.firmaGuardada
+      ? h('div', { class: 'acciones' }, ver, h('span', { class: 'nota' }, 'Consultarlo queda en la bitácora con tu nombre.'))
+      : h('p', { class: 'tenue' }, 'El servidor no tiene la firma. Puede seguir en el teléfono donde se tomó.'));
+    async function abrir() {
+      ver.disabled = true; ver.setAttribute('aria-busy', 'true');
+      const r = await pedir(`/api/pacientes/${encodeURIComponent(p.id)}/consentimientos`);
+      ver.disabled = false; ver.removeAttribute('aria-busy');
+      if (!r.ok) { avisar('No se pudo leer el consentimiento.', { tipo: 'error', detalle: `Falló porque ${porque(r)}.` }); return; }
+      const lista = (Array.isArray(r.datos) ? r.datos : r.datos?.consentimientos || []).slice().sort((a, b) => b.aceptado.localeCompare(a.aceptado));
+      const vista = h('ol', { class: 'lista-consentimientos', tabindex: '-1' }, lista.map(uno));
+      cuerpo.replaceChildren(lista.length ? vista : h('p', { class: 'tenue' }, 'El servidor no tiene ninguno.'));
+      vista.focus();
+    }
+    function uno(c) {
+      const vigente = org.consentimiento?.version === c.version && !c.textoDesconocido ? org.consentimiento : null;
+      return h('li', {},
+        h('figure', {}, c.firma?.trazos?.length ? dibujarFirma(c.firma, `Firma de ${nombreCompleto(p)}`) : h('p', { class: 'tenue' }, 'Llegó sin trazos.'),
+          h('figcaption', {}, `Aceptó el ${fechaLarga(c.aceptado)} · la registró ${c.registradoPor}${c.firma?.metodo ? ` · ${(VALOR[c.firma.metodo] || c.firma.metodo).toLowerCase()}` : ''}`)),
+        h('div', { class: 'texto-firmado' },
+          h('p', {}, h('b', {}, `Versión ${c.version}`)),
+          c.textoDesconocido ? h('p', { class: 'estado-pendiente' }, 'El texto que firmó no es ninguno de los de esta organización. Revísalo antes de darlo por bueno.')
+            : !vigente ? h('p', { class: 'tenue' }, 'Firmó una versión anterior a la vigente.') : null,
+          vigente?.ficticio ? h('p', { class: 'estado-pendiente' }, 'Es un texto de prueba, no un consentimiento válido.') : null,
+          vigente ? h('details', {}, h('summary', {}, 'Leer lo que firmó'), h('h3', {}, vigente.titulo), vigente.parrafos.map((t) => h('p', {}, t))) : null));
+    }
+    return seccion('t-consentimiento', 'Consentimiento', p.consentimiento ? `Lo aceptó el ${fechaLarga(p.consentimiento)}${p.consentimientoVersion ? ` · versión ${p.consentimientoVersion}` : ''}` : 'Sin fecha', cuerpo);
+  }
+
   // ---------- 5. Bitácora ----------
   const QUE = {
     alta: 'Dio de alta a una paciente',
@@ -1075,7 +1367,7 @@
     'conflicto-rechazar': 'Rechazó un cambio en conflicto',
     'duplicado-unir': 'Unió dos fichas de la misma paciente',
     'duplicado-separar': 'Marcó dos fichas como distintas',
-    'seguimiento-atendido': 'Marcó a una paciente como avisada',
+    'seguimiento-atendido': 'Marcó a una paciente como atendida',
     avisado: 'Marcó a una paciente como avisada',
     'estudio-avisado': 'Marcó a una paciente como avisada',
     interpretacion: 'Interpretó un papanicolaou',
@@ -1084,6 +1376,9 @@
     'jornada-cancelada': 'Canceló una jornada',
     'consulta-asistente': 'Consultó al asistente',
     'cuenta-bloqueada': 'Frenó los intentos de entrar a una cuenta',
+    'reenvio-distinto': 'Mandó otra vez un registro, con otros datos',
+    consentimiento: 'Registró un consentimiento',
+    'consentimiento-consultado': 'Consultó un consentimiento firmado',
   };
   // Cada tipo cae en un grupo: el grupo da el ícono, la cifra del resumen y el filtro.
   // `siempre`: aparece en el resumen aunque vaya en cero (las cifras que coordinación revisa).
@@ -1098,6 +1393,8 @@
     { id: 'jornada', nombre: 'Jornadas programadas', uno: 'jornada programada', varios: 'jornadas programadas', tipos: ['jornada-programada'], siempre: true },
     { id: 'jornada-cancelada', nombre: 'Jornadas canceladas', uno: 'jornada cancelada', varios: 'jornadas canceladas', tipos: ['jornada-cancelada'] },
     { id: 'actualizacion', nombre: 'Correcciones', uno: 'corrección', varios: 'correcciones', tipos: ['actualizacion'] },
+    { id: 'consentimiento', nombre: 'Consentimientos', uno: 'consentimiento', varios: 'consentimientos', tipos: ['consentimiento'] },
+    { id: 'consentimiento-consultado', nombre: 'Consentimientos consultados', uno: 'consentimiento consultado', varios: 'consentimientos consultados', tipos: ['consentimiento-consultado'] },
     { id: 'asistente', nombre: 'Consultas al asistente', uno: 'consulta al asistente', varios: 'consultas al asistente', tipos: ['consulta-asistente'] },
     { id: 'cuenta', nombre: 'Cuentas frenadas', uno: 'cuenta frenada', varios: 'cuentas frenadas', tipos: ['cuenta-bloqueada'] },
     { id: 'otro', nombre: 'Otros', uno: 'otro movimiento', varios: 'otros movimientos', tipos: [] },
@@ -1117,6 +1414,8 @@
     jornada: '<rect x="2.25" y="3.25" width="11.5" height="10.5" rx="2"/><path d="M2.25 6.75h11.5M5.5 1.75v3M10.5 1.75v3"/>',
     'jornada-cancelada': '<rect x="2.25" y="3.25" width="11.5" height="10.5" rx="2"/><path d="M2.25 6.75h11.5M5.5 1.75v3M10.5 1.75v3M6.25 9l3.5 3.25M9.75 9l-3.5 3.25"/>',
     actualizacion: '<path d="M10.75 2.25l3 3-8.25 8.25H2.5v-3z"/><path d="M9.25 3.75l3 3"/>',
+    consentimiento: '<path d="M3.25 1.75h6.5l3 3v9.5h-9.5z"/><path d="M5.25 11.25c1-2.5 1.75-2.5 1.75-1s.75 1.25 1.5 0 1.25-.5 2.25.5"/>',
+    'consentimiento-consultado': '<path d="M1.5 8S4 3.75 8 3.75 14.5 8 14.5 8 12 12.25 8 12.25 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="1.75"/>',
     asistente: '<path d="M2.5 3.25h11v7.25h-6l-3 2.5v-2.5h-2z"/>',
     cuenta: '<rect x="3.25" y="7" width="9.5" height="6.75" rx="1.75"/><path d="M5.25 7V5a2.75 2.75 0 0 1 5.5 0v2"/>',
     otro: '<circle cx="8" cy="8" r="6.25"/><circle cx="8" cy="8" r="1" fill="currentColor"/>',
@@ -1152,7 +1451,7 @@
     if (esTelefono(a)) return h('span', { class: 'autor telefono' }, `Teléfono ${a}`);
     return h('b', { class: 'autor', title: f.dispositivo && f.dispositivo !== a ? `Desde ${f.dispositivo}` : null }, a);
   }
-  const CAMPOS = { nombre: 'nombre', apellidoPaterno: 'apellido paterno', apellidoMaterno: 'apellido materno', nacimiento: 'fecha de nacimiento', edad: 'edad', comunidad: 'comunidad', municipio: 'municipio', entidadNacimiento: 'entidad de nacimiento', idEira: 'folio de la organización', telefono: 'teléfono', curp: 'CURP' };
+  const CAMPOS = { nombre: 'nombre', apellidoPaterno: 'apellido paterno', apellidoMaterno: 'apellido materno', nacimiento: 'fecha de nacimiento', edad: 'edad', edadEn: 'fecha de la edad', comunidad: 'comunidad', municipio: 'municipio', entidadNacimiento: 'entidad de nacimiento', idExterno: 'folio de la organización', idEira: 'folio de la organización', telefono: 'teléfono', curp: 'CURP' };
   const enLista = (xs) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} y ${xs[xs.length - 1]}`);
 
   // La frase de una fila. `ctx.folio(f)` pinta el folio de la paciente; `ctx.otra(f)` el de la otra ficha;
@@ -1168,12 +1467,15 @@
       case 'estudio': return ['registró un estudio', de()];
       case 'actualizacion': return ['corrigió ', campos || 'datos', de()];
       case 'conflicto': return ['mandó un cambio', ella ? '' : [' a ', F()], ' que chocó con otro', campos ? ` (${campos})` : ''];
+      case 'consentimiento': return ['registró el consentimiento', de()];
+      case 'consentimiento-consultado': return ['consultó el consentimiento firmado', de()];
       case 'conflicto-aceptar': return ['aceptó el cambio en conflicto', de()];
       case 'conflicto-rechazar': return ['rechazó el cambio en conflicto', de()];
       case 'duplicado-unir': return ella ? ['la unió con ', O()] : ['unió ', F(), ' con ', O()];
       case 'duplicado-separar': return ella ? ['marcó que es distinta de ', O()] : ['marcó ', F(), ' y ', O(), ' como distintas'];
       case 'interpretacion': case 'estudio-interpretado': return ella ? 'interpretó su papanicolaou' : ['interpretó el papanicolaou de ', F()];
-      case 'avisado': case 'estudio-avisado': case 'seguimiento-atendido': return ella ? 'la marcó como avisada' : ['marcó a ', F(), ' como avisada'];
+      case 'avisado': case 'estudio-avisado': return ella ? 'la marcó como avisada' : ['marcó a ', F(), ' como avisada'];
+      case 'seguimiento-atendido': return ella ? 'la marcó como atendida' : ['marcó a ', F(), ' como atendida'];
       case 'jornada-programada': return ['programó una jornada', lugar];
       case 'jornada-cancelada': return ['canceló la jornada', lugar];
       case 'consulta-asistente': return 'consultó al asistente';
@@ -1443,13 +1745,14 @@
       const meta = h('p', { class: 'nota' });
       const contenido = h('div', { class: 'cajon-cuerpo' });
       const filtrar = h('button', { class: 'boton secundario chico', type: 'button' }, 'Filtrar la lista por este folio');
+      const expediente = h('a', { class: 'boton secundario chico' }, 'Abrir expediente');
       const el = h('dialog', { class: 'cajon', 'aria-labelledby': 'cajon-titulo' },
         h('div', { class: 'cajon-cabeza' },
           h('div', {}, h('p', { class: 'nota' }, 'Bitácora de la paciente'), titulo),
           h('button', { class: 'boton quieto cerrar', type: 'button', 'aria-label': 'Cerrar', onclick: () => cerrar() },
             s('svg', { viewBox: '0 0 16 16', class: 'icono', 'aria-hidden': 'true' }, s('path', { d: 'M3.5 3.5l9 9M12.5 3.5l-9 9', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round' })))),
         meta, contenido,
-        h('div', { class: 'cajon-pie' }, filtrar, h('p', { class: 'nota' }, 'Solo quién, qué y cuándo. Los resultados se ven en el expediente.')));
+        h('div', { class: 'cajon-pie' }, filtrar, expediente, h('p', { class: 'nota' }, 'Aquí solo va quién, qué y cuándo. Los resultados están en el expediente.')));
       let origen = null, pedido = 0;
       el.addEventListener('click', (ev) => { if (ev.target === el) cerrar(); }); // clic en el fondo
       el.addEventListener('close', () => { origen?.focus?.(); });
@@ -1462,6 +1765,7 @@
         meta.textContent = 'Cargando…';
         contenido.replaceChildren(esqueletoBitacora(3));
         filtrar.hidden = !folio;
+        expediente.href = hrefExpediente(pacienteId);
         filtrar.onclick = () => { filtros.folio = folio.toUpperCase(); buscaFolio.value = filtros.folio; filtros.tipo = ''; cerrar(); cambio(); };
         if (!el.open) el.showModal();
         const r = await pedir(conQuery('/api/bitacora', { limite: '200', pacienteId }));
@@ -1494,11 +1798,10 @@
 
   // ---------- 6. Asistente ----------
   // Las cifras las calcula la API. El modelo de Apple viene apagado; encendido, solo redacta.
-  const SUGERIDAS = [
-    '¿Cuántas mujeres de San Martín Peras tienen un BI-RADS 4 sin atender?',
+  const sugeridas = (comunidad) => [
+    `¿Cuántas mujeres${comunidad ? ` de ${comunidad}` : ''} tienen un BI-RADS 4 sin atender?`,
     'Resume la jornada de hoy',
-    '¿Qué pasó con Eulalia?',
-    '¿Qué papanicolaous llevan más tiempo esperando?',
+    ...(captura('papanicolaou') ? ['¿Qué papanicolaous llevan más tiempo esperando?'] : []),
   ];
   const turnos = []; // la conversación sigue ahí si cambias de vista y regresas
   let modeloCaliente = false;
@@ -1539,7 +1842,7 @@
       h('label', { class: 'solo-lector', for: 'pregunta' }, 'Pregunta'),
       h('div', { class: 'fila-pregunta' }, campo, boton),
       h('div', { class: 'chips', role: 'group', 'aria-label': 'Preguntas sugeridas' },
-        SUGERIDAS.map((t) => h('button', { class: 'chip', type: 'button', onclick: () => { campo.value = t; enviar(t); } }, t))));
+        sugeridas(comunidad || comunidadesConocidas[0]?.comunidad).map((t) => h('button', { class: 'chip', type: 'button', onclick: () => { campo.value = t; enviar(t); } }, t))));
 
     vista.append(
       h('div', { class: 'encabezado' },
@@ -1712,7 +2015,7 @@
 
   let arranqueListo;
   fetch('/api/organizacion').then((r) => (r.ok ? r.json() : null), () => null).then((o) => {
-    if (o) org = o;
+    if (o) usarOrganizacion(o);
     arranqueListo = org.nombre ? arrancar() : Promise.resolve();
     window.addEventListener('hashchange', mostrar);
     mostrar();

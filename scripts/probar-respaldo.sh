@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
 # Ida y vuelta del respaldo: siembra, respalda, destruye el volumen, restaura en un Valkey vacío
-# y compara la huella de todo el contenido. También comprueba que un mal respaldo no toca nada.
+# y compara la huella de todo el contenido. También comprueba que un mal respaldo no toca nada y que
+# restaurar no revive sesiones, bajas ni contraseñas viejas.
 # No toca un despliegue existente: usa su propio proyecto, volúmenes, puerto y secretos.
 #   LLAVES=200000 scripts/probar-respaldo.sh   # para medir con más datos
 set -euo pipefail
 cd "$(dirname "$0")/.."
 T=$(mktemp -d)
 export COMPOSE_PROJECT_NAME="expediente-rosa-respaldo-$$" COMPOSE_ENV_FILES=/dev/null
-export VALKEY_CONTRASENA=$(openssl rand -hex 24) CLAVE_DATOS=$(openssl rand -base64 32) VERSION=prueba PUERTO_API=${PUERTO_API:-8790}
+export ORGANIZACION=ejemplo VALKEY_CONTRASENA=$(openssl rand -hex 24) CLAVE_DATOS=$(openssl rand -base64 32) VERSION=prueba-respaldo-$$ PUERTO_API=${PUERTO_API:-$((20000 + $$ % 20000))}
 export RESPALDO_DIR="$T/respaldos" RESPALDO_CONSERVAR=2 RESPALDO_S3=
 LLAVES=${LLAVES:-5000}
 URL=http://127.0.0.1:$PUERTO_API/api
 dc() { docker compose -f compose.prod.yml "$@"; }
 ESCRITOR=
-limpiar() { [[ -z "$ESCRITOR" ]] || kill "$ESCRITOR" 2>/dev/null || true; dc --profile respaldo down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$T"; }
+limpiar() { [[ -z "$ESCRITOR" ]] || kill "$ESCRITOR" 2>/dev/null || true; dc --profile respaldo down -v --remove-orphans >/dev/null 2>&1 || true; docker rmi "expediente-rosa-api:$VERSION" >/dev/null 2>&1 || true; rm -rf "$T"; }
 trap limpiar EXIT
 ok() { echo "  ok   $1"; }
 falla() { echo "  MAL  $1"; tail -20 "$T/salida" 2>/dev/null; dc logs --tail 20; exit 1; }
@@ -25,7 +26,9 @@ desde() { perl -MTime::HiRes=time -e 'printf "%.1f", time - $ARGV[0]' "$1"; }
 
 # Huella de TODO: cada llave con su tipo, su contenido en bytes y la fecha exacta en que vence.
 # No usa DUMP: el mismo contenido puede serializarse distinto antes y después de cargarlo.
-huella() { dc exec -T api node --input-type=module - <<'JS'
+# `huella expedientes` deja fuera lo que restaurar cambia a propósito: sesiones, dispositivos, la época
+# y, de cada cuenta, si está suspendida y su generación.
+huella() { dc exec -T -e SOLO="${1:-}" api node --input-type=module - <<'JS'
 import { createHash } from 'node:crypto';
 import Valkey from 'iovalkey';
 const v = new Valkey(process.env.VALKEY_URL);
@@ -42,13 +45,17 @@ const leer = {
 const llaves = [];
 let cursor = '0';
 do { const [c, l] = await v.scanBuffer(cursor, 'COUNT', 1000); cursor = String(c); llaves.push(...l); } while (cursor !== '0');
-const unicas = [...new Set(llaves.map((k) => k.toString('hex')))].sort();
+const expedientes = process.env.SOLO === 'expedientes';
+const unicas = [...new Set(llaves.filter((k) => !expedientes || !/^(sesion:|dispositivo:|epoca$)/.test(k.toString())).map((k) => k.toString('hex')))].sort();
+const deRestaurar = ['suspendida', 'generacion'].map((x) => Buffer.from(x).toString('hex'));
 const h = createHash('sha256');
 for (let i = 0; i < unicas.length; i += 500) {
   const lote = await Promise.all(unicas.slice(i, i + 500).map(async (n) => {
     const k = Buffer.from(n, 'hex'); const tipo = await v.type(k);
     if (!leer[tipo]) throw new Error(`tipo sin cubrir: ${tipo}`);
-    return JSON.stringify([n, tipo, await leer[tipo](k), await v.call('PEXPIRETIME', k)]);
+    let valor = await leer[tipo](k);
+    if (expedientes && k.toString().startsWith('usuario:')) valor = valor.filter(([campo]) => !deRestaurar.includes(campo));
+    return JSON.stringify([n, tipo, valor, await v.call('PEXPIRETIME', k)]);
   }));
   for (const l of lote) h.update(l + '\n');
 }
@@ -73,8 +80,13 @@ ultimo() { ls "$RESPALDO_DIR"/*.rdb.age | tail -1; }
 echo "Sembrar"
 dc up -d --wait --wait-timeout 120 >/dev/null 2>&1 || falla "los servicios no quedaron sanos"
 if respaldar || ! grep -q "está vacía" "$T/salida"; then falla "respaldó una base vacía"; else ok "una base vacía no se respalda"; fi
-CLAVE=$(dc exec -T api node dist/usuario.js alta prueba enfermeria "Cuenta de prueba" | sed 's/.*vez: //' | tr -d '\r')
-TOKEN=$(curl -s -X POST -H 'content-type: application/json' -d "{\"usuario\":\"prueba\",\"contrasena\":\"$CLAVE\"}" "$URL/sesion" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+usuario() { dc exec -T api node dist/usuario.js "$@" 2>&1 | tr -d '\r'; }
+cuenta() { usuario alta "$1" "$2" "Cuenta $1" | sed 's/.*vez: //'; } # imprime la contraseña
+entra() { codigo -X POST -H 'content-type: application/json' -d "{\"usuario\":\"$1\",\"contrasena\":\"$2\"}" "$URL/sesion"; }
+token() { curl -s -X POST -H 'content-type: application/json' -d "{\"usuario\":\"$1\",\"contrasena\":\"$2\"}" "$URL/sesion" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p'; }
+sirve() { codigo -H "authorization: Bearer $1" "$URL/sesion"; }
+CLAVE=$(cuenta prueba enfermeria)
+TOKEN=$(token prueba "$CLAVE")
 CON=(-H "authorization: Bearer $TOKEN" -H 'content-type: application/json')
 uuid() { printf '7f1a1c52-3c0e-4a55-9d0b-%012d' "$1"; }
 alta() { codigo -X POST "${CON[@]}" "$URL/sync" -d "$(printf '{"dispositivo":"prueba","eventos":[{"llave":"alta-de-prueba-%s","tipo":"alta","paciente":{"id":"%s","folio":"T-%s","nombre":"Zoraida","apellidoPaterno":"Prueba%s","edad":50,"comunidad":"Tuxpan","consentimiento":"2026-12-23","creadaPor":"x","creada":"2026-12-23"}}]}' "$1" "$(uuid "$1")" "$1" "$1")"; }
@@ -102,18 +114,45 @@ done
 
 echo "Ida y vuelta"
 # Los contadores de intentos de entrada vencen en minutos: sin quitarlos, la huella cambiaría sola.
-valkey EVAL "for _,k in ipairs(redis.call('SCAN',0,'COUNT',10000000)[2]) do local t=redis.call('TTL',k) if t>=0 and t<3600 then redis.call('DEL',k) end end" 0 >/dev/null
-ORIGINAL=$(huella)
+sin_contadores() { valkey EVAL "for _,k in ipairs(redis.call('KEYS','limite:*')) do redis.call('DEL',k) end" 0 >/dev/null; }
+sin_contadores
+CLAVE_BAJA=$(cuenta despedida coordinacion); TOKEN_BAJA=$(token despedida "$CLAVE_BAJA")
+CLAVE_VIEJA=$(cuenta cambia medico); TOKEN_CERRADO=$(token cambia "$CLAVE_VIEJA")
+igual "las tres sesiones sirven antes del respaldo" "$(sirve "$TOKEN")$(sirve "$TOKEN_BAJA")$(sirve "$TOKEN_CERRADO")" 200200200
+valkey SET epoca epoca-del-respaldo >/dev/null
+ORIGINAL=$(huella expedientes)
 respaldar || falla "el respaldo falló"
 BUENO=$(ultimo)
+# Lo que pasa después del respaldo y restaurar no debe deshacer: una baja, un cambio de contraseña y una salida.
+usuario baja despedida >/dev/null; cuenta cambia medico >/dev/null
+igual "salir cierra la sesión" "$(codigo -X DELETE "${CON[@]}" "$URL/sesion")$(sirve "$TOKEN")" 200401
+CON=(-H "authorization: Bearer $(token prueba "$CLAVE")" -H 'content-type: application/json')
 alta 900000 >/dev/null # posterior al respaldo: no debe aparecer
-[[ "$(huella)" != "$ORIGINAL" ]] && ok "la huella nota un alta de más" || falla "la huella no distingue contenidos"
+[[ "$(huella expedientes)" != "$ORIGINAL" ]] && ok "la huella nota un alta de más" || falla "la huella no distingue contenidos"
 dc down -v >/dev/null 2>&1
 INICIO=$(ahora)
 restaurar "$BUENO" || falla "no restauró en una base vacía"
 RTO=$(desde "$INICIO")
 igual "la API responde" "$(codigo "$URL/salud")" 200
-igual "el contenido es idéntico, llave por llave" "$(huella)" "$ORIGINAL"
+igual "el contenido es idéntico, llave por llave" "$(huella expedientes)" "$ORIGINAL"
+
+echo "Restaurar no revive accesos"
+igual "ningún token de antes sirve" "$(sirve "$TOKEN")$(sirve "$TOKEN_BAJA")$(sirve "$TOKEN_CERRADO")" 401401401
+igual "nadie entra: ni la dada de baja, ni con la contraseña vieja, ni con la buena" "$(entra despedida "$CLAVE_BAJA")$(entra cambia "$CLAVE_VIEJA")$(entra prueba "$CLAVE")" 401401401
+igual "no queda ninguna sesión ni aparato conocido" "$(valkey EVAL "local n=0 for _,k in ipairs(redis.call('SCAN',0,'COUNT',10000000)[2]) do if k:find('^sesion:') or k:find('^dispositivo:') then n=n+1 end end return n" 0)" 0
+[[ "$(valkey GET epoca)" =~ ^[0-9a-f]{32}$ ]] && ok "la época es otra" || falla "la época no cambió: $(valkey GET epoca)"
+igual "la lista muestra las tres suspendidas" "$(usuario lista | grep -c SUSPENDIDA)" 3
+usuario reactivar --todas >/dev/null || true
+igual "sin ver la lista no se reactivan todas" "$(usuario lista | grep -c SUSPENDIDA)" 3
+CLAVE_ANTES=$CLAVE
+usuario baja despedida >/dev/null; CLAVE=$(usuario reactivar prueba | sed 's/.*vez: //')
+igual "reactivada, entra con la contraseña nueva; con la del respaldo no, ni las otras" "$(entra prueba "$CLAVE")$(entra prueba "$CLAVE_ANTES")$(entra cambia "$CLAVE_VIEJA")$(entra despedida "$CLAVE_BAJA")" 200401401401
+igual "su token de antes sigue sin servir" "$(sirve "$TOKEN")" 401
+usuario reactivar --todas "$(usuario lista | sed -n 's/.*--todas //p')" >/dev/null
+igual "con el código de la lista se reactivan las que quedan" "$(usuario lista | grep -c SUSPENDIDA || true)" 0
+CON=(-H "authorization: Bearer $(token prueba "$CLAVE")" -H 'content-type: application/json')
+
+echo "Lo restaurado queda en disco"
 curl -s "${CON[@]}" "$URL/pacientes/$(uuid 1)" | grep -q '"consentimiento":"2026-12-23"' && ok "el consentimiento se descifra" || falla "el consentimiento no se lee"
 LEIDO=$(huella) # leer renovó la sesión
 dc restart valkey >/dev/null 2>&1; dc up -d --wait >/dev/null 2>&1
@@ -121,11 +160,12 @@ igual "sigue ahí tras reiniciar Valkey" "$(huella)" "$LEIDO"
 
 echo "Un mal respaldo no toca nada"
 estado() { huella; docker inspect --format '{{.State.StartedAt}}' "$(dc ps -q valkey)" "$(dc ps -q api)"; dc exec -T valkey ls -A /data; }
+sin_contadores # los dejaron las entradas rechazadas de arriba
 ESTADO=$(estado)
 rechaza() { local que=$1 porque=$2; shift 2
   if "$@"; then falla "aceptó: $que"; fi
   grep -q "$porque" "$T/salida" || falla "$que: falló por otra razón"
-  [[ "$(estado)" == "$ESTADO" ]] && ok "$que" || falla "$que: cambió la base o reinició algo"; }
+  [[ "$(estado)" == "$ESTADO" ]] && ok "$que" || { diff <(echo "$ESTADO") <(estado) >> "$T/salida"; falla "$que: cambió la base o reinició algo"; }; }
 M="$T/malos"; mkdir "$M"; TAMANO=$(wc -c < "$BUENO" | tr -d " ")
 rechaza "base con datos, sin --reemplazar" "ya tiene datos" restaurar "$BUENO"
 cp "$BUENO" "$M/sin-huella"
@@ -140,9 +180,22 @@ rechaza "otra llave de respaldo" "no se pudo descifrar" restaurar --llave "$T/ot
 docker run --rm -i --user "$(id -u)" -v "$T/llave:/llave:ro" expediente-rosa-age:1.4.0 -d -i /llave < "$BUENO" > "$M/claro"; head -c $((TAMANO / 2)) "$M/claro" | cifrar > "$M/por-dentro"; sumar "$M/por-dentro"
 rechaza "bien cifrado pero incompleto por dentro" "Valkey no pudo cargar" restaurar --reemplazar "$M/por-dentro"
 rechaza "otra CLAVE_DATOS" "CLAVE_DATOS no es la" con_otra_clave "$BUENO"
+# Uno de antes de que la base recordara su llave, con lo cifrado solo dentro de las notas de los estudios.
+docker run --rm -i --entrypoint sh valkey/valkey:8.1-alpine -c 'cd /tmp && cat > dump.rdb && valkey-server --port 0 --unixsocket /tmp/s --save "" --daemonize yes --logfile log >/dev/null
+  until valkey-cli -s s ping 2>/dev/null | grep -q PONG; do sleep 0.2; done
+  valkey-cli -s s eval "local en=0 for _,k in ipairs(redis.call([[KEYS]],[[*]])) do local t=redis.call([[TYPE]],k).ok
+    if k==[[migracion:llave]] or k:match([[^conflicto:]]) or k:match([[^consentimiento:]]) then redis.call([[DEL]],k)
+    elseif t==[[hash]] then local h=redis.call([[HGETALL]],k) for i=1,#h,2 do if h[i+1]:sub(1,7)==[[enc:v1:]] then
+      if en==0 then redis.call([[RPUSH]],k..[[:estudios]],[[{\"id\":\"viejo\",\"nota\":\"]]..h[i+1]..[[\"}]]) en=1 end
+      redis.call([[HSET]],k,h[i],[[en claro]]) end end end end return en" 0 >&2
+  valkey-cli -s s save >/dev/null && cat dump.rdb' < "$M/claro" > "$M/viejo" 2> "$T/notas" || falla "no se pudo armar el respaldo viejo"
+grep -qx 1 "$T/notas" || falla "el respaldo viejo no trae notas cifradas: $(cat "$T/notas")"
+cifrar < "$M/viejo" > "$M/viejo.age"; sumar "$M/viejo.age"
+rechaza "otra CLAVE_DATOS, en un respaldo viejo" "CLAVE_DATOS no es la" con_otra_clave "$M/viejo.age"
 
 echo "Reemplazar, con el respaldo hecho mientras la API escribía"
 restaurar --reemplazar "$EN_VIVO" || falla "no reemplazó"
+igual "también al reemplazar se cierran las sesiones" "$(codigo "${CON[@]}" "$URL/sesion")" 401
 igual "la foto no parte una transacción" "$(valkey GET r:par-a)" "$(valkey GET r:par-b)"
 FALTAN=0; for n in $(awk -v a="$ANTES" '$1 <= a' "$T/confirmadas"); do [[ "$(valkey EXISTS "paciente:$(uuid "$n")")" == 1 ]] || FALTAN=$((FALTAN + 1)); done
 igual "está todo lo confirmado antes de empezar" "$FALTAN" 0

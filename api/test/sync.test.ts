@@ -1,14 +1,23 @@
 // Pruebas de la API contra un Valkey real, en la DB 15 para no tocar los datos
 // de la demo (DB 0). Requiere `docker compose up valkey`.
 import ejemplo from '../../contrato/ejemplos/sync-respuesta.json';
+import organizacion from '../../panel/organizaciones/ejemplo.json';
+import protocolo1 from '../../contrato/ejemplos/protocolo-1.json';
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { randomBytes, randomUUID } from 'node:crypto';
-import { comoRol } from './ayuda';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { atender, comoRol } from './ayuda';
 
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379/15';
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
+// Una organización con su texto vigente, el de los ejemplos del contrato, y uno anterior.
+const texto = (version: string, parrafos: string[]) => ({ version, titulo: 'Texto ficticio', parrafos, ficticio: true });
+process.env.ORGANIZACION = join(mkdtempSync(join(tmpdir(), 'org-')), 'o.json');
+writeFileSync(process.env.ORGANIZACION, JSON.stringify({ ...organizacion, nombre: 'Organización Ficticia', estados: ['Puebla'], consentimiento: texto('demo-1', protocolo1.textoDeEjemplo), consentimientosAnteriores: [texto('demo-0', ['Texto anterior.'])] }));
 
-const { default: raiz, valkey, cerrar, DIAS_SEGUIMIENTO } = await import('../src/index');
+const { default: raiz, valkey, cerrar } = await import('../src/index');
 const app = comoRol(raiz, valkey, 'coordinacion');
 
 const DIA = 24 * 60 * 60 * 1000;
@@ -52,12 +61,12 @@ describe('sync', () => {
 
   it('detecta a la misma señora escrita distinto y la manda a la cola', async () => {
     const a = paciente({ nombre: 'María Guadalupe', apellidoPaterno: 'Hernández', apellidoMaterno: 'Velázquez', nacimiento: '1979-03-02' });
-    const b = paciente({ nombre: 'Ma. Lupe', apellidoPaterno: 'Hdz', apellidoMaterno: 'Belasquez', edad: new Date().getFullYear() - 1979 });
+    const b = paciente({ nombre: 'Ma. Lupe', apellidoPaterno: 'Hdz', apellidoMaterno: 'Belasquez', edad: 47 }); // dada de alta en 2026
     await sync([alta(a)]);
     const r = await sync([alta(b)]);
     expect(r.posiblesDuplicados).toHaveLength(1);
     expect(r.posiblesDuplicados[0]).toMatchObject({ pacienteId: b.id, con: a.id });
-    const cola = await get('/api/duplicados');
+    const { pares: cola } = await get('/api/duplicados');
     expect(cola.some((d: any) => [d.a.id, d.b.id].sort().join() === [a.id, b.id].sort().join())).toBe(true);
   });
 
@@ -86,7 +95,7 @@ describe('sync', () => {
     expect(r.posiblesDuplicados).toHaveLength(1);
     await post('/api/duplicados/resolver', { a: madre.id, b: otra.id, decision: 'separar' });
     expect(await valkey.sismember(`distintas:${madre.id}`, otra.id)).toBe(1);
-    expect((await get('/api/duplicados')).some((d: any) => d.a.id === madre.id || d.b.id === madre.id)).toBe(false);
+    expect((await get('/api/duplicados')).pares.some((d: any) => d.a.id === madre.id || d.b.id === madre.id)).toBe(false);
   });
 });
 
@@ -102,11 +111,11 @@ describe('seguimiento de anormales (C1)', () => {
     expect(lista.map((s: any) => s.estudioId)).toEqual([viejo.id, nuevo.id]);
     expect(lista[0]).toMatchObject({ vencido: true, tipo: 'papanicolaou', paciente: { id: p.id, folio: p.folio } });
     expect(lista[1].vencido).toBe(false);
-    expect(Date.parse(lista[1].fechaLimite) - Date.parse(nuevo.fecha)).toBe(DIAS_SEGUIMIENTO * DIA);
+    expect(Date.parse(lista[1].fechaLimite) - Date.parse(nuevo.fecha)).toBe(15 * DIA);
 
-    expect((await post(`/api/seguimiento/${viejo.id}/atendido`)).status).toBe(200);
+    expect((await atender(app, viejo.id)).status).toBe(200);
     expect((await get('/api/seguimiento?comunidad=huehuetla')).map((s: any) => s.estudioId)).toEqual([nuevo.id]);
-    expect((await post(`/api/seguimiento/${viejo.id}/atendido`)).status).toBe(404);
+    expect((await atender(app, viejo.id)).status).toBe(404);
   });
 });
 
@@ -139,9 +148,9 @@ describe('tablero en vivo (C2)', () => {
   });
 
   it('manda por SSE el estado y después cada alta en cuanto llega', async () => {
-    const c = 'Pantepec';
+    const c = `Pantepec ${randomUUID()}`; // los avisos no distinguen bases: otra suite podría estar usando la misma
     const ctrl = new AbortController();
-    const r = await app.request(`/api/jornada/${c}/en-vivo`, { signal: ctrl.signal });
+    const r = await app.request(`/api/jornada/${encodeURIComponent(c)}/en-vivo`, { signal: ctrl.signal });
     expect(r.headers.get('content-type')).toContain('text/event-stream');
     const lector = r.body!.getReader();
     const dec = new TextDecoder();
@@ -159,7 +168,7 @@ describe('tablero en vivo (C2)', () => {
     await sync([alta(p)]);
     await leerHasta(/event: alta[\s\S]*\n\n/);
     const datos = JSON.parse(texto.split('event: alta')[1].match(/data: (.*)/)![1]);
-    expect(datos).toMatchObject({ tipo: 'alta', pacienteId: p.id, conteo: { comunidad: 'pantepec', altas: 1 } });
+    expect(datos).toMatchObject({ tipo: 'alta', pacienteId: p.id, conteo: { comunidad: c.toLowerCase(), altas: 1 } });
     ctrl.abort();
     await lector.cancel().catch(() => {});
   });
@@ -290,5 +299,78 @@ describe('protocolo 1', () => {
     const r = await post('/api/sync', { dispositivo: 'tel', eventos: lote });
     expect(await r.json()).toEqual({ aplicados: 2, repetidos: 0, posiblesDuplicados: expect.any(Array), conflictos: [] });
     expect((await post('/api/sync', { dispositivo: 'tel', eventos: [alta(paciente({ edad: 470 }))] })).status).toBe(400);
+  });
+});
+
+describe('consentimiento', () => {
+  const huella = (...parrafos: string[]) => createHash('sha256').update(parrafos.join('\n')).digest('hex');
+  const HUELLA = huella(...protocolo1.textoDeEjemplo);
+  const v1 = async (...eventos: object[]) => ((await (await post('/api/sync', { protocolo: 1, dispositivo: 'tel', eventos })).json()) as any).resultados as any[];
+  const firmado = (pacienteId: string, o: object = {}) => ({ llave: randomUUID(), tipo: 'consentimiento', consentimiento: {
+    id: randomUUID(), pacienteId, version: 'demo-1', huellaTexto: HUELLA, aceptado: '2026-12-20T10:00:00Z', registradoPor: 'Rocío Ficticia',
+    firma: { metodo: 'dedo', trazos: [[[0.123456, 0.2], [0.5, 0.654321]]] }, ...o } });
+  const persona = () => paciente({ nombre: 'Firma', apellidoPaterno: 'Ficticia' + randomUUID().slice(0, 5), edad: 50, comunidad: 'Firmas' });
+
+  it('los ejemplos del contrato: los válidos entran y los rechazados dan exactamente su motivo', async () => {
+    expect(await v1(...protocolo1.validos.map((x) => x.evento))).toEqual(protocolo1.validos.map((x) => ({ llave: x.evento.llave, estado: 'aplicado' })));
+    expect(await v1(...protocolo1.rechazados.map((x) => x.evento))).toEqual(protocolo1.rechazados.map((x) => ({ llave: x.evento.llave, estado: 'rechazado', motivo: x.motivo, reintentable: false })));
+    const [guardado] = await get('/api/pacientes/paciente-0001/consentimientos');
+    const { evento } = protocolo1.validos.find((x) => x.id === 'consentimiento')!;
+    expect(guardado).toEqual({ ...(evento as any).consentimiento, sincronizo: 'coordinacion-prueba' }); // completo, y es un texto conocido
+  });
+
+  it('firma, versión y huella quedan cifradas, y la bitácora no las nombra', async () => {
+    const p = persona(), c = firmado(p.id);
+    expect((await v1(alta(p), c, c)).map((r) => r.estado)).toEqual(['aplicado', 'aplicado', 'repetido']);
+    const crudo = await valkey.hgetall(`consentimiento:${c.consentimiento.id}`);
+    for (const campo of ['version', 'huellaTexto', 'firma']) expect(crudo[campo], campo).toMatch(/^enc:v1:/);
+    const todo = JSON.stringify([crudo, await valkey.xrange('eventos', '-', '+')]);
+    for (const secreto of ['0.123456', 'demo-1', HUELLA]) expect(todo).not.toContain(secreto);
+    expect((await get(`/api/bitacora?pacienteId=${p.id}`))[0]).toMatchObject({ tipo: 'consentimiento', autor: 'Rocío Ficticia', sincronizo: 'coordinacion-prueba', consentimientoId: c.consentimiento.id });
+  });
+
+  it('la ficha dice qué versión firmó al final y si hay firma, sin la firma', async () => {
+    const p = persona(), sin = persona();
+    // Llegan al revés: vale la que se aceptó después.
+    await v1(alta(p), alta(sin), firmado(p.id, { aceptado: '2026-11-20T10:00:00Z' }), firmado(p.id, { version: 'demo-0', huellaTexto: huella('Texto anterior.'), aceptado: '2025-01-05' }));
+    const enfermera = comoRol(raiz, valkey, 'enfermeria');
+    const lista = await (await enfermera.request('/api/pacientes?comunidad=Firmas')).json() as any[];
+    expect(lista.find((x) => x.id === p.id)).toMatchObject({ consentimientoVersion: 'demo-1', firmaGuardada: true });
+    expect(lista.find((x) => x.id === sin.id)).toMatchObject({ firmaGuardada: false });
+    expect(lista.find((x) => x.id === sin.id)).not.toHaveProperty('consentimientoVersion');
+    expect(JSON.stringify(lista)).not.toMatch(/trazos|huellaTexto/);
+    expect(await get(`/api/pacientes/${p.id}`)).toMatchObject({ consentimientoVersion: 'demo-1', firmaGuardada: true });
+    expect(await (await comoRol(raiz, valkey, 'patologia').request(`/api/pacientes/${p.id}`)).json()).not.toHaveProperty('firmaGuardada');
+  });
+
+  it('las firmas solo las ve coordinación, y queda anotado', async () => {
+    const p = persona(); await v1(alta(p), firmado(p.id));
+    const ruta = `/api/pacientes/${p.id}/consentimientos`;
+    for (const rol of ['enfermeria', 'medico', 'patologia'] as const) expect((await comoRol(raiz, valkey, rol).request(ruta)).status, rol).toBe(403);
+    const consultas = async () => (await get(`/api/bitacora?pacienteId=${p.id}`)).filter((x: any) => x.tipo === 'consentimiento-consultado');
+    expect(await consultas()).toEqual([]);
+    expect((await get(ruta))[0].firma).toEqual({ metodo: 'dedo', trazos: [[[0.123456, 0.2], [0.5, 0.654321]]] });
+    expect(await consultas()).toMatchObject([{ autor: 'Prueba coordinacion', login: 'coordinacion-prueba' }]);
+    expect((await app.request('/api/pacientes/nadie-con-ese-id/consentimientos')).status).toBe(404);
+  });
+
+  it.each([
+    ['una versión que no es de la organización', { version: 'otra-9' }, true],
+    ['la versión vigente con otro texto', { huellaTexto: huella('Otro texto.') }, true],
+    ['el texto vigente con el nombre de otra versión', { version: 'demo-0' }, true],
+    ['una versión anterior de la organización', { version: 'demo-0', huellaTexto: huella('Texto anterior.') }, undefined],
+  ])('con %s se guarda igual', async (_, o, desconocido) => {
+    const p = persona();
+    expect((await v1(alta(p), firmado(p.id, o))).map((r) => r.estado)).toEqual(['aplicado', 'aplicado']);
+    const [c] = await get(`/api/pacientes/${p.id}/consentimientos`);
+    expect(c).toMatchObject(o);
+    expect(c.textoDesconocido).toBe(desconocido);
+  });
+
+  it('espera a que llegue el alta, y sin protocolo no se acepta', async () => {
+    const p = persona(), c = firmado(p.id);
+    expect(await v1(c)).toEqual([{ llave: c.llave, estado: 'rechazado', motivo: 'paciente-pendiente', reintentable: true }]);
+    expect((await v1(alta(p), c)).map((r) => r.estado)).toEqual(['aplicado', 'aplicado']);
+    expect((await post('/api/sync', { dispositivo: 'tel', eventos: [firmado(p.id)] })).status).toBe(400);
   });
 });
