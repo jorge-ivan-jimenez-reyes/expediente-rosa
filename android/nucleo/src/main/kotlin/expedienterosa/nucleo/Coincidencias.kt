@@ -108,6 +108,12 @@ object Coincidencias {
         )
     }
 
+    /** Con las que se busca: también con los apellidos volteados, que es como los escribe quien los oye al revés. */
+    fun llavesBusqueda(p: DatosPaciente, anioActual: Int): List<String> {
+        val materno = p.apellidoMaterno?.ifEmpty { null } ?: return llavesBloque(p, anioActual)
+        return (llavesBloque(p, anioActual) + llavesBloque(p.copy(apellidoPaterno = materno, apellidoMaterno = p.apellidoPaterno), anioActual)).distinct()
+    }
+
     private fun parecido(a: String, b: String): Double {
         fun f(s: String) = normalizar(s).split(' ').joinToString(" ", transform = ::fonetica)
         return jaroWinkler(f(a), f(b))
@@ -129,7 +135,7 @@ object Coincidencias {
 
         val anioA = anio(a, anioActual)
         val anioB = anio(b, anioActual)
-        if (!a.nacimiento.isNullOrEmpty() && a.nacimiento == b.nacimiento) {
+        if (anioA != null && !a.nacimiento.isNullOrEmpty() && a.nacimiento == b.nacimiento) {
             puntaje += 0.15
             razones += "misma fecha de nacimiento"
         } else if (anioA != null && anioB != null) {
@@ -150,7 +156,7 @@ object Coincidencias {
 
     /** Las de [fichas] que podrían ser la misma persona, la más parecida primero. Igual que `buscarCandidatas` en la API. */
     fun buscar(q: DatosPaciente, fichas: List<Ficha>, anioActual: Int, umbral: Double = UMBRAL_POSIBLE): List<Candidata> {
-        val llaves = llavesBloque(q, anioActual).toSet()
+        val llaves = llavesBusqueda(q, anioActual).toSet()
         return fichas.mapNotNull { f ->
             val otra = f.paciente.paraComparar()
             if (llavesBloque(otra, anioActual).none { it in llaves }) return@mapNotNull null

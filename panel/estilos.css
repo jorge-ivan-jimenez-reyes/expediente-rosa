@@ -515,7 +515,7 @@ tr.elegida .enlace-fila { color: var(--rosa); }
 .limite b { font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
 .limite small { font-size: var(--t-nota); color: var(--tinta-2); }
 .persona b { font-weight: 600; display: block; }
-.persona small { font-size: var(--t-nota); color: var(--tinta-2); }
+.persona small { font-size: var(--t-nota); color: var(--tinta-2); display: block; }
 
 /* ---------- Jornadas ---------- */
 .boton.peligro { background: transparent; color: var(--rojo); border-color: var(--linea-fuerte); }

@@ -5,7 +5,7 @@ import type { Rol } from './sesion';
 
 export type TEstudio = z.infer<typeof Estudio>;
 export type TEtapa = NonNullable<TEstudio['etapa']>;
-/** Lo que el teléfono afirmaba y no se tomó por bueno. No cambia aunque después se interprete o se avise. */
+/** Lo que mandó el teléfono y ya no está en el estudio: lo que no se tomó por bueno y la nota de la toma, si patología escribió otra. */
 export type Declarado = Partial<Pick<TEstudio, 'resultado' | 'clasificacion' | 'conducta' | 'etapa' | 'nota'>>;
 // Lo que el servidor agrega al estudio después (patología y aviso); el teléfono no lo manda.
 export type TEstudioGuardado = TEstudio & {
@@ -43,8 +43,8 @@ export function ajustarEstudio(rol: Rol, e: TEstudio): TEstudioGuardado {
     const conNota = nota ? { nota } : {};
     return Object.keys(afirma).length ? { ...guardado, declarado: { ...afirma, ...conNota } } : { ...guardado, ...conNota };
   }
-  // Avisar solo se hace en POST /estudios/:id/avisado, y un papanicolaou sin resultado no está interpretado.
-  const sinSustento = e.etapa === 'avisado' || (pap && e.etapa === 'interpretado' && e.resultado === 'pendiente');
+  // Avisar solo se hace en POST /estudios/:id/avisado, y un estudio sin resultado no está interpretado.
+  const sinSustento = e.etapa === 'avisado' || (e.etapa === 'interpretado' && e.resultado === 'pendiente');
   if (!sinSustento) return conEtapa(e);
   // Patología reemplaza estos campos al interpretar: la copia conserva lo que decía el teléfono.
   const { clasificacion, conducta, nota } = e, esperaPatologo = pap && e.resultado === 'pendiente';

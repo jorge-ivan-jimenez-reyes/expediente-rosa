@@ -87,7 +87,7 @@ describe('armar el contexto', () => {
   it('resume el día con autores, seguimiento nuevo y patología pendiente', () => {
     const a = armar('Resume la jornada de hoy', fuente());
     expect(a.datos.intencion).toBe('hoy');
-    expect(a.sinModelo).toBe('Hoy: Rocío registró 2 estudios y dio de alta a 1 paciente. 1 estudio anormal entró a seguimiento. Quedan 2 papanicolaous esperando al patólogo.');
+    expect(a.sinModelo).toBe('Hoy: Rocío registró 2 estudios y dio de alta a 1 paciente. 1 estudio entró a seguimiento. Quedan 2 papanicolaous esperando al patólogo.');
     expect(a.datos.bitacora.some((b) => b.tipo === 'consulta-asistente')).toBe(false);
   });
 
@@ -131,6 +131,36 @@ describe('armar el contexto', () => {
   });
 });
 
+// Hallazgos de Codex (23-dic), vistos fallar antes de corregirlos.
+describe('lo que calcula no engaña', () => {
+  it('un plazo que venció hace unas horas está vencido en la lista y en el expediente', () => {
+    const f = fuente();
+    f.seguimiento = [{ ...f.seguimiento[1], limite: AHORA - 5 * 60 * 60 * 1000 }];
+    expect(armar('¿Quiénes están vencidas?', f).sinModelo).toBe('1 paciente con seguimiento vencido: JUX-007 (vencida hace menos de 1 día).');
+    expect(armar('jux-007', f).sinModelo).toContain('1 estudio en seguimiento sin atender, 1 vencido.');
+  });
+  it('un resultado normal que pide seguimiento no se cuenta como anormal', () => {
+    const f = fuente();
+    f.pacientes[0].estudios[1] = { ...f.pacientes[0].estudios[1], resultado: 'normal', clasificacion: 'BI-RADS 3' };
+    expect(armar('Resume lo de hoy', f).sinModelo).toMatch(/1 estudio entró a seguimiento/);
+    expect(armar('Resume lo de hoy', f).sinModelo).not.toMatch(/anormal/);
+  });
+  it.each([['¿Cuántas tienen ASC-US?', 'Bethesda ASCUS'], ['¿Cuántas tienen ASCUS?', 'Bethesda: ASC US'], ['¿Cuántas tienen BI-RADS 3?', 'BIRADS 3'], ['¿Cuántas tienen birads 3?', 'BI-RADS: 3']])('%s encuentra «%s»', (q, clasificacion) => {
+    const f = fuente();
+    f.pacientes[0].estudios[1].clasificacion = clasificacion;
+    f.seguimiento[1].motivo = 'resultado anormal';
+    expect(armar(q, f).sinModelo).toMatch(/^1 paciente .*JUX-007/);
+  });
+  it('si la paciente no es de la comunidad elegida, lo dice', () => {
+    expect(armar('MET-004', fuente(), 'San Martín Peras').sinModelo).toMatch(/^MET-004 es de Metlatónoc, no de San Martín Peras\. /);
+  });
+  it('si hoy trabajaron más de dos personas, dice cuánto hicieron las demás', () => {
+    const f = fuente();
+    for (const autor of ['Lupe', 'Berta', 'Berta', 'Celia']) f.bitacora.unshift({ cuando: '2026-11-21T18:50:00Z', tipo: 'visita', autor, pacienteId: 'c' });
+    expect(armar('Resume lo de hoy', f).sinModelo).toContain('Hoy: Celia registró 1 visita; Berta registró 2 visitas; y 2 personas más con 4 movimientos.');
+  });
+});
+
 describe('revisar lo que redacta el modelo', () => {
   const PREGUNTAS = {
     seguimiento: '¿Cuántas mujeres de San Martín Peras tienen un BI-RADS 4 sin atender?',
@@ -145,9 +175,7 @@ describe('revisar lo que redacta el modelo', () => {
   const pasa = (i: I, texto: string) => revisar(texto, de(i).sinModelo).ok;
 
   it.each<[I, string]>([
-    ['seguimiento', 'Son 2: SMP-014 (quedan 14 días) y JUX-007, con BI-RADS 4.'],
-    ['seguimiento', 'Hay dos pacientes con BI-RADS 4: a SMP-014 le quedan 14 días y a JUX-007 le quedan 15 días.'],
-    ['seguimiento', 'SMP-014 y JUX-007 tienen BI-RADS 4.'],
+    ['seguimiento', 'Son dos pacientes de San Martín Peras con BI-RADS 4 sin atender en seguimiento: SMP-014 (quedan 14 días), y JUX-007 (quedan 15 días).'],
     ['patologia', '2 papanicolaous esperan al patólogo. El que más espera es SMP-014 con 3 días y le sigue MET-004 con 1 día.'],
     ['general', 'Hay tres personas, seis estudios y cuatro anormales. 2 papanicolaous esperan al patólogo y 1 seguimiento está vencido.'],
   ])('acepta la misma información redactada distinto (%s): %s', (i, texto) => {
@@ -182,15 +210,15 @@ describe('revisar lo que redacta el modelo', () => {
 
   it('rechaza folios o números inventados', () => {
     const calc = de('seguimiento').sinModelo;
-    expect(revisar('Son 2: JUX-007 y SMP-099.', calc)).toEqual({ ok: false, motivo: 'folio SMP-099' });
-    expect(revisar('Son 37 pacientes.', calc)).toEqual({ ok: false, motivo: 'número 37' });
+    expect(revisar('Son 2: JUX-007 y SMP-099.', calc)).toEqual({ ok: false, motivo: 'un folio que no está en los datos' });
+    expect(revisar('Son 37 pacientes.', calc)).toEqual({ ok: false, motivo: 'una cifra que no está en los datos' });
     expect(revisar('SMP-014 | mastografía | BI-RADS 4', calc)).toEqual({ ok: false, motivo: 'copió una tabla' });
   });
 
   it('un folio de una letra es un folio, no un número', () => {
     const calc = '1 paciente de Tuxpan con BI-RADS 4 sin atender en seguimiento: T-001 (quedan 15 días).';
-    expect(revisar('Hay 1 paciente con BI-RADS 4: T-001.', calc).ok).toBe(true);
-    expect(revisar('Hay 1 paciente con BI-RADS 4: T-002.', calc)).toEqual({ ok: false, motivo: 'folio T-002' });
+    expect(revisar(`Hay ${calc}`, calc).ok).toBe(true);
+    expect(revisar('Hay 1 paciente con BI-RADS 4: T-002.', calc)).toEqual({ ok: false, motivo: 'un folio que no está en los datos' });
     expect(revisar('Hay 001 paciente con BI-RADS 4: T-001.', calc).ok).toBe(false);
   });
 
@@ -206,7 +234,7 @@ describe('revisar lo que redacta el modelo', () => {
 
   it('rechaza «JUX-007 tiene BI-RADS 5» cuando es 4', () => {
     for (const i of ['seguimiento', 'paciente'] as const) {
-      expect(revisar('JUX-007 tiene BI-RADS 5', conUn5(i))).toEqual({ ok: false, motivo: 'clasificación BI-RADS 5' });
+      expect(revisar('JUX-007 tiene BI-RADS 5', conUn5(i))).toEqual({ ok: false, motivo: 'una clasificación que no está en los datos' });
     }
     expect(pasa('seguimiento', 'SMP-014 y JUX-007 tienen BI-RADS 5.')).toBe(false);
   });
@@ -214,11 +242,11 @@ describe('revisar lo que redacta el modelo', () => {
   it('rechaza «Hay 5 seguimientos vencidos» cuando es 1', () => {
     const calc = conUn5('general');
     expect(calc).toContain('1 seguimiento está vencido');
-    expect(revisar('Hay 5 seguimientos vencidos', calc)).toEqual({ ok: false, motivo: 'número 5' });
+    expect(revisar('Hay 5 seguimientos vencidos', calc)).toEqual({ ok: false, motivo: 'una cifra que no está en los datos' });
   });
 
   it('rechaza «siete personas» cuando son 3', () => {
-    expect(revisar('siete personas', de('general').sinModelo)).toEqual({ ok: false, motivo: 'número 7' });
+    expect(revisar('siete personas', de('general').sinModelo)).toEqual({ ok: false, motivo: 'una cifra que no está en los datos' });
   });
 
   it('rechaza «JUX-007 está sana»', () => {
@@ -277,7 +305,7 @@ describe('revisar lo que redacta el modelo', () => {
     for (const parte of [' El más reciente es mastografía del 19 nov 2026, anormal (BI-RADS 4).', ', anormal (BI-RADS 4)', ' (BI-RADS 4)', ' Tiene 1 estudio en seguimiento sin atender.']) {
       expect(sin(t, parte), parte).toBe(false);
     }
-    expect(sin(t, ', Metlatónoc')).toBe(true); // la comunidad sí es secundaria
+    expect(sin(t, ', Metlatónoc')).toBe(false);
     // Una clasificación escrita de otra forma tampoco se pierde.
     f.pacientes[2].estudios[0].clasificacion = 'NIC 3';
     expect(sin(armar('¿Qué pasó con met-004?', f).sinModelo, ' (NIC 3)')).toBe(false);
@@ -296,44 +324,28 @@ describe('revisar lo que redacta el modelo', () => {
     const f = fuente();
     f.bitacora.unshift({ cuando: '2026-11-21T18:50:00Z', tipo: 'visita', autor: 'Lupe', pacienteId: 'c', folio: 'MET-004' });
     const t = armar(PREGUNTAS.hoy, f).sinModelo;
-    for (const parte of ['Lupe registró 1 visita; ', '; Rocío registró 2 estudios y dio de alta a 1 paciente', ' y dio de alta a 1 paciente', ' 1 estudio anormal entró a seguimiento.', ' Quedan 2 papanicolaous esperando al patólogo.']) {
+    for (const parte of ['Lupe registró 1 visita; ', '; Rocío registró 2 estudios y dio de alta a 1 paciente', ' y dio de alta a 1 paciente', ' 1 estudio entró a seguimiento.', ' Quedan 2 papanicolaous esperando al patólogo.']) {
       expect(sin(t, parte), parte).toBe(false);
     }
   });
 
-  it('en una lista no deja omitir cuántas faltan ni un plazo que vence hoy', () => {
+  it('en una lista no deja omitir cuántas faltan ni el plazo de ninguna', () => {
     const t = '10 pacientes sin atender en seguimiento: T-001 (vence hoy), T-002 (quedan 2 días) y 8 más.';
     expect(sin(t, ' y 8 más')).toBe(false);
     expect(sin(t, ' (vence hoy)')).toBe(false);
-    expect(sin(t, ' (quedan 2 días)')).toBe(true);
+    expect(sin(t, ' (quedan 2 días)')).toBe(false);
   });
 
-  it('un plazo suelto no se lee como de dos pacientes', () => {
-    // A SMP-014 le quedan 14 días y a JUX-007, 15: si falta uno, el otro va entre paréntesis.
-    for (const mala of [
-      'Son 2: SMP-014 y JUX-007, quedan 15 días.',
-      'Son 2: SMP-014 y JUX-007 quedan 15 días.',
-      'A SMP-014 y a JUX-007 le quedan 15 días.',
-      'A SMP-014 le quedan 14 días y a JUX-007.',
-    ]) expect.soft(pasa('seguimiento', mala), mala).toBe(false);
-    for (const buena of [
-      'Son 2: SMP-014 y JUX-007 (quedan 15 días).',
-      'Son 2: SMP-014, quedan 14 días, y JUX-007, quedan 15 días.',
-    ]) expect.soft(pasa('seguimiento', buena), buena).toBe(true);
-    // También con el plazo que vence hoy, con folios en medio y con las que no se listan.
-    const hoy = '3 pacientes sin atender en seguimiento: T-001 (quedan 2 días), T-002 (quedan 3 días) y T-003 (vence hoy).';
-    expect.soft(revisar('Son 3: T-001, T-002 y T-003, vence hoy.', hoy).ok).toBe(false);
-    expect.soft(revisar('Son 3: T-001, T-002 (quedan 3 días) y T-003, vence hoy.', hoy).ok).toBe(false);
-    expect.soft(revisar('Son 3: T-001, T-002 y T-003 (vence hoy).', hoy).ok).toBe(true);
-    const mas = '9 pacientes sin atender en seguimiento: T-001 (quedan 2 días) y 8 más.';
-    expect.soft(revisar('Son 9: T-001, quedan 2 días y 8 más.', mas).ok).toBe(false);
-    expect.soft(revisar('Son 9: T-001 (quedan 2 días) y 8 más.', mas).ok).toBe(true);
+  it('una redacción no pierde el plazo, el conteo ni el cierre de un paréntesis, y no repite', () => {
+    const t = de('seguimiento').sinModelo, uno = '1 paciente de Tuxpan con BI-RADS 4 sin atender en seguimiento: T-001 (quedan 1 día).';
+    for (const mala of ['T-001.', '1: T-001 (quedan 1 día).', 'T-001 tiene BI-RADS 4 tiene BI-RADS 4.', uno.replace(').', '.'), uno.replace(' (', ', ').replace(')', '')]) expect.soft(revisar(mala, uno).ok, mala).toBe(false);
+    for (const mala of [t.replace('días) y', 'días y'), t.replace(/ \(quedan 14 días\)/, ''), t.replace('días).', 'días.')]) expect.soft(revisar(mala, t).ok, mala).toBe(false);
   });
 
   it('no deja perder una negación de la plantilla', () => {
     const calc = 'Rosa Santiago (SMP-014, Tuxpan) tiene 0 visitas, y 0 estudios. No tiene estudios en seguimiento.';
-    expect(revisar('Rosa Santiago (SMP-014) tiene 0 visitas y 0 estudios. No tiene estudios en seguimiento.', calc).ok).toBe(true);
-    expect(revisar('Rosa Santiago (SMP-014) tiene 0 visitas y 0 estudios. Tiene estudios en seguimiento.', calc).ok).toBe(false);
+    expect(revisar('Rosa Santiago (SMP-014, Tuxpan) tiene 0 visitas y 0 estudios. No tiene estudios en seguimiento.', calc).ok).toBe(true);
+    expect(revisar('Rosa Santiago (SMP-014, Tuxpan) tiene 0 visitas y 0 estudios. Tiene estudios en seguimiento.', calc).ok).toBe(false);
   });
 });
 
@@ -410,15 +422,15 @@ describe('POST /api/asistente', async () => {
 
   it('activado: usa la redacción correcta del modelo', async () => {
     vi.stubEnv('ASISTENTE_MODELO', '1');
-    binarioFalso('Hay 1 paciente con BI-RADS 4: T-001.');
+    binarioFalso(`Hay ${PLANTILLA}`);
     const d = await (await preguntar({ pregunta: PREGUNTA, autor: 'Ana (coordinación)' })).json() as any;
     expect(JSON.parse(readFileSync(MARCA, 'utf8')).organizacion).toBe('Fundación Ejemplo'); // el binario no trae escrita ninguna
     expect(Object.keys(d).sort()).toEqual(['datosUsados', 'motor', 'ms', 'respuesta']);
-    expect(d).toMatchObject({ motor: 'apple', respuesta: 'Hay 1 paciente con BI-RADS 4: T-001.', ms: expect.any(Number) });
+    expect(d).toMatchObject({ motor: 'apple', respuesta: `Hay ${PLANTILLA}`, ms: expect.any(Number) });
   });
 
   it.each([
-    ['Hay 1 paciente con BI-RADS 5: T-001.', 'clasificación BI-RADS 5'],
+    ['Hay 1 paciente con BI-RADS 5: T-001.', 'una clasificación que no está en los datos'],
     ['Hay 1 paciente con BI-RADS 4: T-001. Está sana.', 'agregó, cambió o quitó algo'],
   ])('activado: descarta «%s» y responde la plantilla', async (mala, motivo) => {
     vi.stubEnv('ASISTENTE_MODELO', '1');
@@ -442,6 +454,17 @@ describe('POST /api/asistente', async () => {
     expect(c).toMatchObject({ tipo: 'consulta-asistente', autor: 'Ana (coordinación)' });
     const crudo = JSON.stringify(await valkey.xrevrange('eventos', '+', '-', 'COUNT', 1));
     expect(crudo).not.toMatch(/BI-RADS|Tuxpan|T-001/);
+  });
+
+  it('muchas consultas no sacan del resumen lo que pasó hoy', async () => {
+    const m = valkey.pipeline();
+    for (let i = 0; i < 520; i++) m.xadd('eventos', '*', 'tipo', 'consulta-asistente', 'autor', 'Ana (coordinación)');
+    await m.exec();
+    // El reloj de la prueba está fijo y el del stream es el real: «hoy» es el día del stream.
+    vi.setSystemTime(Number(((await valkey.xrevrange('eventos', '+', '-', 'COUNT', 1)) as [string][])[0][0].split('-')[0]));
+    const d = await (await preguntar({ pregunta: '¿Qué pasó hoy?' })).json() as any;
+    vi.setSystemTime(AHORA);
+    expect(d.respuesta).toMatch(/registró 1 estudio/);
   });
 
   it('400 sin pregunta', async () => {

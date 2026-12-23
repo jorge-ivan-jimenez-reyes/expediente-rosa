@@ -126,10 +126,9 @@ export function malas(calculada: string, f: Fuente): Mala[] {
   // Falta una oración, un renglón de la lista, el resultado o la clasificación.
   const partes = calculada.split(/(?<=[.;:]) /);
   if (partes.length > 1) partes.forEach((p, i) => {
-    // El encabezado de una lista de folios sí se puede omitir.
-    if (!/^\d+ (pacientes?) .*:$/.test(p)) poner('omisión', partes.filter((_, n) => n !== i).join(' '));
+    poner('omisión', partes.filter((_, n) => n !== i).join(' '));
   });
-  for (const m of calculada.matchAll(/,? ?(\(?(anormal|BI-RADS \d|HSIL|vence hoy|vencida hace \d+ días?|\d+ vencid[ao]s?|\d+ más)\)?)/g)) poner('omisión', en(m.index, m[0].length, ''));
+  for (const m of calculada.matchAll(/,? ?(\(?(anormal|BI-RADS \d|HSIL|vence hoy|vencida hace \d+ días?|quedan? \d+ días?|\d+ vencid[ao]s?|\d+ más)\)?)/g)) poner('omisión', en(m.index, m[0].length, ''));
   for (const x of presentes(f.pacientes.map((p) => p.folio))) {
     const renglon = new RegExp(`(, | y )?${x} \\((vence|vencida|quedan?)[^)]*\\)`);
     if (renglon.test(calculada)) poner('omisión', calculada.replace(renglon, ''));

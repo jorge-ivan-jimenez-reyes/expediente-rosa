@@ -560,12 +560,11 @@ describe('GET /decisiones', () => {
     expect(await lista(`?desde=${vacia.cursor}`)).toEqual(vacia);
     await separar(a, c); await separar(b, d); await unir(a, b); await unir(a, b); await separar(c, a);
     const todas = await lista();
-    // a hereda que b no es d: quien solo tenga a las dos también deja de proponerlas. Con el par
-    // todavía en la cola no: ahí falta que coordinación decida.
-    expect(pares(todas)).toEqual([['separar', a.id, c.id], ['separar', b.id, d.id], ['unir', a.id, b.id]]);
+    // a hereda que b no es d: quien solo tenga a las dos también deja de proponerlas.
+    expect(pares(todas)).toEqual([['separar', a.id, c.id], ['separar', b.id, d.id], ['separar', a.id, d.id], ['unir', a.id, b.id]]);
     for (const x of todas.decisiones) expect(Object.keys(x).sort()).toEqual(['a', 'b', 'cuando', 'cursor', 'tipo']);
     expect(todas.decisiones.every((x: any) => !Number.isNaN(Date.parse(x.cuando)))).toBe(true);
-    expect(todas).toMatchObject({ epoca: vacia.epoca, cursor: todas.decisiones[2].cursor, hayMas: false });
+    expect(todas).toMatchObject({ epoca: vacia.epoca, cursor: todas.decisiones[3].cursor, hayMas: false });
     const uno = await lista('?limite=2');
     expect(uno).toMatchObject({ hayMas: true, cursor: todas.decisiones[1].cursor });
     const dos = await lista(`?limite=2&desde=${uno.cursor}`);
@@ -729,15 +728,16 @@ describe('cola de duplicados al unir', () => {
     expect(await cola()).not.toContain(llavePar(a, d));
   });
 
-  it('si c no se parece a a, no queda par; el que ya estaba pendiente con a se queda', async () => {
+  it('si c no se parece a a, no queda par; el que estaba pendiente entre a y quien es distinta de b, sale', async () => {
     await sync(alta(ajena), alta(b), alta(c));
     await unir(ajena, b);
     expect(await cola()).toEqual([]);
     await vaciar();
     await sync(alta(a), alta(b), alta(d));
     await separar(b, d);
+    expect(await cola()).toContain(llavePar(a, d));
     await unir(a, b);
-    expect(await cola()).toEqual([llavePar(a, d)]);
+    expect(await cola()).toEqual([]);
   });
 
   it('un id que contiene al de b no pierde sus pares', async () => {
@@ -778,12 +778,15 @@ describe('cola de duplicados al unir', () => {
     expect(await foto()).toEqual(unidas);
   });
 
-  it('si el par sigue en la cola, coordinación lo puede unir aunque la marca de distintas venga de otra ficha', async () => {
+  it('si b y c son distintas y b se une en a, a y c también lo son: ni una pantalla vieja las puede unir', async () => {
     await sync(alta(a), alta(b), alta(c));
     expect(await separar(b, c)).toBe(200);
-    expect(await unir(a, b)).toBe(200); // a hereda «distinta de c», y el par a con c sigue pendiente
-    expect(await cola()).toEqual([llavePar(a, c)]);
-    expect(await unir(a, c)).toBe(200);
+    expect(await cola()).toContain(llavePar(a, c));
+    expect(await unir(a, b)).toBe(200);
+    expect(await cola()).toEqual([]);
+    const antes = await foto();
+    for (const [x, y] of [[a, c], [c, a]] as const) expect(await unir(x, y)).toBe(409);
+    expect(await foto()).toEqual(antes);
   });
 
   it('separar limpia un par viejo de fichas que ya no están', async () => {

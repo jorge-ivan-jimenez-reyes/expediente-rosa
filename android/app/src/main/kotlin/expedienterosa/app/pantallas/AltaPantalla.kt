@@ -230,7 +230,9 @@ private fun CuadroFirma(b: BorradorAlta, trazo: (List<List<Float>>, String) -> U
     ) {
         Canvas(
             Modifier.fillMaxSize().pointerInput(Unit) {
-                fun punto(o: Offset) = listOf((o.x / size.width).coerceIn(0f, 1f), (o.y / size.height).coerceIn(0f, 1f))
+                // Los dos ejes con la misma escala, como pide el contrato: así la firma no se estira al verla en otro lado.
+                val lado = maxOf(size.width, size.height).toFloat()
+                fun punto(o: Offset) = listOf(o.x.coerceIn(0f, size.width.toFloat()) / lado, o.y.coerceIn(0f, size.height.toFloat()) / lado)
                 awaitEachGesture {
                     val abajo = awaitFirstDown()
                     abajo.consume() // que la pantalla no se deslice mientras firma
@@ -249,11 +251,12 @@ private fun CuadroFirma(b: BorradorAlta, trazo: (List<List<Float>>, String) -> U
                 }
             },
         ) {
+            val lado = maxOf(size.width, size.height)
             for (t in b.trazos + listOf(vivo)) {
                 if (t.isEmpty()) continue
                 val camino = Path().apply {
-                    moveTo(t[0][0] * size.width, t[0][1] * size.height)
-                    t.drop(1).forEach { (x, y) -> lineTo(x * size.width, y * size.height) }
+                    moveTo(t[0][0] * lado, t[0][1] * lado)
+                    t.drop(1).forEach { (x, y) -> lineTo(x * lado, y * lado) }
                 }
                 drawPath(camino, tinta, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             }

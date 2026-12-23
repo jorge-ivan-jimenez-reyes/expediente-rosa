@@ -11,12 +11,17 @@ export function diaDe(iso = ''): string | undefined {
   return Number.isNaN(t) ? undefined : enCDMX(new Date(t));
 }
 
-/** `edadEn` siempre acompaña a `edad`: si falta, es `dia`; y sin edad no se guarda sola. */
+const DIA_MS = 24 * 60 * 60 * 1000;
+/** Si esa fecha pudo capturarse: un teléfono con el reloj mal puesto manda 1970 o un día que no ha llegado. */
+export const esCreible = (dia: string) => dia >= '2015-01-01' && dia <= enCDMX(new Date(Date.now() + DIA_MS));
+
+/** `edadEn` siempre acompaña a `edad`: si falta o no es creíble, es `dia` o, si tampoco lo es, hoy. Sin edad no se guarda sola. */
 export function conEdadFechada<T extends ConEdad>({ edadEn, ...resto }: T, dia: string) {
-  return (resto.edad == null ? resto : { ...resto, edadEn: edadEn ?? dia }) as Omit<T, 'edadEn'> & { edadEn?: string };
+  return (resto.edad == null ? resto : { ...resto, edadEn: [edadEn, dia].find((d) => d && esCreible(d)) ?? hoy() }) as Omit<T, 'edadEn'> & { edadEn?: string };
 }
 
-const anio = (dia: string) => Number(dia.slice(0, 4));
+// «1e03» no es un año, aunque Number lo entienda.
+const anio = (dia: string) => (/^\s*\d+$/.test(dia.slice(0, 4)) ? Number(dia.slice(0, 4)) : NaN);
 /** Año de nacimiento, exacto o estimado. No depende de cuándo se pregunta, salvo una edad sin fecha: esa es la de hoy. */
 export const anioEstimado = (p: ConEdad, dia = hoy()): number | undefined =>
   p.nacimiento ? anio(p.nacimiento) : p.edad != null ? anio(p.edadEn ?? dia) - p.edad : undefined;

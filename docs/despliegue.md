@@ -31,6 +31,8 @@ docker compose -f compose.prod.yml --profile tls up -d --build --wait
 
 Antes del último comando, copia `panel/organizaciones/ejemplo.json` a `/etc/expediente-rosa/mia.json` y llénalo (ver «La organización»).
 
+La API no arranca si `CLAVE_DATOS` no abre lo que ya está guardado: es una llave distinta, y seguir mezclaría datos que nadie podría leer juntos.
+
 Guarda `CLAVE_DATOS` también fuera del servidor, y no junto a los respaldos. Sin ella no se pueden leer las notas ni los consentimientos, tampoco los de un respaldo.
 
 Si la máquina ya tiene nginx, omite `--profile tls` y apúntalo a `127.0.0.1:8787` con `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for`. Sin ese encabezado, el límite de intentos cuenta a todas las personas como una sola. La búsqueda lleva nombres en la URL: en ese sitio usa un formato de log con `$uri`, sin `$request` ni `$args`, y para `/api/jornada/<comunidad>/en-vivo` apaga `proxy_buffering`.
