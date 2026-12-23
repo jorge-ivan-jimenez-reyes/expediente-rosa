@@ -187,6 +187,38 @@ describe('actualizaciones con versión y conflictos', () => {
   });
 });
 
+describe('conflictos cifrados', () => {
+  it('lo propuesto se guarda cifrado; con otra llave no tumba la lista ni se puede aceptar a ciegas', async () => {
+    const { reiniciarLlave } = await import('../src/cifrado');
+    const p = paciente({ nombre: 'Delia', apellidoPaterno: 'Nava', edad: 44, comunidad: 'Pantepec' }), e = estudio(p.id, { nota: 'primera' });
+    await sync([alta(p), est(e), est({ ...e, resultado: 'anormal', nota: 'masa espiculada' }), alta({ ...p, apellidoPaterno: 'Navarrete' })]);
+    const mios = async () => (await get('/api/conflictos')).filter((x: any) => x.pacienteId === p.id);
+    const cf = (await mios()).find((x: any) => x.tipo === 'estudio');
+    expect(cf).toMatchObject({ propuesto: { nota: 'masa espiculada' }, actual: { nota: 'primera' } });
+    for (const k of await valkey.keys('conflicto:*')) expect(JSON.stringify(await valkey.hgetall(k))).not.toMatch(/espiculada|anormal|Navarrete/);
+
+    const buena = process.env.CLAVE_DATOS;
+    process.env.CLAVE_DATOS = randomBytes(32).toString('base64'); reiniciarLlave();
+    try {
+      expect((await mios()).map((x: any) => [x.campos, x.propuesto])).toEqual([[[], null], [[], null]]);
+      for (const x of await mios()) expect((await post(`/api/conflictos/${x.id}/resolver`, { decision: 'aceptar' })).status).toBe(503);
+    } finally { process.env.CLAVE_DATOS = buena; reiniciarLlave(); }
+    expect(await mios()).toHaveLength(2);
+    expect((await post(`/api/conflictos/${cf.id}/resolver`, { decision: 'aceptar' })).status).toBe(200);
+    expect((await get(`/api/pacientes/${p.id}`)).estudios.map((x: any) => x.nota)).toEqual(['primera', 'masa espiculada']);
+  });
+
+  it('un conflicto guardado antes de este cambio se lee y se acepta igual', async () => {
+    const p = paciente({ nombre: 'Sara', apellidoPaterno: 'Luna', edad: 44, comunidad: 'Pantepec' }), id = randomUUID();
+    await sync([alta(p)]);
+    await valkey.hset(`conflicto:${id}`, { id, pacienteId: p.id, autor: 'enf', dispositivo: 'tel', versionBase: '3', versionActual: '1', motivo: 'version-distinta', propuesto: '{"edad":45}', actual: '{"edad":44}', creado: '2026-12-01T00:00:00.000Z' });
+    await valkey.zadd('conflictos', 1, id);
+    expect((await get('/api/conflictos'))[0]).toMatchObject({ id, tipo: 'correccion', versionBase: 3, campos: [{ campo: 'edad', propuesto: 45, actual: 44, alRecibir: 44 }] });
+    expect(await (await post(`/api/conflictos/${id}/resolver`, { decision: 'aceptar' })).json()).toEqual({ ok: true, version: 2 });
+    expect(await get(`/api/pacientes/${p.id}`)).toMatchObject({ edad: 45 });
+  });
+});
+
 describe('bitácora', () => {
   it('registra quién, qué, cuándo y de qué paciente, sin datos clínicos', async () => {
     const p = paciente({ nombre: 'Cecilia', apellidoPaterno: 'Arce', edad: 41, comunidad: 'Chignahuapan', creadaPor: 'enf-9' });

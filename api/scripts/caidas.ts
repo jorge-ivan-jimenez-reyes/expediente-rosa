@@ -12,6 +12,7 @@ import { createServer } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Valkey from 'iovalkey';
+import { descifrar } from '../src/cifrado';
 import { crearUsuario } from '../src/sesion';
 
 const AQUI = dirname(fileURLToPath(import.meta.url));
@@ -33,7 +34,7 @@ const puertoLibre = () => new Promise<number>((ok) => {
 });
 
 type Evento = { llave: string; tipo: string } & Record<string, unknown>;
-type Esperado = { altas: string[]; estudios: { id: string; pacienteId: string; anormal: boolean; laboratorio: boolean }[]; visitas: { id: string; pacienteId: string }[]; corregidas: string[]; pares: [string, string][]; llaves: string[] };
+type Esperado = { altas: string[]; estudios: { id: string; pacienteId: string; anormal: boolean; laboratorio: boolean }[]; visitas: { id: string; pacienteId: string }[]; corregidas: string[]; chocan: string[]; pares: [string, string][]; llaves: string[] };
 
 export type Resultado = {
   caidas: number; lotes: number; eventos: number; segundos: number;
@@ -70,7 +71,7 @@ export async function correrCaidas(o: { url: string; caidas?: number; semilla?: 
   const matar = () => new Promise<void>((ok) => { if (api.exitCode !== null || api.signalCode) return ok(); api.once('exit', () => ok()); process.kill(api.pid!, 'SIGKILL'); });
 
   // --- Lo que capturó un teléfono sin señal
-  const esperado: Esperado = { altas: [], estudios: [], visitas: [], corregidas: [], pares: [], llaves: [] };
+  const esperado: Esperado = { altas: [], estudios: [], visitas: [], corregidas: [], chocan: [], pares: [], llaves: [] };
   let seq = 0;
   const id = (t: string) => `${t}-${semilla}-${String(++seq).padStart(6, '0')}`;
   const silaba = () => 'bcdfglmnprst'[Math.floor(r() * 12)] + 'aeiou'[Math.floor(r() * 5)];
@@ -93,6 +94,8 @@ export async function correrCaidas(o: { url: string; caidas?: number; semilla?: 
         const e = { id: id('estudio'), pacienteId: a, tipo, fecha: '2026-11-21', resultado: 'pendiente', registradoPor: 'med-1', visitaId, ...(clasificacion ? { clasificacion } : {}) };
         eventos.push(ev('estudio', { estudio: e }));
         esperado.estudios.push({ id: e.id, pacienteId: a, anormal: clasificacion === 'BI-RADS 4', laboratorio: tipo === 'papanicolaou' });
+        // El mismo estudio con otra nota: uno se guarda y el otro queda completo en un conflicto.
+        if (clasificacion === 'BI-RADS 1') { eventos.push(ev('estudio', { estudio: { ...e, nota: `otra ${e.id}` } })); esperado.chocan.push(e.id); }
       }
       // Dos correcciones desde la misma versión: la primera se aplica, la segunda choca.
       for (const autor of ['enf-1', 'enf-2']) eventos.push(ev('actualizacion', { actualizacion: { pacienteId: a, campos: { municipio: `M ${autor}` }, versionBase: 1, autor } }));
@@ -150,7 +153,13 @@ export async function correrCaidas(o: { url: string; caidas?: number; semilla?: 
   }
   for (const v of esperado.visitas) if (!(await db.exists(`visita:${v.id}`)) || (await db.zscore(`paciente:${v.pacienteId}:visitas`, v.id)) == null) res.perdidos++;
   const choques = new Map<string, number>();
-  for (const c of await db.zrange('conflictos', 0, -1)) { const p = (await db.hget(`conflicto:${c}`, 'pacienteId'))!; choques.set(p, (choques.get(p) ?? 0) + 1); }
+  const propuestos = new Map<string, number>();
+  for (const c of await db.zrange('conflictos', 0, -1)) {
+    const { tipo, entidad = '', propuesto = '' } = await db.hgetall(`conflicto:${c}`);
+    if (tipo === 'estudio') { if (JSON.parse(descifrar(propuesto)).nota === `otra ${entidad}`) propuestos.set(entidad, (propuestos.get(entidad) ?? 0) + 1); continue; }
+    const p = (await db.hget(`conflicto:${c}`, 'pacienteId'))!; choques.set(p, (choques.get(p) ?? 0) + 1);
+  }
+  for (const e of esperado.chocan) { const n = propuestos.get(e) ?? 0; if (n < 1) res.perdidos++; if (n > 1) res.duplicados++; }
   for (const pid of esperado.corregidas) {
     const version = Number(await db.hget(`paciente:${pid}`, 'version') ?? 0), n = choques.get(pid) ?? 0;
     if (version < 2) res.perdidos++;
