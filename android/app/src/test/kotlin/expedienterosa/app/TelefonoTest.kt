@@ -297,6 +297,27 @@ class TelefonoTest {
         assertEquals("bueno", secretos.leer(ClienteApi.TOKEN))
     }
 
+    @Test fun `un token que no llegó al disco tampoco se queda en memoria`() {
+        val clave = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        var lleno = false
+        val deVerdad = app.getSharedPreferences("secretos", 0)
+        /** Como Android sin espacio: cambia la memoria y luego dice que no pudo. */
+        class SinEspacio(val e: android.content.SharedPreferences.Editor) : android.content.SharedPreferences.Editor by e {
+            override fun putString(llave: String?, valor: String?) = apply { e.putString(llave, valor) }
+            override fun commit() = e.commit() && !lleno
+        }
+        val contexto = object : android.content.ContextWrapper(app) {
+            override fun getSharedPreferences(nombre: String?, modo: Int) = object : android.content.SharedPreferences by deVerdad {
+                override fun edit() = SinEspacio(deVerdad.edit())
+            }
+        }
+        val secretos = expedienterosa.app.datos.SecretosCifrados(contexto) { clave }
+        secretos.guardar(ClienteApi.TOKEN, "bueno")
+        lleno = true
+        org.junit.Assert.assertThrows(Falla::class.java) { secretos.guardar(ClienteApi.TOKEN, "otro") }
+        assertEquals("bueno", secretos.leer(ClienteApi.TOKEN))
+    }
+
     @Test fun `cuando el servidor ya no acepta la sesión se esconden los resultados hasta volver a entrar`() = runBlocking {
         telefono.entrar("medico-1", "x")
         val f = telefono.alta()

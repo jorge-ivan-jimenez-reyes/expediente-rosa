@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.core.content.edit
 import expedienterosa.nucleo.Falla
 import expedienterosa.nucleo.Secretos
 import expedienterosa.nucleo.TipoFalla
@@ -52,9 +53,11 @@ class SecretosCifrados(contexto: Context, private val clave: () -> SecretKey = :
         } catch (e: ProviderException) {
             throw Falla(TipoFalla.TELEFONO_LLENO, causa = e)
         }
-        if (archivo.edit().putString(llave, nuevo).commit()) return
+        val editor = archivo.edit()
+        editor.putString(llave, nuevo)
+        if (editor.commit()) return
         // Aunque no llegue al disco, Android ya lo cambió en memoria: se deja como estaba.
-        archivo.edit().putString(llave, anterior).commit()
+        archivo.edit { putString(llave, anterior) }
         throw Falla(TipoFalla.TELEFONO_LLENO)
     }
 
