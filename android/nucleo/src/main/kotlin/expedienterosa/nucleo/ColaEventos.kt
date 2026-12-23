@@ -246,8 +246,8 @@ internal fun Almacen.registrarEpoca(nueva: String?): Boolean {
 /**
  * Sin las uniones ya no se sabe de quién es lo que bajó: un estudio de Beatriz pudo quedar en la ficha de Ana. Lo
  * propio vuelve con la paciente que dice su evento, si sigue siendo lo mismo que se capturó: con el mismo id puede
- * haber bajado otro. Lo demás, y las fichas que no se dieron de alta aquí, quedan por conciliar hasta que el
- * servidor las mande otra vez.
+ * haber bajado otro. Lo demás, y las fichas que ya no son como se dieron de alta aquí, quedan por conciliar hasta que
+ * el servidor las mande otra vez: el alta de la cola no trae lo que otros corrigieron después.
  */
 private fun Almacen.dudarDeLoBajado() {
     val cola = eventos(EstadoEvento.PENDIENTE, EstadoEvento.APARTADO)
@@ -274,7 +274,8 @@ private fun Almacen.dudarDeLoBajado() {
         if (revisar(v.id, v.pacienteId, propia?.let { it.pacienteId to (v.copy(pacienteId = it.pacienteId) == it) })) guardar(propia!!)
     }
     escribir(Ajuste.POR_CONCILIAR, dudosos)
-    val fichas = fichas().mapTo(mutableSetOf()) { it.id } - cola.filter { it.tipo == "alta" }.map { it.pacienteId }.toSet()
+    val altas = cola.mapNotNull { (it.leido() as? Evento.DeAlta)?.paciente }.associateBy { it.id }
+    val fichas = fichas().filterNot { it.version == 1 && it.paciente == altas[it.id] }.mapTo(mutableSetOf()) { it.id }
     escribir(Ajuste.FICHAS_POR_CONCILIAR, fichas)
     ponerAjuste(Ajuste.NO_ESTAN, null)
     // Las de una comunidad preparada vuelven con ella; las demás se piden una por una.

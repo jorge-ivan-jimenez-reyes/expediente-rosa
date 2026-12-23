@@ -595,6 +595,53 @@ class SincronizadorTest {
         enfermera.captura.visita(perdida.id)
     }
 
+    @Test fun `tras restaurar, una paciente dada de alta aquí no conserva la corrección de otro teléfono`() {
+        val f = enfermera.alta()
+        val igual = enfermera.alta("Sin corregir")
+        enfermera.sync.ponerAlDia()
+        val restaurar = servidor.respaldo()
+        corregirDesdeOtroLado(f.id, """{"apellidoPaterno":"De Otra"}""", 1)
+        enfermera.almacen.pedirDespues(f.id) // así baja una sola, sin preparar su comunidad
+        enfermera.sync.ponerAlDia()
+        assertEquals("De Otra" to 2, enfermera.almacen.ficha(f.id)!!.let { it.paciente.apellidoPaterno to it.version })
+        restaurar()
+        servidor.enVezDe = { if (it.ruta.startsWith("/pacientes")) 503 to "" else null }
+        enfermera.sync.ponerAlDia()
+        assertEquals(setOf(f.id), enfermera.almacen.leer<Set<String>>(Ajuste.FICHAS_POR_CONCILIAR)) // se dice mientras no se sepa
+        servidor.enVezDe = { null }
+        assertNull(enfermera.sync.ponerAlDia().falla)
+        assertEquals("Ficticia" to 1, enfermera.almacen.ficha(f.id)!!.let { it.paciente.apellidoPaterno to it.version })
+        assertEquals(emptySet<String>(), enfermera.almacen.leer<Set<String>>(Ajuste.FICHAS_POR_CONCILIAR))
+        // Con la versión que hay hoy, la siguiente corrección entra.
+        enfermera.corregir(f.id, CamposEditables(municipio = "Municipio Ficticio"))
+        assertEquals(1 to 0, enfermera.sync.ponerAlDia().cola.let { it.aplicados to it.conflictos })
+        assertNotNull(enfermera.almacen.ficha(igual.id))
+    }
+
+    @Test fun `una paciente cuya alta sigue en este teléfono no se da por perdida`() {
+        val f = enfermera.alta()
+        val restaurar = servidor.respaldo()
+        enfermera.sync.ponerAlDia()
+        corregirDesdeOtroLado(f.id, """{"apellidoPaterno":"De Otra"}""", 1)
+        enfermera.almacen.pedirDespues(f.id)
+        enfermera.sync.ponerAlDia()
+        restaurar()
+        // El servidor restaurado todavía no acepta el alta.
+        servidor.enVezDe = { p ->
+            if (p.ruta != "/sync") null else {
+                val llaves = JsonContrato.parseToJsonElement(p.texto).jsonObject["eventos"]!!.jsonArray.map { it.jsonObject["llave"]!! }
+                200 to """{"protocolo":1,"epoca":"${servidor.epoca}","resultados":[${llaves.joinToString(",") { """{"llave":$it,"estado":"rechazado","motivo":"error-interno","reintentable":true}""" }}]}"""
+            }
+        }
+        enfermera.sync.ponerAlDia()
+        assertEquals(emptySet<String>(), enfermera.almacen.leer<Set<String>>(Ajuste.NO_ESTAN).orEmpty())
+        enfermera.captura.visita(f.id)
+        servidor.enVezDe = { null }
+        assertNull(enfermera.sync.ponerAlDia().falla)
+        assertEquals(0, enfermera.pendientes())
+        assertEquals("Ficticia", enfermera.almacen.ficha(f.id)!!.paciente.apellidoPaterno)
+    }
+
     @Test fun `el aviso de por confirmar es de quien capturó y de quien subió, y se quita al interpretarse`() {
         val telefono = Telefono("medico")
         val f = telefono.alta()

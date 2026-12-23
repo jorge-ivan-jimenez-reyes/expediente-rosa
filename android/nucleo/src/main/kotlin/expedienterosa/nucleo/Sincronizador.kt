@@ -142,7 +142,9 @@ class Sincronizador(
                 val destino = remota?.fusionadaEn
                 if (destino != null && almacen.ficha(destino) == null) almacen.pedirDespues(destino)
                 val noEsta = remota == null && id in almacen.conjunto(Ajuste.FICHAS_POR_CONCILIAR)
-                if (noEsta) almacen.agregarA(Ajuste.NO_ESTAN, listOf(id))
+                // Si su alta sigue en esta cola no está perdida: falta que entre.
+                val altaAqui = almacen.eventos(EstadoEvento.PENDIENTE, EstadoEvento.APARTADO).any { it.tipo == "alta" && it.pacienteId == id }
+                if (noEsta && !altaAqui) almacen.agregarA(Ajuste.NO_ESTAN, listOf(id))
                 // Si tiene algo sin mandar se vuelve a pedir en la siguiente vuelta, y si no está, por si otro teléfono la manda.
                 if (entera && !noEsta) almacen.escribir(Ajuste.POR_PEDIR, almacen.conjunto(Ajuste.POR_PEDIR) - id)
             }
