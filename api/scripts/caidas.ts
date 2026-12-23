@@ -105,6 +105,11 @@ async function revisar(db: Valkey, capturas: Captura[], desenlaces: Map<string, 
     const deFicha = new Map<string, Foto>(), tablero: Record<string, number> = { altas: 0, estudios: 0, anormales: 0, duplicados: 0 };
     const vacia = (): Foto => ({ ficha: {}, estudios: [], visitas: [], firmas: [], duenas: {}, seguimiento: {}, patologia: {}, indices: { todas: false, comunidad: false, bloques: 'ninguno', vector: false }, distintas: [] });
     const suma = (k: string) => { tablero[k] = (tablero[k] ?? 0) + 1; };
+    // Solo se mandan a chocar el mismo estudio dos veces y dos correcciones de la misma ficha: de cada pareja entra una.
+    const pareja = (ev: Ev) => `${ev.tipo} ${ev.tipo === 'actualizacion' ? ev.actualizacion.pacienteId : (ev[ev.tipo] ?? ev.paciente).id}`;
+    const entraron = new Map<string, number>();
+    for (const ev of c.eventos) if (quedo(desenlaces.get(ev.llave))) entraron.set(pareja(ev), (entraron.get(pareja(ev)) ?? 0) + 1);
+    for (const [cual, veces] of entraron) if (veces > 1) mal('conflictosMal', `${cual} entró ${veces} veces y tenía que chocar`);
     for (const ev of c.eventos) {
       const d = desenlaces.get(ev.llave), dato = ev[ev.tipo] ?? ev.paciente, pid = (ev.tipo === 'alta' ? dato.id : dato.pacienteId) as string;
       if (!deFicha.has(pid)) deFicha.set(pid, vacia());
@@ -115,6 +120,8 @@ async function revisar(db: Valkey, capturas: Captura[], desenlaces: Map<string, 
         const h = await db.hgetall(`conflicto:${d.conflictoId}`), propuesto = h.propuesto ? JSON.parse(descifrar(h.propuesto)) : null;
         const difiere = diferencias(ev.tipo === 'actualizacion' ? dato.campos : dato, propuesto);
         if (!pendientes.has(d.conflictoId!) || difiere.length) mal('conflictosMal', `${ev.llave}: ${difiere[0] ?? 'no está pendiente'}`);
+        if (h.pacienteId !== pid) mal('conflictosMal', `${ev.llave}: es de ${pid} y quedó a nombre de ${h.pacienteId}`);
+        if (!entraron.has(pareja(ev))) mal('conflictosMal', `${ev.llave}: chocó sin que hubiera entrado otro ${pareja(ev)}`);
         continue;
       }
       if (!quedo(d)) { // lo que no entró no deja ni un rastro
