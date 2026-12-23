@@ -1,7 +1,7 @@
 // Cifrado en reposo de los campos sensibles (nota del estudio y consentimiento).
 // AES-256-GCM con llave de 32 bytes en CLAVE_DATOS (base64). Sin llave, avisa y
 // guarda en claro para que la demo corra local sin configurar nada.
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
 
 const PREFIJO = 'enc:v1:';
 
@@ -42,6 +42,11 @@ export function descifrar(valor: string): string {
 }
 
 export const estaCifrado = (valor: string) => valor.startsWith(PREFIJO);
+
+// Huella para saber si dos contenidos son iguales sin guardar ninguno. Lleva la llave
+// para que, con la base en la mano, no se pueda adivinar una nota probando textos.
+export const huellaDe = (texto: string) =>
+  createHmac('sha256', obtenerLlave() ?? 'sin-llave').update(`huella:${texto}`).digest('base64url').slice(0, 22);
 
 // Para pruebas: obliga a releer CLAVE_DATOS.
 export function reiniciarLlave() { llave = undefined; }

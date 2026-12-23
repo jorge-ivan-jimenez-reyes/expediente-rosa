@@ -83,4 +83,10 @@ describe('coincidencias: nombres mexicanos', () => {
     expect(r.puntaje).toBeLessThan(UMBRAL_POSIBLE);
     expect(r.puntaje).toBeCloseTo(0.75, 3);
   });
+  it('un nombre que coincide con algo interno de JavaScript no truena', () => {
+    for (const nombre of ['Constructor', 'Valueof Ana', 'Tostring']) {
+      const p = { nombre, apellidoPaterno: 'Ramírez', apellidoMaterno: 'Ortiz', edad: 40, comunidad: 'Tuxpan' };
+      expect(comparar(p, p).puntaje).toBeCloseTo(1, 3);
+    }
+  });
 });
