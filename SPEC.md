@@ -152,13 +152,14 @@ Evento nuevo, que va en la cola después de su alta:
 
 Todos bajo `/api`. Los nuevos (Carril C) solo agregan; los contratos de `sync`, `pacientes` y `duplicados` no cambiaron.
 
-Sesión: `POST /sesion` con `{ usuario, contrasena }` → `{ token, cuenta: { login, rol, nombre, cedula? }, venceEnDias }` y una cookie para el panel; pide `Content-Type: application/json` (415 si no). También deja una cookie `dispositivo-…` de 180 días: ese aparato tiene su propio límite de intentos, y un ataque desde otro lado no lo bloquea. Se invalida con un cambio de contraseña, una baja o `cerrar-sesiones`. `GET /sesion` → la cuenta; `DELETE /sesion` la cierra. Todo lo demás, salvo `/salud`, pide `Authorization: Bearer <token>` o la cookie. 401 sin sesión, 403 si el rol no puede, 429 tras demasiados fallos, 413 si el cuerpo pasa de 16 KB (2 MB en `/sync`). Los roles de cada ruta están en `api/src/index.ts`, en `solo(...)`. Donde una ruta de abajo acepta `autor`, `patologo` o `cedula`, la API los ignora y usa los de la cuenta. La excepción es `/sync`: ahí el autor es quien capturó sin señal, y la cuenta que lo subió queda aparte en `sincronizo`.
+Sesión: `POST /sesion` con `{ usuario, contrasena }` → `{ token, cuenta: { login, rol, nombre, cedula? }, venceEnDias }` y una cookie para el panel; pide `Content-Type: application/json` (415 si no). También deja una cookie `dispositivo-…` de 180 días: ese aparato tiene su propio límite de intentos, y un ataque desde otro lado no lo bloquea. Se invalida con un cambio de contraseña, una baja o `cerrar-sesiones`. `GET /sesion` → la cuenta; `DELETE /sesion` la cierra. Todo lo demás, salvo `/salud`, pide `Authorization: Bearer <token>` o la cookie. 401 sin sesión, 403 si el rol no puede, 429 tras demasiados fallos, 413 si el cuerpo pasa de 16 KB (2 MB en `/sync`). Quien arma un lote cuida también su peso: caben 500 estudios, pero solo 8 firmas de 5,000 puntos; con 413 se parte. Los roles de cada ruta están en `api/src/index.ts`, en `solo(...)`. Donde una ruta de abajo acepta `autor`, `patologo` o `cedula`, la API los ignora y usa los de la cuenta. La excepción es `/sync`: ahí el autor es quien capturó sin señal, y la cuenta que lo subió queda aparte en `sincronizo`.
 
 | Método y ruta | Devuelve |
 |---|---|
 | `POST /sync` | Con `protocolo: 1`, `{ protocolo, resultados[], posiblesDuplicados[] }`: ver «Protocolo 1». Sin él, `{ aplicados, repetidos, posiblesDuplicados[], conflictos[] }`, para la app ya instalada |
 | `GET /pacientes?comunidad=` · `GET /pacientes/:id` | Paciente(s) con `estudios[]` (nota y consentimiento ya descifrados), según el rol. La lista sin `comunidad`, o con puros espacios, responde 400 `{ error }` a enfermería y médico; coordinación recibe todas |
-| `GET /duplicados` · `POST /duplicados/resolver` | Cola de pares `{ llave, puntaje, razones, a, b }` · `{ ok }`. Body `{ a, b, decision: 'unir' \| 'separar' }`; al unir queda `a`. 400 si son la misma, 404 si alguna no existe, 409 si `a` ya se unió a otra o `b` a una distinta, si se quiere unir un par que alguien ya marcó como distinto y no volvió a la cola, o separar uno que ya se unió; repetir la misma decisión responde 200 y no cambia nada. Detalle en «Unir dos fichas» |
+| `GET /pacientes/:id/consentimientos` | Coordinación. `[{ id, pacienteId, fichaOriginal?, version, huellaTexto, textoDesconocido?, aceptado, registradoPor, sincronizo, firma }]`, del más viejo al más nuevo; de una ficha unida, los de la viva. `firma: null` si no se puede abrir con la `CLAVE_DATOS` actual. 404 si no existe. Valkey: hash `consentimiento:<id>` (`version`, `huellaTexto` y `firma` cifradas) + sorted set `paciente:<id>:consentimientos` (score = `aceptado`) |
+| `GET /duplicados?limite=50&cursor=` · `POST /duplicados/resolver` | `{ pares: [{ llave, puntaje, razones, a, b }], total, siguiente }`, el puntaje más alto primero (`limite` 1–500; 400 si el cursor no sirve) · `{ ok }`. Body `{ a, b, decision: 'unir' \| 'separar' }`; al unir queda `a`. 400 si son la misma, 404 si alguna no existe, 409 si `a` ya se unió a otra o `b` a una distinta, si se quiere unir un par que alguien ya marcó como distinto y no volvió a la cola, o separar uno que ya se unió; repetir la misma decisión responde 200 y no cambia nada. Detalle en «Unir dos fichas» |
 | `GET /seguimiento?comunidad=` | Estudios `anormal` sin atender, vencidos primero: `[{ estudioId, tipo, fecha, fechaLimite, vencido, diasRestantes, paciente{id, folio, nombre, apellidos, comunidad} }]`. Límite = fecha del estudio + 15 días. Valkey: sorted set `seguimiento`. Enfermería recibe otra lista: todos los estudios `interpretado` sin avisar, normales y anormales, por fecha de toma: `[{ estudioId, tipo, fecha, etapa, paciente }]` |
 | `POST /seguimiento/:estudioId/atendido` | `{ ok }` y lo saca de la lista; 404 si no estaba |
 | `GET /jornada/:comunidad?dia=AAAA-MM-DD` | Conteo del día (CDMX): `{ comunidad, dia, altas, estudios, porTipo{…}, anormales, duplicados }`. Enfermería no recibe `anormales`. Valkey: hash `jornada:<comunidad>:<día>` |
@@ -178,7 +179,7 @@ Lo decide `vista` en `api/src/vista.ts`, con listas de campos permitidos: un cam
 
 | Dato | Enfermería | Médico y coordinación | Patología |
 |---|---|---|---|
-| Ficha de la paciente | Completa | Completa | `id`, `folio`, nombre, apellidos, `edad` y `comunidad`. Si falta la edad, se calcula de la fecha de nacimiento |
+| Ficha de la paciente | Completa | Completa | `id`, `folio`, nombre, apellidos, `edad` y `comunidad`. La edad es la de hoy, ya calculada |
 | Visitas | Sí | Sí | No |
 | Estudios | De todos los tipos, solo `id`, `pacienteId`, `tipo`, `fecha`, `registradoPor`, `visitaId`, `etapa`, `avisadoPor` y `avisadoEn` | Completos, con `declarado` si existe | Solo papanicolaous, completos salvo `declarado` |
 | `GET /seguimiento` | Todo lo interpretado sin avisar, normal o anormal, sin motivo ni plazos | Lo que pide seguimiento, con motivo y plazos | 403 |
@@ -210,7 +211,7 @@ Todos menos el rechazado llevan `redirigidoA` si la ficha se había unido a otra
 
 ### Unir dos fichas
 
-Unir `b` en `a` es un solo script: pasan a `a` los estudios, las visitas, el seguimiento y las pacientes ya marcadas como distintas; `b` sale de los índices y de la cola de duplicados, y queda guardada con `fusionadaEn`. Entra todo o no entra nada. Después se buscan parecidas de `a`; si la API cae antes, lo completa repetir la unión o el siguiente arranque. Los pares de `a` que ya estaban pendientes se quedan. `separar` quita solo ese par y marca distintas a las dos.
+Unir `b` en `a` es un solo script: pasan a `a` los estudios, las visitas, los consentimientos (cada uno con su `fichaOriginal`), el seguimiento y las pacientes ya marcadas como distintas; `b` sale de los índices y de la cola de duplicados, y queda guardada con `fusionadaEn`. Entra todo o no entra nada. Después se buscan parecidas de `a`; si la API cae antes, lo completa repetir la unión o el siguiente arranque. Los pares de `a` que ya estaban pendientes se quedan. `separar` quita solo ese par y marca distintas a las dos.
 
 Los teléfonos pueden seguir mandando cosas con el id de `b`. Todo va a la ficha viva, siguiendo `fusionadaEn` hasta la última:
 
@@ -220,13 +221,15 @@ Los teléfonos pueden seguir mandando cosas con el id de `b`. Todo va a la ficha
 - **Bitácora:** `pacienteId` es la ficha viva y `otraPacienteId`, la que nombró el teléfono.
 - **Reenvíos** de lo que `b` recibió antes de unirse cuentan como repetidos.
 
+Al arrancar, las fichas guardadas antes de `edadEn` e `idExterno` se ponen al día una vez (bandera `migracion:edad-v1`): la edad se fecha el día de `creada`, `idEira` pasa a `idExterno` y se rehacen los bloques por año. Si se corta, el siguiente arranque la repite. No busca otra vez parecidas entre las fichas que ya estaban.
+
 Los estudios que quedaron escondidos en fichas unidas antes de este cambio no se mueven solos. Si datos viejos forman un círculo de `fusionadaEn`, lo que llega se queda en la ficha recibida.
 
 ### Reto 1 (definición oficial de EIRA): campos y eventos nuevos
 
 Todo es opcional y se agregó sin cambiar los contratos anteriores.
 
-- `Paciente`: `entidadNacimiento?`, `idEira?` (texto). El servidor agrega `version` (entero, 1 en el alta; las pacientes viejas cuentan como 1).
+- `Paciente`: `entidadNacimiento?`, `idExterno?` (texto; antes `idEira`). El servidor agrega `version` (entero, 1 en el alta; las pacientes viejas cuentan como 1).
 - `Estudio`: `visitaId?`, `clasificacion?` (texto, p. ej. «BI-RADS 4», «Bethesda: LSIL»), `conducta?`: `rutina-1-anio` \| `mastografia-tamizaje` \| `imagen-complementaria` \| `evaluacion-6-meses` \| `referencia`.
 - `GET /pacientes` y `GET /pacientes/:id` devuelven también `visitas[]` (ordenadas por fecha). Valkey: hash `visita:<id>` + sorted set `paciente:<id>:visitas` (score = fecha). Unir mueve también las visitas.
 - `POST /sync` responde además `conflictos: [{ pacienteId, campos[] }]`.
@@ -242,10 +245,10 @@ Eventos nuevos de `POST /sync`:
 
 ```json
 {"tipo":"visita","llave":"<uuid>","visita":{"id":"<uuid>","pacienteId":"<uuid>","fecha":"2026-11-21T10:05:00-06:00","comunidad":"Tuxpan","motivo":"jornada de tamizaje","registradaPor":"enfermeria-1"}}
-{"tipo":"actualizacion","llave":"<uuid>","actualizacion":{"pacienteId":"<uuid>","campos":{"edad":51,"idEira":"EIRA-1"},"versionBase":1,"autor":"enfermeria-1"}}
+{"tipo":"actualizacion","llave":"<uuid>","actualizacion":{"pacienteId":"<uuid>","campos":{"edad":51,"edadEn":"2026-11-21","idExterno":"X-1"},"versionBase":1,"autor":"enfermeria-1"}}
 ```
 
-`campos` acepta solo: `nombre`, `apellidoPaterno`, `apellidoMaterno`, `nacimiento`, `edad`, `comunidad`, `municipio`, `entidadNacimiento`, `idEira` (no se puede borrar un campo, solo cambiarlo). Si `versionBase` es la versión actual, se aplican solo esos campos, `version` sube 1 y se mueven los índices (bloques, comunidad, vector). Si no, no se toca nada: queda en `/conflictos` para la coordinadora. La comparación y el cambio corren en un script Lua, así que dos envíos al mismo tiempo no se pisan.
+`campos` acepta solo: `nombre`, `apellidoPaterno`, `apellidoMaterno`, `nacimiento`, `edad`, `edadEn` (solo junto con `edad`), `comunidad`, `municipio`, `entidadNacimiento`, `idExterno` (no se puede borrar un campo, solo cambiarlo). Si `versionBase` es la versión actual, se aplican solo esos campos, `version` sube 1 y se mueven los índices (bloques, comunidad, vector). Si no, no se toca nada: queda en `/conflictos` para la coordinadora. La comparación y el cambio corren en un script Lua, así que dos envíos al mismo tiempo no se pisan.
 
 ### Brigada: estado, patología y resumen al regresar
 
@@ -276,7 +279,7 @@ Coordinación programa en el panel a qué comunidad va la brigada y qué día; l
 | `GET /jornadas?desde=AAAA-MM-DD&dias=N` | Por omisión desde hoy (CDMX) y 30 días (`dias` 1–366; el rango es `[desde, desde + dias)`). `[{ id, comunidad, estado, municipio, fecha, equipo, nota, autor, creada, pacientesPrevias, estudiosPendientes }]` por fecha. `pacientesPrevias` = pacientes sin `fusionadaEn` con esa comunidad; `estudiosPendientes` = estudios de esas pacientes en `seguimiento` o con `etapa: 'en-laboratorio'` (cada estudio cuenta una vez); para enfermería, los `en-laboratorio` y los `interpretado` sin avisar. La comunidad se compara sin mayúsculas ni acentos |
 | `DELETE /jornadas/:id` | `autor` en query (`?autor=`) o en el body (por omisión «coordinadora») → `{ ok }`; borra el hash y la saca de `jornadas`. Bitácora `jornada-cancelada` con `autor`, `jornadaId` y `comunidad`. 404 si no existe |
 
-`GET /bitacora` suma a cada fila `login?` (la cuenta que firma; el panel lo muestra si dos personas se llaman igual), `jornadaId?` y `comunidad?`. `cuenta-bloqueada` trae `cuenta`: aparece la primera vez en 15 minutos que una cuenta llega a su tope de contraseñas malas. `tipo` suma `jornada-programada`, `jornada-cancelada` y `consulta-asistente`. Panel: vista **Jornadas** (Coordinación) con la lista, «Programar jornada» y cancelar con confirmación.
+`GET /bitacora` suma a cada fila `login?` (la cuenta que firma; el panel lo muestra si dos personas se llaman igual), `jornadaId?` y `comunidad?`. `cuenta-bloqueada` trae `cuenta`: aparece la primera vez en 15 minutos que una cuenta llega a su tope de contraseñas malas. `tipo` suma `jornada-programada`, `jornada-cancelada` y `consulta-asistente`, `consentimiento` y `consentimiento-consultado` (con `consentimientoId?`). Panel: vista **Jornadas** (Coordinación) con la lista, «Programar jornada» y cancelar con confirmación.
 
 ### Asistente de coordinación
 

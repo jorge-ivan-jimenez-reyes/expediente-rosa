@@ -1,6 +1,8 @@
-// Genera contrato/sync.schema.json desde zod. Uso: pnpm contrato
+// Genera los esquemas de contrato/ desde zod. Uso: pnpm contrato
 import { writeFileSync } from 'node:fs';
 import { z } from 'zod';
-import { Sync } from '../src/esquemas';
+import { LoteV1, Sync } from '../src/esquemas';
 
-writeFileSync(new URL('../../contrato/sync.schema.json', import.meta.url), JSON.stringify(z.toJSONSchema(Sync, { io: 'input' }), null, 2) + '\n');
+for (const [archivo, esquema] of [['sync.schema.json', Sync], ['sync-v1.schema.json', LoteV1]] as const) {
+  writeFileSync(new URL(`../../contrato/${archivo}`, import.meta.url), JSON.stringify(z.toJSONSchema(esquema, { io: 'input' }), null, 2) + '\n');
+}

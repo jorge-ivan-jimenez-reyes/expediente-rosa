@@ -1,9 +1,11 @@
 // Los casos viven en contrato/casos-coincidencias.json y los leen también Swift y Kotlin.
 import { describe, it, expect, afterAll, vi } from 'vitest';
 import { comparar, fonetica, jaroWinkler, llavesBloque, normalizar, UMBRAL_POSIBLE } from '../src/coincidencias';
+import { anioEstimado, diaDe, edadMostrada } from '../src/edad';
 import casos from '../../contrato/casos-coincidencias.json';
+import edades from '../../contrato/casos-edad.json';
 
-// La edad se compara contra el año en curso, así que cada caso trae el suyo.
+// Una edad sin fecha es la de hoy, así que cada caso trae su año.
 const enElAnio = (hoy: number) => vi.setSystemTime(new Date(hoy, 5, 15));
 afterAll(() => { vi.useRealTimers(); });
 
@@ -30,5 +32,13 @@ describe('coincidencias: comparar', () => {
       const p = { nombre, apellidoPaterno: 'Ramírez', apellidoMaterno: 'Ortiz', edad: 40, comunidad: 'Tuxpan' };
       expect(comparar(p, p).puntaje).toBeCloseTo(1, 3);
     }
+  });
+});
+
+describe('edad con fecha (contrato/casos-edad.json)', () => {
+  it.each(edades.anioEstimado)('año estimado: $id', ({ paciente, hoy, esperado }) => expect(anioEstimado(paciente, hoy) ?? null).toBe(esperado));
+  it.each(edades.edadMostrada)('edad que se muestra: $id', ({ paciente, hoy, esperado }) => expect(edadMostrada(paciente, hoy) ?? null).toBe(esperado));
+  it('el día de una fecha es el de México, y una sin hora no se recorre', () => {
+    expect(['2027-01-01T05:59:59Z', '2027-01-01T06:00:00Z', '2026-12-31', 'ayer', ''].map((d) => diaDe(d))).toEqual(['2026-12-31', '2027-01-01', '2026-12-31', undefined, undefined]);
   });
 });

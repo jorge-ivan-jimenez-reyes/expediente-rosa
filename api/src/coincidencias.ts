@@ -1,5 +1,6 @@
 // Reconocer a una paciente que regresa aunque su nombre venga escrito distinto.
 // Misma lógica que ios/ExpedienteRosa/Coincidencias/Coincidencias.swift: si cambias una, cambia la otra.
+import { anioEstimado } from './edad';
 
 const APODOS: Record<string, string> = {
   ma: 'maria', 'ma.': 'maria', mari: 'maria', lupe: 'guadalupe', lupita: 'guadalupe',
@@ -52,17 +53,14 @@ export function jaroWinkler(a: string, b: string): number {
 
 export interface DatosPaciente {
   nombre: string; apellidoPaterno: string; apellidoMaterno?: string;
-  nacimiento?: string; edad?: number; comunidad?: string;
+  nacimiento?: string; edad?: number; edadEn?: string; comunidad?: string;
 }
-
-const anio = (p: DatosPaciente, hoy = new Date().getFullYear()) =>
-  p.nacimiento ? Number(p.nacimiento.slice(0, 4)) : p.edad != null ? hoy - p.edad : undefined;
 
 // Llaves de bloque: solo se compara contra pacientes que comparten alguna.
 export function llavesBloque(p: DatosPaciente): string[] {
   const ap = fonetica(normalizar(p.apellidoPaterno).split(' ')[0] ?? '');
   const am = fonetica(normalizar(p.apellidoMaterno ?? '').split(' ')[0] ?? '');
-  const y = anio(p);
+  const y = anioEstimado(p);
   const llaves = [`ap:${ap.slice(0, 4)}`];
   if (am) llaves.push(`am:${am.slice(0, 4)}`);
   if (y) llaves.push(`ap-anio:${ap.slice(0, 3)}:${y}`);
@@ -83,7 +81,7 @@ export function comparar(a: DatosPaciente, b: DatosPaciente): Resultado {
   if (sNombre > 0.9) razones.push('nombre parecido');
   if (sPat > 0.9) razones.push('apellido paterno parecido');
 
-  const ya = anio(a), yb = anio(b);
+  const ya = anioEstimado(a), yb = anioEstimado(b);
   if (a.nacimiento && b.nacimiento && a.nacimiento === b.nacimiento) { puntaje += 0.15; razones.push('misma fecha de nacimiento'); }
   else if (ya && yb && Math.abs(ya - yb) <= 1) { puntaje += 0.1; razones.push('misma edad (±1 año)'); }
   else if (ya && yb) puntaje -= 0.15;

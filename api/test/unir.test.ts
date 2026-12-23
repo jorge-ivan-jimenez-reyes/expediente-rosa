@@ -2,7 +2,7 @@
 // cerró termina en la que quedó. Valkey real en la DB 5 (se limpia).
 import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
 import Valkey from 'iovalkey';
-import { inyectar, paciente, estudio, visita, alta, est, vis, act, conOtraLlave, type Ev } from './fallas';
+import { inyectar, paciente, estudio, visita, alta, est, vis, act, con, consentimiento, conOtraLlave, type Ev } from './fallas';
 
 const URL_PRUEBA = process.env.VALKEY_URL_TEST_UNIR ?? new URL('/2', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
 if (!/^rediss?:\/\/[^/?#]+\/2$/.test(URL_PRUEBA)) throw new Error('estas pruebas limpian la base: la URL debe terminar en /2'); // nunca borrar la DB de la demo
@@ -162,6 +162,45 @@ describe('unir es todo o nada', () => {
     await otro.rpush(`paciente:${b.id}:estudios`, JSON.stringify({ ...anormal, nota }));
     expect(await unir(a, b)).toBe(200);
     expect(await otro.lrange(`paciente:${a.id}:estudios`, 0, -1)).toEqual([JSON.stringify({ ...anormal, nota, pacienteId: a.id })]);
+  });
+});
+
+describe('las firmas al unir', () => {
+  const firmar = async (...eventos: Ev[]) => ((await (await post('/api/sync', { protocolo: 1, dispositivo: 'tel-1', eventos })).json()) as any).resultados as any[];
+  const firmas = (p: Ficha) => get(`/api/pacientes/${p.id}/consentimientos`);
+  const deLaB = consentimiento(b.id), deLaA = consentimiento(a.id, { aceptado: '2026-11-20', version: 'demo-0' });
+
+  it('pasan a la ficha que queda y recuerdan de cuál eran, también en una cadena', async () => {
+    await sync(alta(a), alta(b), alta(d));
+    await firmar(con(deLaA), con(deLaB));
+    expect(await unir(a, b)).toBe(200);
+    expect((await firmas(a)).map((x: any) => [x.id, x.pacienteId, x.fichaOriginal])).toEqual([[deLaA.id, a.id, undefined], [deLaB.id, a.id, b.id]]);
+    expect(await ficha(a)).toMatchObject({ firmaGuardada: true, consentimientoVersion: 'demo-1' });
+    expect(await otro.exists(`paciente:${b.id}:consentimientos`)).toBe(0);
+    expect(ids(await firmas(b))).toEqual([deLaA.id, deLaB.id]); // preguntar por la que se unió lleva a la viva
+    expect(await unir(d, a)).toBe(200);
+    expect((await firmas(d)).map((x: any) => [x.pacienteId, x.fichaOriginal])).toEqual([[d.id, a.id], [d.id, b.id]]);
+    // Reenviar la de antes de unirse es un repetido, y una nueva con el id de b queda en la viva.
+    const tarde = consentimiento(b.id, { aceptado: '2026-11-25' });
+    expect(await firmar(con(deLaB), con(tarde))).toMatchObject([{ estado: 'repetido', redirigidoA: d.id }, { estado: 'aplicado', redirigidoA: d.id }]);
+    expect((await firmas(d)).at(-1)).toMatchObject({ id: tarde.id, pacienteId: d.id, fichaOriginal: b.id });
+  });
+
+  it('una firma que entra a b entre la lectura y la escritura no se pierde', async () => {
+    await sync(alta(a), alta(b));
+    alLeer(b, () => firmar(con(deLaB)));
+    expect(await unir(a, b)).toBe(200);
+    expect(ids(await firmas(a))).toEqual([deLaB.id]);
+    expect(await otro.exists(`paciente:${b.id}:consentimientos`)).toBe(0);
+  });
+
+  it.each([['las firmas de a', `paciente:${a.id}:consentimientos`, 'set'], ['una firma', `consentimiento:${deLaB.id}`, 'set']])('si %s tienen otro tipo, responde 500 y no escribe nada', async (_, llave) => {
+    await sync(alta(a), alta(b));
+    await firmar(con(deLaB));
+    await otro.multi().del(llave).set(llave, 'x').exec();
+    const antes = await foto();
+    expect(await unir(a, b)).toBe(500);
+    expect(await foto()).toEqual(antes);
   });
 });
 
@@ -360,7 +399,7 @@ describe('correcciones a una ficha unida', () => {
       expect(await sync(act(b.id, { edad: 60 }, base))).toMatchObject({ aplicados: 1, conflictos: [{ pacienteId: b.id, campos: ['edad'] }] });
     }
     expect(await ficha(a)).toMatchObject({ edad: 47, version: 4 });
-    expect(await get('/api/conflictos')).toMatchObject([1, 2].map(() => ({ pacienteId: a.id, paciente: { id: a.id }, motivo: 'version-distinta', campos: [{ campo: 'edad', propuesto: 60, actual: 47 }] })));
+    expect(await get('/api/conflictos')).toMatchObject([1, 2].map(() => ({ pacienteId: a.id, paciente: { id: a.id }, motivo: 'version-distinta', campos: [{ campo: 'edad', propuesto: 60, actual: 47 }, { campo: 'edadEn' }] })));
   });
 
   it('si a cambia entre la lectura y la escritura, entran las dos y los índices quedan bien', async () => {
@@ -492,6 +531,87 @@ describe('cola de duplicados al unir', () => {
   });
 });
 
+describe('GET /duplicados por páginas', () => {
+  // Pares escritos directo en la cola: 130, y de 30 en 30 con el mismo puntaje.
+  const N = 130;
+  const parDe = (i: number) => { const n = String(i).padStart(3, '0'); return { a: `ficha-a-${n}`, b: `ficha-b-${n}`, llave: `duplicado:ficha-a-${n}|ficha-b-${n}`, puntaje: 1 - Math.floor(i / 30) * 0.03 }; };
+  async function poner(...is: number[]) {
+    const m = otro.multi();
+    for (const { a, b, llave, puntaje } of is.map(parDe)) {
+      for (const id of [a, b]) m.hset(`paciente:${id}`, { id, folio: id, nombre: 'Rosa', apellidoPaterno: 'Ficticia', comunidad: 'Tuxpan', creada: '2026-11-21' });
+      m.hset(llave, { a, b, puntaje: puntaje.toFixed(3), razones: 'nombre parecido' }).zadd('duplicados', puntaje, llave);
+    }
+    await m.exec();
+  }
+  const quitar = async (i: number) => { const { llave } = parDe(i); await otro.multi().zrem('duplicados', llave).del(llave).exec(); };
+  const pagina = (cursor: string | null, limite?: number) => get(`/api/duplicados?${new URLSearchParams({ ...(limite ? { limite: String(limite) } : {}), ...(cursor ? { cursor } : {}) })}`);
+  async function recorrer(limite: number, entrePaginas: (n: number, vistos: string[]) => Promise<unknown> = async () => {}) {
+    const vistos: string[] = [];
+    let cursor: string | null = null, n = 0;
+    do {
+      const r: any = await pagina(cursor, limite);
+      expect(r.pares.length).toBeLessThanOrEqual(limite);
+      vistos.push(...r.pares.map((p: any) => p.llave));
+      cursor = r.siguiente;
+      await entrePaginas(++n, vistos);
+    } while (cursor && n < 200);
+    return vistos;
+  }
+  const todos = Array.from({ length: N }, (_, i) => i);
+
+  it('sin límite trae 50, dice cuántos hay y el puntaje más alto va primero', async () => {
+    await poner(...todos);
+    const r = await get('/api/duplicados');
+    expect([r.pares.length, r.total]).toEqual([50, N]);
+    expect(r.siguiente).toEqual(expect.any(String));
+    expect(r.pares[0]).toMatchObject({ puntaje: 1, razones: 'nombre parecido', a: { folio: expect.any(String) }, b: { folio: expect.any(String) } });
+    const puntajes = r.pares.map((p: any) => p.puntaje);
+    expect(puntajes).toEqual([...puntajes].sort((x, y) => y - x));
+  });
+
+  it.each([1, 7, 50, 130, 500])('en páginas de %i salen todos una sola vez, con todo y empates', async (limite) => {
+    await poner(...todos);
+    const vistos = await recorrer(limite);
+    expect(vistos).toHaveLength(N);
+    expect(new Set(vistos).size).toBe(N);
+  }, 30_000);
+
+  it('una cola vacía no tiene siguiente', async () => {
+    expect(await pagina(null)).toEqual({ pares: [], total: 0, siguiente: null });
+  });
+
+  it('si se resuelven pares entre páginas, incluido el último que se vio, no se salta ni se repite ninguno', async () => {
+    await poner(...todos);
+    const quitados = new Set<string>();
+    const vistos = await recorrer(20, async (_, van) => {
+      const ultimo = van[van.length - 1], otroMas = van[van.length - 5];
+      for (const llave of [ultimo, otroMas]) { quitados.add(llave); await otro.zrem('duplicados', llave); await otro.del(llave); }
+    });
+    expect(new Set(vistos).size).toBe(vistos.length);
+    expect(vistos).toHaveLength(N);
+    expect((await pagina(null)).total).toBe(N - quitados.size);
+  });
+
+  it('si entran pares entre páginas, los que ya estaban salen todos y ninguno se repite', async () => {
+    await poner(...todos.filter((i) => i % 2 === 0));
+    const vistos = await recorrer(10, async (n) => { await poner(...todos.filter((i) => i % 2 === 1).slice((n - 1) * 5, n * 5)); });
+    expect(new Set(vistos).size).toBe(vistos.length);
+    expect(vistos).toEqual(expect.arrayContaining(todos.filter((i) => i % 2 === 0).map((i) => parDe(i).llave)));
+  });
+
+  it('si el resto se resolvió, la siguiente página viene vacía y termina', async () => {
+    await poner(...todos);
+    const { siguiente } = await pagina(null, 100);
+    for (const i of todos) await quitar(i);
+    expect(await pagina(siguiente)).toEqual({ pares: [], total: 0, siguiente: null });
+  });
+
+  it('un cursor inventado o un límite fuera de rango es 400', async () => {
+    const malos = ['cursor=nada', `cursor=${Buffer.from('["x","y"]').toString('base64url')}`, `cursor=${Buffer.from('[1]').toString('base64url')}`, 'limite=0', 'limite=501', 'limite=mucho'];
+    for (const q of malos) expect((await coord.request(`/api/duplicados?${q}`)).status, q).toBe(400);
+  });
+});
+
 it('una ficha unida no sale en ninguna lista, tampoco si se unió antes de este cambio', async () => {
   if (await hayModuloSearch(valkey)) await crearIndice(valkey); // vaciar la base se lleva el índice de búsqueda
   const vieja = paciente({ nombre: 'Lupita', ...persona });
@@ -509,4 +629,12 @@ it('una ficha unida no sale en ninguna lista, tampoco si se unió antes de este 
   expect((await get('/api/jornadas'))[0].pacientesPrevias).toBe(1);
   expect((await get('/api/estadisticas')).pacientes).toBe(1);
   expect(await ficha(b)).toMatchObject({ id: b.id, fusionadaEn: a.id });
+});
+
+it('si el conteo de pacientes no se puede leer, contesta error y no una cifra menor', async () => {
+  await sync(alta(a), alta(ajena));
+  expect(await get('/api/estadisticas')).toMatchObject({ pacientes: 2 });
+  await otro.set('paciente:dañada', 'no es una ficha');
+  await otro.sadd('pacientes', 'dañada');
+  expect((await coord.request('/api/estadisticas')).status).toBe(500);
 });

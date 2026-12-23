@@ -194,6 +194,24 @@ describe('cuerpos', () => {
     expect(leidos).toBeLessThanOrEqual(4);
   });
 
+  it('una firma del tamaño máximo cabe en /sync; un lote que no cabe da 413 y partido entra', async () => {
+    const { token } = await cuenta('enfermeria');
+    const p = randomUUID();
+    const alta = { llave: randomUUID(), tipo: 'alta', paciente: { id: p, folio: 'F-1', nombre: 'Firma', apellidoPaterno: 'Ficticia', comunidad: 'Tuxpan', consentimiento: '2026-12-01', creadaPor: 'e', creada: '2026-12-01' } };
+    // Lo más largo que escribe JSON.stringify para un número entre 0 y 1.
+    const punto = [1.2345678901234567e-7, 1.2345678901234567e-7];
+    const firmado = () => ({ llave: randomUUID(), tipo: 'consentimiento', consentimiento: {
+      id: randomUUID(), pacienteId: p, version: 'demo-1', huellaTexto: 'a'.repeat(64), aceptado: '2026-12-01', registradoPor: 'e',
+      firma: { metodo: 'dedo', trazos: Array.from({ length: 200 }, () => Array(25).fill(punto)) } } });
+    const mandar = (eventos: object[]) => raiz.request('/api/sync', conToken(token, json({ protocolo: 1, dispositivo: 'ios-1', eventos })));
+    expect(JSON.stringify(firmado()).length).toBeLessThan(250_000);
+    const ocho = Array.from({ length: 8 }, firmado);
+    const r = await mandar([alta, ...ocho]);
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as any).resultados.map((x: any) => x.estado)).toEqual(Array(9).fill('aplicado'));
+    expect((await mandar(Array.from({ length: 9 }, firmado))).status).toBe(413);
+  });
+
   it('las demás rutas no aceptan más de 16 KB', async () => {
     const { token } = await cuenta('coordinacion');
     expect((await mandarEnTrozos('/api/asistente', 5, token)).r.status).toBe(413);
