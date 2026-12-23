@@ -595,21 +595,32 @@ final class Sincronizador {
         let sesion = api.token()
         while true {
             let cursor = try estado().cursor
-            let r = try await api.decisiones(desde: cursor)
+            let r: RespuestaDecisiones
+            do {
+                r = try await api.decisiones(desde: cursor)
+            } catch ErrorSync.rechazado(400, let cuerpo) where cursor != nil && cuerpo.contains("\"reiniciar\"") {
+                // El cursor es de otra lista. Volver a aplicar todas desde el principio no cambia nada.
+                try estado().cursor = nil
+                try guardar()
+                continue
+            }
             guard !r.epoca.isEmpty else { throw ErrorSync.respuestaIncompleta }
             guard api.token() == sesion else { throw ErrorSync.sesionVencida }
             if try cambiarEpoca(a: r.epoca) { try guardar(); return true }
 
-            let pares = r.decisiones.filter { $0.tipo == .unir }.map { (a: $0.a, b: $0.b) } + redirigidas.map { (a: $0.value, b: $0.key) }
+            let tipos = r.decisiones.compactMap { RespuestaDecisiones.Tipo(rawValue: $0.tipo) }
+            guard tipos.count == r.decisiones.count else { throw ErrorSync.decisionNueva }
+
+            let pares = r.decisiones.filter { $0.tipo == RespuestaDecisiones.Tipo.unir.rawValue }.map { (a: $0.a, b: $0.b) } + redirigidas.map { (a: $0.value, b: $0.key) }
             let faltan = try await pedirLasQueFaltan(pares)
             guard api.token() == sesion else { throw ErrorSync.sesionVencida }
 
             // De aquí a `guardar` no hay esperas: entra la página entera con su cursor, o nada.
             do {
                 _ = try meter(faltan)
-                for d in r.decisiones {
+                for (d, tipo) in zip(r.decisiones, tipos) {
                     paresDecididos.insert([d.a, d.b])
-                    switch d.tipo {
+                    switch tipo {
                     case .unir: try uniones.unir(d.b, en: d.a)
                     case .separar:
                         if try uniones.separar(d.a, d.b) { aviso = "Coordinación separó dos fichas que en este teléfono estaban unidas." }

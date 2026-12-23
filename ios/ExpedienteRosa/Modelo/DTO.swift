@@ -220,8 +220,9 @@ struct RespuestaSync: Decodable, Sendable {
 
 /// `GET /decisiones`: lo que coordinación unió o separó, de lo más viejo a lo más nuevo.
 struct RespuestaDecisiones: Decodable, Sendable {
-    enum Tipo: String, Decodable, Sendable { case unir, separar }
-    struct Decision: Decodable, Sendable { var cursor: String; var tipo: Tipo; var a: String; var b: String; var cuando: String }
+    enum Tipo: String, Sendable { case unir, separar }
+    /// `tipo` llega como texto: uno que esta versión no conoce no debe parecer una respuesta dañada.
+    struct Decision: Decodable, Sendable { var cursor: String; var tipo: String; var a: String; var b: String; var cuando: String }
     var epoca: String
     var decisiones: [Decision]
     var cursor: String?

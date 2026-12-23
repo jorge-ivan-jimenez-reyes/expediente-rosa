@@ -154,6 +154,78 @@ final class SyncTests: XCTestCase {
         let suyos = try await real.conflictos().filter { $0.pacienteId == enA.id }
         XCTAssertEqual(suyos.map { $0.campos.map(\.propuesto) }, [["DeA-2"]])
     }
+
+    /// El contrato común contra la API: dos teléfonos dan de alta a la misma señora, coordinación las une y el otro
+    /// teléfono se entera, con su estudio y su firma. El texto y la etiqueta salen de la organización del servidor.
+    func testDosTelefonosConLaMismaSenoraContraLaAPI() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["API_PRUEBAS"] == nil, "sin API_PRUEBAS")
+        try await entrarAlReal()
+        let comunidad = "Prueba-XCTest-\(UUID().uuidString.prefix(6))"
+        let a = Sincronizador(contexto: try nuevoContexto(), api: real, autor: "tel-a", vigilarRed: false)
+        let b = Sincronizador(contexto: try nuevoContexto(), api: real, autor: "tel-b", vigilarRed: false)
+        await a.bajarOrganizacion(); await b.bajarOrganizacion()
+        let texto = try XCTUnwrap(a.organizacion.consentimiento)
+        XCTAssertNotEqual(a.organizacion.nombre, Organizacion.neutra.nombre)
+
+        let enA = try a.repositorio.alta(NuevaPaciente(nombre: "Herminia", apellidoPaterno: "Zacarías", apellidoMaterno: "Luna", edad: 47, comunidad: comunidad, idExterno: "X-\(comunidad.suffix(6))"),
+                                         firma: firma, texto: texto)
+        let enB = try b.repositorio.alta(NuevaPaciente(nombre: "Erminia", apellidoPaterno: "Zacarias", apellidoMaterno: "Luna", edad: 47, comunidad: comunidad),
+                                         firma: firma, texto: texto)
+        try b.repositorio.agregarEstudio(NuevoEstudio(tipo: .mastografia, resultado: .anormal, nota: "ficticia", clasificacion: "BI-RADS 4"), a: enB)
+        for s in [a, b] {
+            try await s.sincronizar()
+            XCTAssertNil(s.fallaEnvio); XCTAssertNil(s.fallaDecisiones); XCTAssertEqual(s.rechazados.map(\.motivo), []); XCTAssertEqual(s.pendientes, 0)
+        }
+
+        var cursor: String?, par: ParDuplicado?
+        repeat {
+            let pagina = try await real.duplicados(cursor: cursor, limite: 1)   // de a uno: también prueba las páginas
+            par = pagina.pares.first { Set([$0.a?.id, $0.b?.id]) == [enA.id, enB.id] }
+            cursor = pagina.siguiente
+        } while par == nil && cursor != nil
+        let suyo = try XCTUnwrap(par)
+        let queda = try XCTUnwrap(suyo.a?.id), sale = try XCTUnwrap(suyo.b?.id)
+        try await real.resolver(suyo, unir: true)
+
+        // Un estudio capturado sin señal con la ficha que ya no está viva.
+        let otra = sale == enB.id ? b : a, ficha = sale == enB.id ? enB : enA
+        try otra.repositorio.agregarEstudio(NuevoEstudio(tipo: .papanicolaou), a: ficha)
+        try await otra.sincronizar()
+        XCTAssertNil(otra.fallaDecisiones); XCTAssertEqual(otra.pendientes, 0)
+        XCTAssertEqual(ficha.fusionadaEn, queda)
+        let enServidor = try await real.paciente(id: queda)
+        XCTAssertEqual(Set(enServidor?.estudios?.map(\.tipo) ?? []), ["mastografia", "papanicolaou"])
+        XCTAssertEqual(enServidor?.edadEn, Dia.hoy)
+        let viva = try XCTUnwrap(otra.repositorio.pacientes().first { $0.id == queda })
+        XCTAssertTrue(otra.repositorio.historial(de: viva).contains { $0.tipo == .papanicolaou })
+
+        // Repetir no cambia nada, y la bajada con ETag tampoco.
+        try await otra.prepararJornada(comunidad: comunidad)
+        try await otra.sincronizar()
+        XCTAssertEqual(otra.repositorio.pacientes(comunidad: comunidad).filter { $0.fusionadaEn == nil }.map(\.id), [queda])
+    }
+
+    /// Otro contenido con el mismo id queda en conflicto, y un dato que el servidor no acepta se queda en la cola.
+    func testConflictoYRechazoContraLaAPI() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["API_PRUEBAS"] == nil, "sin API_PRUEBAS")
+        try await entrarAlReal()
+        let s = Sincronizador(contexto: try nuevoContexto(), api: real, autor: "tel-c", vigilarRed: false)
+        let p = try s.repositorio.alta(NuevaPaciente(nombre: "Petra", apellidoPaterno: "Ocotlán", edad: 51, comunidad: "Prueba-XCTest"), firma: firma, texto: .demo)
+        let v = try s.repositorio.registrarVisita(p)
+        try await s.sincronizar()
+        XCTAssertEqual(s.pendientes, 0)
+
+        v.motivo = "otro motivo"
+        s.contexto.insert(EventoPendiente(tipo: "visita", payload: try JSONEncoder().encode(v.dto)))
+        var mala = v.dto; mala.id = UUID().uuidString; mala.comunidad = ""
+        s.contexto.insert(EventoPendiente(tipo: "visita", payload: try JSONEncoder().encode(mala)))
+        try s.contexto.save()
+        let r = try await s.sincronizar()
+        XCTAssertEqual(r.conflictos, 1)
+        XCTAssertEqual(s.rechazados.map(\.motivo), ["dato-invalido:visita.comunidad"])
+        let suyos = try await real.conflictos().filter { $0.pacienteId == p.id }
+        XCTAssertEqual(suyos.count, 1)
+    }
 }
 
 

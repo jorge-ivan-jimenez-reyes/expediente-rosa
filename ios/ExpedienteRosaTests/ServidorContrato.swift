@@ -64,7 +64,12 @@ final class ServidorContrato: @unchecked Sendable {
         case "sync": return sync(json)
         case "decisiones":
             var lista = base.decisiones
-            if let d = q["desde"], let i = lista.firstIndex(where: { $0["cursor"] as? String == d }) { lista = Array(lista[(i + 1)...]) }
+            if let d = q["desde"] {
+                guard let i = lista.firstIndex(where: { $0["cursor"] as? String == d }) else {
+                    return (400, Self.texto(["error": "Ese cursor no sirve", "reiniciar": true]))
+                }
+                lista = Array(lista[(i + 1)...])
+            }
             let pagina = Array(lista.prefix(min(porPagina, Int(q["limite"] ?? "") ?? 500)))
             return (200, Self.texto(["epoca": epoca, "decisiones": pagina, "cursor": pagina.last?["cursor"] ?? q["desde"] ?? NSNull(),
                                      "hayMas": pagina.count < lista.count]))

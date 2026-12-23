@@ -61,7 +61,7 @@ final class ProtocoloTests: XCTestCase {
         XCTAssertEqual(r.resultados.map(\.estado), [.aplicado, .repetido, .conflicto, .rechazado])
         XCTAssertEqual(r.resultados[1].redirigidoA, "paciente-0002")
         let d = try JSONDecoder().decode(RespuestaDecisiones.self, from: JSONSerialization.data(withJSONObject: e["decisiones"]!))
-        XCTAssertEqual(d.decisiones.map(\.tipo), [.unir, .separar])
+        XCTAssertEqual(d.decisiones.map(\.tipo), ["unir", "separar"])
         XCTAssertFalse(d.hayMas)
     }
 
@@ -326,6 +326,27 @@ final class ProtocoloTests: XCTestCase {
         XCTAssertEqual(s.repositorio.pacientes().filter { $0.fusionadaEn == nil }.map(\.id), [ids[0]])
         try await s.sincronizar()
         XCTAssertEqual(servidor.peticiones.last { $0.ruta == "decisiones" }?.consulta["desde"], servidor.base.decisiones.last?["cursor"] as? String)
+    }
+
+    func testSiElCursorYaNoSirveEmpiezaDeCero() async throws {
+        let (_, b, ida, idb) = try await duplicada()
+        try await b.sincronizar()
+        try XCTUnwrap(try todas(EstadoSync.self, b).first).cursor = "de-otra-lista"
+        try ficha(idb, b).fusionadaEn = nil
+        try b.contexto.save()
+        try await b.sincronizar()
+        XCTAssertNil(b.fallaDecisiones)
+        XCTAssertEqual(try ficha(idb, b).fusionadaEn, ida)
+        XCTAssertEqual(try todas(EstadoSync.self, b).first?.cursor, servidor.base.decisiones.last?["cursor"] as? String)
+    }
+
+    func testUnaDecisionDesconocidaNoAvanzaElCursorYPideActualizar() async throws {
+        let (_, b, _, idb) = try await duplicada()
+        servidor.base.decisiones.append(["cursor": "x-9", "tipo": "partir", "a": idb, "b": "otra", "cuando": "2026-12-23T14:26:40.000Z"])
+        try await b.sincronizar()
+        XCTAssertEqual(b.fallaDecisiones?.contains("Actualiza la app"), true)
+        XCTAssertNil(try todas(EstadoSync.self, b).first?.cursor)
+        XCTAssertNil(b.fallaEnvio, "la cola sí se mandó")
     }
 
     /// Se corta justo al pedir la ficha que falta: ni la unión ni el cursor quedan a medias.

@@ -8,6 +8,7 @@ enum ErrorSync: LocalizedError, Equatable {
     case respuestaIncompleta         // la respuesta no cuadra con lo que se mandó
     case appVieja                    // 426: el servidor ya no habla el protocolo de esta app
     case servidorViejo               // 426: el servidor todavía no habla el protocolo de esta app
+    case decisionNueva               // coordinación decidió algo que esta versión no sabe aplicar
     case enCurso                     // ya hay una sincronización corriendo
     case parInvalido                 // el par de duplicados no trae las dos pacientes
     case sesionVencida               // 401: la sesión venció o la cuenta se dio de baja
@@ -26,6 +27,7 @@ enum ErrorSync: LocalizedError, Equatable {
         case .respuestaIncompleta: "La respuesta del servidor no cuadra con lo que se mandó. No se quitó nada de la cola."
         case .appVieja: "Esta versión de la app ya no puede mandar registros. Siguen guardados en el teléfono."
         case .servidorViejo: "El servidor es más viejo que esta app. Los registros siguen guardados en el teléfono."
+        case .decisionNueva: "Coordinación decidió algo que esta versión no sabe aplicar. Actualiza la app para verlo."
         case .enCurso: "Ya se está sincronizando."
         case .parInvalido: "El par de duplicados está incompleto."
         case .sesionVencida: "La sesión ya no vale; vuelve a entrar. Tus registros siguen guardados en el teléfono."
