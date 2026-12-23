@@ -72,6 +72,8 @@ data class NuevoEstudio(
 class Captura(
     private val almacen: Almacen,
     private val reloj: Clock,
+    /** Llaves de los eventos que van hacia el servidor en este momento: ver [Sincronizador]. */
+    private val enCamino: Set<String> = emptySet(),
     /** Quién registra. */
     private val cuenta: () -> Cuenta,
 ) {
@@ -172,7 +174,13 @@ class Captura(
             if (altaMala?.cuenta != null && altaMala.cuenta != cuenta().login) {
                 throw DatoInvalido("El alta de esta paciente la capturó ${ficha.paciente.creadaPor} y no ha entrado al servidor. Solo se puede corregir con su cuenta.")
             }
-            if (altaMala != null && !altaMala.enviado) {
+            // Cambiarla ahora perdería la respuesta, y corregir aparte dejaría la firma nueva sin guardar.
+            if (altaMala != null && altaMala.llave in enCamino) {
+                throw DatoInvalido("El alta de esta paciente se está mandando otra vez. Espera un momento y vuelve a guardar: lo que escribiste y la firma siguen aquí.")
+            }
+            // Si el último intento se cortó, vale lo último que se supo: la rechazaron. Y si esa vez sí entró, el servidor
+            // ve el mismo id con otro contenido y decide coordinación.
+            if (altaMala != null) {
                 // El servidor no tiene a la paciente: se arregla el alta misma, que si no se rechazaría siempre.
                 // Sigue a nombre de quien la capturó; el consentimiento, de quien lo recogió.
                 val esOtra = limpios.cambianQuienEs
@@ -193,6 +201,8 @@ class Captura(
             val junta = Actualizacion(fichaId, antes?.campos?.con(limpios) ?: limpios, antes?.versionBase ?: base, autor(), JsonObject(visto(vista.paciente, limpios) + antes?.visto.orEmpty()))
             val evento = Evento.DeActualizacion(nuevoId(), junta)
             if (previa != null && antes != null) almacen.reemplazar(previa.llave, guardado(evento, fichaId)) else encolar(evento, fichaId)
+            // Se abrió como un alta por corregir y mientras tanto entró: la paciente ya firmó con estos datos.
+            if (firma != null) volverAFirmar(paciente.copy(consentimiento = reloj.ahoraIso()), null, firma, organizacion?.consentimiento)
         }
     }
 

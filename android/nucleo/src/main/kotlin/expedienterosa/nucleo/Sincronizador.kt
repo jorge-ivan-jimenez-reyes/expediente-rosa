@@ -2,6 +2,7 @@ package expedienterosa.nucleo
 
 import java.time.Clock
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -18,6 +19,8 @@ class Sincronizador(
     private val secretos: Secretos,
     private val reloj: Clock,
     private val dispositivo: String,
+    /** Aquí se apunta lo que va hacia el servidor, para que [Captura] no lo cambie. En memoria: si la app muere, ya no va nada. */
+    private val enCamino: MutableSet<String> = ConcurrentHashMap.newKeySet(),
 ) {
     private val candado = ReentrantLock()
     private val MAXIMO_LOGO = 500_000
@@ -67,7 +70,7 @@ class Sincronizador(
         var total = ResultadoCola()
         // Si las decisiones dicen que la base es otra, lo confirmado volvió a la cola y hay que mandarlo.
         repeat(3) {
-            val r = ColaEventos(almacen, dispositivo, reloj, sube, api::sincronizar).sincronizar()
+            val r = ColaEventos(almacen, dispositivo, reloj, sube, enCamino, api::sincronizar).sincronizar()
             total = ResultadoCola(
                 total.aplicados + r.aplicados, total.repetidos + r.repetidos, total.conflictos + r.conflictos, r.noMandados, r.porReintentar,
                 total.posiblesDuplicados + r.posiblesDuplicados, total.cambioEpoca || r.cambioEpoca, r.interrupcion,

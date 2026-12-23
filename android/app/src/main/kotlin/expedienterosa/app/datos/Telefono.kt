@@ -42,6 +42,7 @@ import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
 import java.time.Clock
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 
 data class EstadoSync(
     /** Cuántas vueltas hay en curso o en fila: la pantalla y WorkManager pueden pedirlas a la vez. */
@@ -98,8 +99,9 @@ class Telefono(
     private val hilo: CoroutineDispatcher = Dispatchers.IO,
 ) {
     val almacen = AlmacenRoom(base)
-    private val sincronizador by lazy { Sincronizador(almacen, api, secretos, reloj, dispositivo()) }
-    private val captura = Captura(almacen, reloj) { almacen.leer<Cuenta>(CUENTA) ?: throw Falla(TipoFalla.SESION_VENCIDA) }
+    private val enCamino = ConcurrentHashMap.newKeySet<String>()
+    private val sincronizador by lazy { Sincronizador(almacen, api, secretos, reloj, dispositivo(), enCamino) }
+    private val captura = Captura(almacen, reloj, enCamino) { almacen.leer<Cuenta>(CUENTA) ?: throw Falla(TipoFalla.SESION_VENCIDA) }
 
     init {
         // El 401 puede ser de la sesión anterior y llegar cuando ya entró alguien más.

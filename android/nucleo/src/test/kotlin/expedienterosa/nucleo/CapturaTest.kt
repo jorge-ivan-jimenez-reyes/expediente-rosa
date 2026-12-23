@@ -154,6 +154,30 @@ class CapturaTest {
         assertEquals(nueva, eventos().filterIsInstance<Evento.DeConsentimiento>().single().consentimiento.firma)
     }
 
+    private val otraFirma = Firma.de("dedo", listOf(listOf(0.3f to 0.3f, 0.9f to 0.9f)))
+    private fun altaEnviadaOtraVez() { rechazarAlta(); almacen.eventos(EstadoEvento.PENDIENTE).first().let { almacen.marcar(it.copy(enviado = true)) } }
+
+    @Test fun `un alta rechazada cuyo reintento se cortó sigue siendo un alta por corregir`() {
+        val f = captura.alta(rosa, organizacion, firma)
+        altaEnviadaOtraVez()
+        assertThrows(DatoInvalido::class.java) { captura.corregir(almacen.ficha(f.id)!!, CamposEditables(nombre = "Rosalba")) }
+        captura.corregir(almacen.ficha(f.id)!!, CamposEditables(nombre = "Rosalba"), otraFirma, organizacion)
+        val (alta, consentimiento) = eventos().also { assertEquals(2, it.size) }
+        assertEquals("Rosalba", (alta as Evento.DeAlta).paciente.nombre)
+        assertEquals(otraFirma, (consentimiento as Evento.DeConsentimiento).consentimiento.firma)
+    }
+
+    @Test fun `si el alta entró mientras se corregía, la firma nueva también se manda`() {
+        val f = captura.alta(rosa, organizacion, firma)
+        almacen.eventos(EstadoEvento.PENDIENTE).forEach { almacen.marcar(it.copy(estado = EstadoEvento.CONFIRMADO, confirmado = reloj.millis())) }
+        reloj.dias(1)
+        captura.corregir(almacen.ficha(f.id)!!, CamposEditables(nombre = "Rosalba"), otraFirma, organizacion)
+        val (correccion, consentimiento) = eventos().also { assertEquals(2, it.size) }
+        assertEquals("Rosalba", (correccion as Evento.DeActualizacion).actualizacion.campos.nombre)
+        val c = (consentimiento as Evento.DeConsentimiento).consentimiento
+        assertEquals(Triple(f.id, otraFirma, "2026-12-24T10:00:00-06:00"), Triple(c.pacienteId, c.firma, c.aceptado))
+    }
+
     private fun visto() = JsonContrato.parseToJsonElement(almacen.eventos(EstadoEvento.PENDIENTE).last().json).jsonObject["actualizacion"]!!.jsonObject["visto"]?.toString()
 
     @Test fun `una corrección dice lo que había en cada campo que cambia`() {

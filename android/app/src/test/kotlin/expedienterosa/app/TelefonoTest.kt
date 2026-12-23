@@ -461,6 +461,62 @@ class TelefonoTest {
         assertEquals(1, servidor.registros.size)
     }
 
+    /** El reintento de un alta rechazada sale mientras la persona corrige y firma. */
+    private fun guardarConElAltaEnCamino(contesta: (cuerpo: String) -> Pair<Int, String>?) {
+        fun rechaza(cuerpo: String): Pair<Int, String> {
+            val r = JsonContrato.parseToJsonElement(cuerpo).jsonObject["eventos"]!!.jsonArray.map { it.jsonObject }.joinToString(",") {
+                val alta = it["tipo"]!!.jsonPrimitive.content == "alta"
+                """{"llave":${it["llave"]},"estado":"rechazado","motivo":"${if (alta) "dato-invalido:paciente.nombre" else "paciente-pendiente"}","reintentable":${!alta}}"""
+            }
+            return 200 to """{"protocolo":1,"epoca":"${servidor.epoca}","resultados":[$r]}"""
+        }
+        servidor.enVezDe = { if (it.ruta == "/sync") rechaza(it.texto) else null }
+        val f = runBlocking {
+            telefono.entrar("enfermeria-1", "x")
+            telefono.alta().also { telefono.ponerAlDia() }
+        }
+        val m = EditarModelo(telefono, SavedStateHandle(), f.id)
+        hasta { m.datos != null }
+        m.escribir(m.datos!!.copy(nombre = "Rosalba"))
+        m.firma.trazo(trazo, "dedo", organizacion)
+        val firma = m.firma.borrador.firma()
+
+        val salio = java.util.concurrent.CountDownLatch(1)
+        val sigue = java.util.concurrent.CountDownLatch(1)
+        servidor.enVezDe = { if (it.ruta == "/sync") { salio.countDown(); sigue.await(4, java.util.concurrent.TimeUnit.SECONDS); contesta(it.texto) ?: rechaza(it.texto) } else null }
+        val antes = cola()
+        val vuelta = kotlin.concurrent.thread { runBlocking { telefono.ponerAlDia() } }
+        assertTrue(salio.await(4, java.util.concurrent.TimeUnit.SECONDS))
+        m.guardar(organizacion)
+        hasta { !m.estado.value.guardando }
+        assertNull(m.estado.value.listo)
+        assertTrue(m.estado.value.error!!, "se está mandando" in m.estado.value.error!!)
+        assertEquals(antes.map { it.json }, cola().map { it.json }) // nada a medias
+        assertEquals("Rosalba" to firma, m.datos!!.nombre to m.firma.borrador.firma()) // y en pantalla sigue todo
+        sigue.countDown()
+        vuelta.join()
+
+        servidor.enVezDe = { null }
+        m.guardar(organizacion)
+        hasta { m.estado.value.listo != null }
+        runBlocking { telefono.ponerAlDia(); telefono.ponerAlDia() }
+        assertEquals(0, cola().size)
+        assertEquals("\"Rosalba\"", servidor.pacientes[f.id]!!["nombre"].toString())
+        assertTrue(servidor.registros.values.any { it["firma"] == JsonContrato.encodeToJsonElement(Firma.serializer(), firma) })
+    }
+
+    @Test fun `guardar mientras se reintenta un alta rechazada avisa y no pierde la firma, y si la vuelven a rechazar se arregla`() =
+        guardarConElAltaEnCamino { null }
+
+    @Test fun `guardar mientras se reintenta un alta rechazada no pierde la firma si el envío se corta`() =
+        guardarConElAltaEnCamino { 503 to "" }
+
+    @Test fun `guardar mientras se reintenta un alta rechazada no pierde la firma si esta vez sí entra`() =
+        guardarConElAltaEnCamino { cuerpo ->
+            val eventos = JsonContrato.parseToJsonElement(cuerpo).jsonObject["eventos"]!!.jsonArray.map { it.jsonObject }
+            200 to """{"protocolo":1,"epoca":"${servidor.epoca}","resultados":[${eventos.joinToString(",") { servidor.aplicar(it).toString() }}]}"""
+        }
+
     @Test fun `lo último que buscó una persona no es lo primero que ve la siguiente`() {
         runBlocking { telefono.entrar("enfermeria-1", "x"); telefono.alta("Guadalupe") }
         val m = expedienterosa.app.pantallas.BuscarModelo(telefono, SavedStateHandle())

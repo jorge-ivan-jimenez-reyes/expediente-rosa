@@ -34,6 +34,8 @@ class ColaEventos(
     private val reloj: Clock,
     /** Login de quien manda. Se pide desde el principio: puede salir antes de que llegue la respuesta. */
     private val sube: String? = null,
+    /** Llaves de lo que ya salió y no se sabe cómo acabó. */
+    private val enCamino: MutableSet<String> = mutableSetOf(),
     private val enviar: (cuerpo: String) -> RespuestaSync,
 ) {
     fun sincronizar(): ResultadoCola {
@@ -117,7 +119,10 @@ class ColaEventos(
                         noMandados += d.llave
                     }
                     // Se marcan en la misma transacción en que se leen: una captura al mismo tiempo ya no los cambia.
-                    unaCorreccionPorPaciente(queQuepan(sanos.filter { it.tipo != "actualizacion" || it.pacienteId !in esperan })).onEach { almacen.marcar(it.copy(enviado = true)) }
+                    unaCorreccionPorPaciente(queQuepan(sanos.filter { it.tipo != "actualizacion" || it.pacienteId !in esperan })).onEach {
+                        almacen.marcar(it.copy(enviado = true))
+                        enCamino += it.llave
+                    }
                 }
                 if (candidatos.isEmpty()) break
                 desde = (lote.lastOrNull() ?: candidatos.last()).orden
@@ -136,10 +141,14 @@ class ColaEventos(
                             noMandados += evento.llave
                         }
                     }
+                } finally {
+                    enCamino.clear()
                 }
             }
         } catch (f: Falla) {
             total = total.copy(interrupcion = f)
+        } finally {
+            enCamino.clear() // si falló la base entre leer y mandar, no salió nada
         }
         if (total.interrupcion == null) almacen.borrarConfirmados(antesDe = reloj.millis() - SIETE_DIAS)
         return total.copy(noMandados = noMandados.size, porReintentar = porReintentar())
