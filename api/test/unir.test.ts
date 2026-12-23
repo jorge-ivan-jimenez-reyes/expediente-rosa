@@ -695,11 +695,12 @@ describe('GET /decisiones', () => {
     const apellido = corregir(1, { apellidoPaterno: 'Morales' }), municipio = corregir(2, { municipio: 'Coicoyán' });
     // El respaldo se hizo antes del apellido: la base restaurada solo tiene el alta.
     await otro.set('epoca', 'restaurada');
-    const antes = await otro.hgetall(`paciente:${p.id}`), bitacora = await otro.xlen('bitacora');
+    const antes = await otro.hgetall(`paciente:${p.id}`), bitacora = await otro.xlen('eventos');
 
     expect(await mandar(vieja, municipio)).toEqual({ status: 409, error: expect.any(String), epoca: 'restaurada' });
     expect(await otro.hgetall(`paciente:${p.id}`)).toEqual(antes);
-    expect(await otro.xlen('bitacora')).toBe(bitacora);
+    expect(bitacora).toBeGreaterThan(0);
+    expect(await otro.xlen('eventos')).toBe(bitacora);
     expect(await otro.zcard('conflictos')).toBe(0);
 
     const r = await mandar('restaurada', alta(p), apellido, municipio);
