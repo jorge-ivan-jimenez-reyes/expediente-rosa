@@ -1,5 +1,7 @@
 <h1><img src="docs/diseno/mascota-saluda.svg" width="120" align="middle" alt="Mascota de Expediente Rosa: un expediente rosa que saluda"> Expediente Rosa</h1>
 
+> **No usar con datos reales.** Es una demo con pacientes ficticias: la API no tiene login y Valkey no tiene contraseña. No la publiques en internet. Los detalles están en [`SECURITY.md`](SECURITY.md).
+
 Expediente digital por paciente para las jornadas de tamizaje de cáncer de mama y cervicouterino de EIRA Movimiento Rosa A.C. Responde al Reto 1 de EIRA en el Nerdearla Vibeathon CDMX, 21 de noviembre de 2026.
 
 Todos los datos de este repositorio son ficticios.
@@ -49,14 +51,14 @@ El recorrido completo está en [`docs/happy-path.md`](docs/happy-path.md).
 
 ### Requisitos
 
-- Docker con Compose. Levanta Valkey en el puerto 6379 y la API en el 8787; los dos puertos tienen que estar libres.
+- Docker con Compose. Levanta Valkey, sin publicar su puerto, y la API en el 8787 de esta máquina, que tiene que estar libre.
 - Node 20 y pnpm 10 para cargar los datos ficticios (`corepack enable` instala la versión fijada en `api/package.json`).
 - Para la app: una Mac con Xcode 26 o posterior, [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`) y el simulador de iPhone 17 con iOS 26.
 
 ### 1. API y Valkey
 
 ```bash
-git clone <este repo> && cd eira-expediente
+git clone https://github.com/jorge-ivan-jimenez-reyes/expediente-rosa.git && cd expediente-rosa
 docker compose up -d
 curl http://localhost:8787/api/salud
 # {"ok":true,"valkey":"PONG","cifrado":false}
@@ -99,14 +101,16 @@ Para probar sin señal en el simulador: pestaña Jornada, activa «Simular sin s
 Para un iPhone físico:
 
 1. En `ios/project.yml` cambia `DEVELOPMENT_TEAM` por tu equipo de firma y vuelve a correr `xcodegen`.
-2. Conecta el iPhone a la misma red Wi-Fi que la Mac y saca la IP de la Mac con `ipconfig getifaddr en0`.
+2. Conecta el iPhone a la misma red Wi-Fi que la Mac, en una red de confianza, y abre la API a esa red con `API_BIND=0.0.0.0 docker compose up -d`. Saca la IP de la Mac con `ipconfig getifaddr en0`. Al terminar, `docker compose up -d` la vuelve a cerrar.
 3. En la app: Jornada → Servidor → escribe `http://<IP de la Mac>:8787/api` → «Usar servidor». También se puede cambiar `API_URL` en `ios/project.yml` antes de correr `xcodegen`.
 4. Para cortar la señal usa modo avión o el mismo «Simular sin señal».
 
 ### Pruebas
 
 ```bash
-cd api && pnpm test       # necesita Valkey arriba; usa las bases 13 a 15 y las limpia
+# Las pruebas de la API usan Valkey en localhost:6379, bases 10 a 15, y las limpian.
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d valkey
+cd api && pnpm test
 cd ios && xcodebuild test -scheme ExpedienteRosa -destination 'platform=iOS Simulator,name=iPhone 17'
 ```
 
@@ -138,14 +142,15 @@ Para desplegarlo hay dos caminos. El primero es una Mac en la oficina de coordin
 
 Ninguna. No hay llaves de terceros porque la IA corre en el teléfono y, para el asistente, en la Mac de la API. Las variables de la API están en `.env.example` y los valores por defecto sirven para correrlo en local: `VALKEY_URL` (`redis://localhost:6379`) y `PORT` (`8787`).
 
-`CLAVE_DATOS` es opcional: una llave de 32 bytes en base64 que cifra en reposo, con AES-256-GCM, la nota de cada estudio y el consentimiento. Sin ella la API guarda en claro y lo avisa en el log. `docker-compose.yml` no la pasa al contenedor; para probar el cifrado, corre la API fuera de Docker:
+`CLAVE_DATOS` es opcional: una llave de 32 bytes en base64 que cifra en reposo, con AES-256-GCM, la nota de cada estudio y el consentimiento. Sin ella la API guarda en claro y lo avisa en el log. Para probar el cifrado, genera la llave una sola vez en `.env`, que Compose lee solo y Git ignora:
 
 ```bash
-docker compose stop api
-cd api && pnpm install
-CLAVE_DATOS=$(openssl rand -base64 32) pnpm start
+echo "CLAVE_DATOS=$(openssl rand -base64 32)" >> .env
+docker compose up -d
 curl http://localhost:8787/api/salud      # "cifrado":true
 ```
+
+Guarda esa llave: lo que se cifró con ella no se puede leer con otra.
 
 ## Privacidad
 
