@@ -42,13 +42,15 @@ describe('protocolo 1', () => {
     expect(motivoDe(EventoV1.safeParse(evento).error!)).toBe(motivo);
     expect(segunEsquemaV1(lote(evento)), 'JSON Schema').toBe(false);
   });
+  const lejos = [punto[0] + 0.02, punto[1]];
   it.each([
-    ['200 trazos y 5,000 puntos', Array.from({ length: 200 }, () => Array(25).fill(punto)), true, true],
-    ['201 trazos', Array.from({ length: 201 }, () => [punto, punto]), false, false],
-    ['5,001 puntos', [Array(5001).fill(punto)], false, true], // JSON Schema no sabe sumar: lo dice en la descripción
+    ['200 trazos y 5,000 puntos', [...Array.from({ length: 199 }, () => Array(25).fill(punto)), [...Array(24).fill(punto), lejos]], true, true],
+    ['201 trazos', Array.from({ length: 201 }, () => [punto, lejos]), false, false],
+    ['5,001 puntos', [[...Array(5000).fill(punto), lejos]], false, true], // JSON Schema no sabe sumar: lo dice en la descripción
     ['un punto de tres números', [[punto, [0.1, 0.2, 0.3]]], false, false],
     ['un punto de un número', [[punto, [0.1]]], false, false],
-    ['un punto suelto además del trazo, como el de una «i»', [[punto], [punto, punto]], true, true],
+    ['un punto suelto además del trazo, como el de una «i»', [[punto], [punto, lejos]], true, true],
+    ['puros toques', [[punto, [punto[0] + 0.01, punto[1] + 0.01]], [lejos]], false, true], // tampoco sabe medir
   ])('firma con %s', (_, trazos, zod, json) => {
     expect(EventoV1.safeParse(conTrazos(trazos)).success).toBe(zod);
     expect(segunEsquemaV1(lote(conTrazos(trazos)))).toBe(json);

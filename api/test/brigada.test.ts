@@ -2,7 +2,7 @@
 // interpretación, aviso, resumen y panel. Valkey real en la DB 13 (se limpia).
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { comoRol } from './ayuda';
+import { aceptar, comoRol } from './ayuda';
 
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_BRIGADA ?? 'redis://localhost:6379/13';
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
@@ -156,7 +156,7 @@ describe('CLAVE_DATOS equivocada', () => {
     expect((await r.json() as { error: string }).error).toMatch(/CLAVE_DATOS/);
     expect((await get('/api/patologia')).map((x: any) => x.estudio.id)).toContain(otro.id);
     const conflicto = (await get('/api/conflictos')).find((x: any) => x.pacienteId === a.id);
-    expect((await post(`/api/conflictos/${conflicto.id}/resolver`, { decision: 'aceptar' })).status).toBe(200);
+    expect((await post(`/api/conflictos/${conflicto.id}/resolver`, await aceptar(app, conflicto.id))).status).toBe(200);
     expect((await post('/api/duplicados/resolver', { a: a.id, b: b.id, decision: 'unir' })).status).toBe(200);
 
     conLlave(buena);

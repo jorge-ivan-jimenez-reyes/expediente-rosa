@@ -137,10 +137,12 @@ Necesitas el respaldo con su `.sha256`, `respaldos-rosa.key` y la `CLAVE_DATOS` 
    usuario() { docker compose -f compose.prod.yml exec api node dist/usuario.js "$@"; }
    usuario lista                        # quién hay y quién está suspendida
    usuario baja <login>                 # repite las bajas posteriores al respaldo
-   usuario alta <login> <rol> "<Nombre>" # contraseña nueva, si la cambió después o pudo verse
-   usuario reactivar <login>            # vuelve con la contraseña que tenía ese día
+   usuario alta <login> <rol> "<Nombre>" # si desde entonces cambió de rol o de nombre
+   usuario reactivar <login>            # imprime una contraseña nueva y el rol que tenía ese día
    usuario reactivar --todas <código>   # el código sale en la lista y cambia si la lista cambia
    ```
+
+   Ninguna contraseña del respaldo vuelve a servir. Revisa que el rol siga siendo el correcto antes de entregar la nueva.
 
    También cambia la `epoca` de la base: así los teléfonos saben que tienen que volver a mandar lo de los últimos días.
 6. **Comprobar.** Entra al panel, abre un expediente y lee una nota.

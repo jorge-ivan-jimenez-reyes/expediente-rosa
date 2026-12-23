@@ -1042,7 +1042,7 @@
         onclick: async () => {
           boton.disabled = true; boton.setAttribute('aria-busy', 'true'); boton.textContent = 'Guardando…';
           const id = encodeURIComponent(f.estudioId);
-          const res = await pedir(f.avisadoEn ? `/api/seguimiento/${id}/atendido` : `/api/estudios/${id}/avisado`, { metodo: 'POST', cuerpo: {} });
+          const res = await pedir(f.avisadoEn ? `/api/seguimiento/${id}/atendido` : `/api/estudios/${id}/avisado`, { metodo: 'POST', cuerpo: f.avisadoEn ? { fechaLimite: f.fechaLimite } : {} });
           if (res.ok && !f.avisadoEn) {
             f.avisadoEn = res.datos?.estudio?.avisadoEn || new Date().toISOString();
             avisar(`${nombreCompleto(f.paciente)} marcada como avisada.`, { tipo: 'normal', detalle: 'Sigue en la lista hasta que la marques como atendida.' });
@@ -1057,7 +1057,7 @@
             if (!filas.length) vistaSeguimientoVacia(cuerpo);
           } else {
             boton.disabled = false; boton.removeAttribute('aria-busy'); boton.textContent = paso();
-            avisar('No se guardó.', { tipo: 'error', detalle: `Falló porque ${porque(res)}. Intenta otra vez.` });
+            avisar('No se guardó.', { tipo: 'error', detalle: res.datos?.motivo === 'cambio' ? 'Llegó otro resultado de este estudio. Vuelve a abrir la lista y revísalo.' : `Falló porque ${porque(res)}. Intenta otra vez.` });
           }
         },
       }, paso());
@@ -1154,7 +1154,7 @@
 
   function filasConflicto(c) {
     // En corrección y alta se compara contra la ficha; en lo demás, un registro completo contra el otro.
-    if (!['estudio', 'visita', 'consentimiento'].includes(c.tipo)) return (c.campos || []).map((f) => ({ ...f, fijo: !CORREGIBLES.has(f.campo) }));
+    if (!['estudio', 'visita', 'consentimiento'].includes(c.tipo)) return (c.campos || []).map((f) => ({ ...f, fijo: f.propuesto == null || !CORREGIBLES.has(f.campo) }));
     const p = plano(c.propuesto), a = plano(c.actual);
     if (c.tipo === 'estudio') { p.resultado ??= null; a.resultado ??= null; }
     if (p.visitaId === a.visitaId) { delete p.visitaId; delete a.visitaId; } // un identificador solo dice algo si cambia
@@ -1196,6 +1196,8 @@
         h('div', { class: 'conflicto-cabeza' },
           h('h2', { id: idTitulo }, c.paciente ? enlaceExpediente(c.paciente) : 'Paciente sin ficha', c.paciente ? h('span', { class: 'mono' }, c.paciente.folio) : null),
           h('p', {}, h('b', {}, tipo.titulo), ` · ${MOTIVO_CONFLICTO[c.motivo] || c.motivo}`),
+          c.pacienteActual ? h('p', { class: 'otra-paciente' }, 'Son de dos pacientes. Lo de hoy es de ', enlaceExpediente(c.pacienteActual), ' ', h('span', { class: 'mono' }, c.pacienteActual.folio), c.paciente ? `; lo que llegó, de ${nombreCompleto(c.paciente)}.` : '.') : null,
+          c.firmaDistinta ? h('p', {}, 'La firma también es distinta. Aquí no se muestra ninguna de las dos.') : null,
           h('p', { class: 'nota' }, `Lo mandó ${autorTexto(c.autor || c.dispositivo)} · ${cuando(c.creado)}`)),
         h('div', { class: 'tabla-caja' }, h('table', { class: 'comparar' },
           h('caption', { class: 'solo-lector' }, 'Lo que hay hoy junto a lo que llegó'),
@@ -1206,7 +1208,7 @@
             return h('tr', { class: distinto ? 'distinto' : null },
               h('th', { scope: 'row' }, nombreCampo(f.campo), distinto ? h('span', { class: 'marca-distinto' }, 'Distinto') : null),
               h('td', { 'data-lado': 'Hoy' }, valorDe(f.campo, f.actual), cambio ? h('small', {}, 'Cuando llegó decía: ', valorDe(f.campo, f.alRecibir)) : null),
-              h('td', { 'data-lado': 'Lo que llegó' }, valorDe(f.campo, f.propuesto), f.fijo && distinto ? h('small', {}, 'No cambia aunque lo aceptes') : null));
+              h('td', { 'data-lado': 'Lo que llegó' }, valorDe(f.campo, f.propuesto), f.fijo && distinto ? h('small', {}, f.propuesto == null ? 'No venía. No se borra aunque lo aceptes' : 'No cambia aunque lo aceptes') : null));
           })))),
         acciones);
 
@@ -1220,8 +1222,13 @@
       }
       async function resolver(decision, si, no) {
         si.disabled = no.disabled = true; si.setAttribute('aria-busy', 'true'); si.textContent = 'Guardando…';
-        const r = await pedir(`/api/conflictos/${encodeURIComponent(c.id)}/resolver`, { metodo: 'POST', cuerpo: { decision } });
+        const r = await pedir(`/api/conflictos/${encodeURIComponent(c.id)}/resolver`, { metodo: 'POST', cuerpo: decision === 'aceptar' ? { decision, visto: { pacienteId: c.pacienteId, version: c.versionActual } } : { decision } });
         if (cerrado) return;
+        if (r.status === 409 && r.datos?.motivo === 'cambio') {
+          avisar('La ficha cambió mientras la revisabas.', { tipo: 'error', detalle: 'No se guardó nada. Aquí están los datos de ahora.' });
+          await cargar();
+          return document.getElementById(idTitulo)?.closest('li').focus();
+        }
         if (!r.ok && r.status !== 404) {
           avisar('No se guardó tu decisión.', { tipo: 'error', detalle: r.status === 409 && typeof r.datos?.error === 'string' ? mayuscula(r.datos.error) + '.' : `Falló porque ${porque(r)}. Intenta otra vez.` });
           return pintarAcciones(decision);

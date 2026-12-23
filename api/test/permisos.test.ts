@@ -2,7 +2,7 @@
 // Valkey real en la DB 5 (se limpia).
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { comoRol } from './ayuda';
+import { aceptar, comoRol } from './ayuda';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // scrypt es lento a propósito y el CI tiene pocos núcleos
 const URL_PRUEBA = process.env.VALKEY_URL_TEST_PERMISOS ?? new URL('/1', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
@@ -303,9 +303,9 @@ describe('lo que afirma un teléfono', () => {
     const id = resultados[0].conflictoId;
     for (const como of [enfermera, medico, patologa]) {
       expect((await como.request('/api/conflictos')).status).toBe(403);
-      expect((await como.request(`/api/conflictos/${id}/resolver`, json({ decision: 'aceptar' }))).status).toBe(403);
+      expect((await como.request(`/api/conflictos/${id}/resolver`, json(await aceptar(coord, id)))).status).toBe(403);
     }
-    expect((await coord.request(`/api/conflictos/${id}/resolver`, json({ decision: 'aceptar' }))).status).toBe(200);
+    expect((await coord.request(`/api/conflictos/${id}/resolver`, json(await aceptar(coord, id)))).status).toBe(200);
     // El resultado de un papanicolaou lo sigue poniendo patología.
     expect(await unEstudio(coord, p.id, id)).toMatchObject({ resultado: 'pendiente', etapa: 'en-laboratorio', declarado: { resultado: AFIRMA.resultado } });
     expect(JSON.stringify(await valkey.xrange('eventos', '-', '+'))).not.toMatch(/anormal|HSIL|declarado/);

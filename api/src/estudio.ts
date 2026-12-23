@@ -18,11 +18,13 @@ export type TEstudioGuardado = TEstudio & {
 // Brigada: el papanicolaou se toma en campo y lo interpreta un patólogo después.
 // Si el estudio no trae etapa (teléfonos viejos o datos de antes), se deduce al leer.
 export function etapaDe(e: Pick<TEstudio, 'tipo' | 'resultado' | 'etapa'>): TEtapa {
-  if (e.etapa) return e.etapa;
-  if (e.resultado === 'normal' || e.resultado === 'anormal') return 'interpretado';
+  const conResultado = e.resultado === 'normal' || e.resultado === 'anormal';
+  // Una imagen con resultado ya se leyó, diga lo que diga el teléfono: en «tomado» nadie podría avisarla.
+  if (e.etapa && !(conResultado && e.tipo !== 'papanicolaou' && e.etapa !== 'avisado')) return e.etapa;
+  if (conResultado) return 'interpretado';
   return e.tipo === 'papanicolaou' ? 'en-laboratorio' : 'tomado';
 }
-export const conEtapa = <T extends TEstudio>(e: T): T => (e.etapa ? e : { ...e, etapa: etapaDe(e) });
+export const conEtapa = <T extends TEstudio>(e: T): T => ({ ...e, etapa: etapaDe(e) });
 
 /**
  * Lo que se guarda de un estudio que llegó por /sync, según la cuenta que lo sube. No se rechaza

@@ -144,8 +144,9 @@ igual "no queda ninguna sesión ni aparato conocido" "$(valkey EVAL "local n=0 f
 igual "la lista muestra las tres suspendidas" "$(usuario lista | grep -c SUSPENDIDA)" 3
 usuario reactivar --todas >/dev/null || true
 igual "sin ver la lista no se reactivan todas" "$(usuario lista | grep -c SUSPENDIDA)" 3
-usuario baja despedida >/dev/null; usuario reactivar prueba >/dev/null
-igual "reactivada, entra; las otras no" "$(entra prueba "$CLAVE")$(entra cambia "$CLAVE_VIEJA")$(entra despedida "$CLAVE_BAJA")" 200401401
+CLAVE_ANTES=$CLAVE
+usuario baja despedida >/dev/null; CLAVE=$(usuario reactivar prueba | sed 's/.*vez: //')
+igual "reactivada, entra con la contraseña nueva; con la del respaldo no, ni las otras" "$(entra prueba "$CLAVE")$(entra prueba "$CLAVE_ANTES")$(entra cambia "$CLAVE_VIEJA")$(entra despedida "$CLAVE_BAJA")" 200401401401
 igual "su token de antes sigue sin servir" "$(sirve "$TOKEN")" 401
 usuario reactivar --todas "$(usuario lista | sed -n 's/.*--todas //p')" >/dev/null
 igual "con el código de la lista se reactivan las que quedan" "$(usuario lista | grep -c SUSPENDIDA || true)" 0
