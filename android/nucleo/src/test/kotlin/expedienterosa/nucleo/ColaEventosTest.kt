@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test
 
 private class AlmacenEnMemoria : AlmacenEventos {
     val guardados = LinkedHashMap<String, EventoGuardado>()
-    override fun agregar(evento: EventoGuardado) { guardados[evento.llave] = evento }
+    override fun agregar(evento: EventoGuardado) = check(guardados.putIfAbsent(evento.llave, evento) == null) { "llave repetida" }
     override fun siguientes(maximo: Int, excepto: Set<String>) = guardados.values.filter { it.llave !in excepto }.take(maximo)
     override fun borrar(llaves: Collection<String>) { guardados.keys.removeAll(llaves.toSet()) }
 }
@@ -123,7 +123,7 @@ class ColaEventosTest {
     }
 
     @Test fun `lo guardado por una versión anterior viaja tal como se capturó`() {
-        val viejo = """{"llave":"v","tipo":"visita","campoQueYaNoExiste":1,"visita":{"id":"x"}}"""
+        val viejo = """{ "llave": "v", "tipo": "visita", "campoQueYaNoExiste": 1.0, "visita": { "id": "\u00f1" } }"""
         almacen.agregar(EventoGuardado("v", viejo))
         cola.sincronizar()
         assertEquals("""{"dispositivo":"telefono-1","eventos":[$viejo]}""", servidor.cuerpos.single())

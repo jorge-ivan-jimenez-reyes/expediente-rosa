@@ -258,6 +258,13 @@
       "razones": ["nombre parecido", "apellido paterno parecido"]
     },
     {
+      "id": "nacimiento-con-espacio", "hoy": 2026,
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "nacimiento": " 1986-08-01"},
+      "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 40},
+      "puntaje": 0.7, "posible": false,
+      "razones": ["nombre parecido", "apellido paterno parecido"]
+    },
+    {
       "id": "nacimiento-en-ceros", "hoy": 2026,
       "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "nacimiento": "0000-00-00"},
       "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 40},

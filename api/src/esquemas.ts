@@ -1,5 +1,5 @@
 // Lo que manda un teléfono a POST /api/sync. De aquí sale contrato/sync.schema.json (`pnpm contrato`).
-// JSON Schema no sabe de `refine`: donde hay uno, `meta` dice lo mismo para los clientes que no son TypeScript.
+// JSON Schema no sabe de `refine`: donde hay uno, `meta` lo dice para los clientes que no son TypeScript.
 import { z } from 'zod';
 
 // Datos mínimos: lo justo para reconocer a la paciente y seguir sus estudios.
@@ -36,7 +36,8 @@ export const Estudio = z.object({
   etapa: z.enum(['tomado', 'en-laboratorio', 'interpretado', 'avisado']).optional(),
 });
 const fechaISO = z.string().refine((s) => !Number.isNaN(Date.parse(s)), 'fecha ISO inválida')
-  .meta({ pattern: '^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])', description: 'ISO 8601, con o sin hora' });
+  // Más estricto que Date.parse, que también acepta «2026»: lo que cumple el esquema siempre pasa.
+  .meta({ pattern: '^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])(T([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d+)?)?(Z|[+-]([01]\\d|2[0-3]):[0-5]\\d))?$', description: 'ISO 8601: AAAA-MM-DD, con hora y zona si las hay' });
 export const Visita = z.object({
   id: z.string().min(1),
   pacienteId: z.string(),

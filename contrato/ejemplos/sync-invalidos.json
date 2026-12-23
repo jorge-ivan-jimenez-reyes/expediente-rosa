@@ -29,6 +29,8 @@
     "peticion": {"dispositivo": "telefono-1", "eventos": [{"llave": "llave-1", "tipo": "visita", "visita": {"id": "visita-0001", "pacienteId": "paciente-0001", "fecha": "ayer", "comunidad": "Comunidad Ficticia", "registradaPor": "enfermeria-1"}}]} },
   { "id": "visita-con-mes-13",
     "peticion": {"dispositivo": "telefono-1", "eventos": [{"llave": "llave-1", "tipo": "visita", "visita": {"id": "visita-0001", "pacienteId": "paciente-0001", "fecha": "2026-13-01", "comunidad": "Comunidad Ficticia", "registradaPor": "enfermeria-1"}}]} },
+  { "id": "visita-con-hora-25",
+    "peticion": {"dispositivo": "telefono-1", "eventos": [{"llave": "llave-1", "tipo": "visita", "visita": {"id": "visita-0001", "pacienteId": "paciente-0001", "fecha": "2026-11-21T25:00:00Z", "comunidad": "Comunidad Ficticia", "registradaPor": "enfermeria-1"}}]} },
   { "id": "actualizacion-sin-campos",
     "peticion": {"dispositivo": "telefono-1", "eventos": [{"llave": "llave-1", "tipo": "actualizacion", "actualizacion": {"pacienteId": "paciente-0001", "campos": {}, "versionBase": 1, "autor": "enfermeria-1"}}]} },
   { "id": "actualizacion-solo-con-campos-desconocidos",

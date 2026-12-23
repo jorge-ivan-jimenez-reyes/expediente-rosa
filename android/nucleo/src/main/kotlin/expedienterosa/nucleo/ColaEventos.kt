@@ -1,9 +1,5 @@
 package expedienterosa.nucleo
 
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
-
 /** Un evento en el teléfono. [json] es como se capturó y así viaja siempre, aunque la app se haya actualizado. */
 data class EventoGuardado(val llave: String, val json: String)
 
@@ -12,6 +8,7 @@ data class EventoGuardado(val llave: String, val json: String)
  * a la paciente, el estudio o la visita, para que no quede uno sin el otro.
  */
 interface AlmacenEventos {
+    /** La llave es única: si ya existe, falla y no pisa lo que estaba. */
     fun agregar(evento: EventoGuardado)
 
     /** Del más viejo al más nuevo, sin los de [excepto]. */
@@ -91,10 +88,10 @@ class ColaEventos(
         }
     }
 
-    private fun cuerpo(lote: List<EventoGuardado>): String = buildJsonObject {
-        put("dispositivo", dispositivo)
-        putJsonArray("eventos") { lote.forEach { add(JsonContrato.parseToJsonElement(it.json)) } }
-    }.toString()
+    private fun cuerpo(lote: List<EventoGuardado>): String {
+        val eventos = lote.joinToString(",", "[", "]") { it.json }
+        return """{"dispositivo":${JsonContrato.encodeToString(dispositivo)},"eventos":$eventos}"""
+    }
 
     private companion object {
         const val TAMANO_LOTE = 100

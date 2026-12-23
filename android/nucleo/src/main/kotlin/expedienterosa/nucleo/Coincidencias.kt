@@ -92,7 +92,7 @@ object Coincidencias {
 
     /** `null` si no hay fecha ni edad, o si la fecha no empieza con un año. «0000-00-00» tampoco cuenta. */
     private fun anio(p: DatosPaciente, anioActual: Int): Int? =
-        if (!p.nacimiento.isNullOrEmpty()) p.nacimiento.take(4).toIntOrNull()?.takeIf { it != 0 } else p.edad?.let { anioActual - it }
+        if (!p.nacimiento.isNullOrEmpty()) p.nacimiento.take(4).trim().toIntOrNull()?.takeIf { it != 0 } else p.edad?.let { anioActual - it }
 
     /** Solo se compara contra pacientes que comparten alguna llave. */
     fun llavesBloque(p: DatosPaciente, anioActual: Int): List<String> {
