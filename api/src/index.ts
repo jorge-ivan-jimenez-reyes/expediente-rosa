@@ -8,12 +8,12 @@ import { randomUUID } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serveStatic } from '@hono/node-server/serve-static';
+import { Sync, type Actualizacion, type CamposEditables, type Estudio, type Paciente, type Visita } from './esquemas';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
 import { cifrar, descifrar, cifradoActivo } from './cifrado';
 import { guardarVector, hayModuloSearch, crearIndice, knn, llaveVector } from './busqueda';
 import { existsSync } from 'node:fs';
 import { armar, revisar, llamarModelo, type Fuente, type BitacoraA } from './asistente';
-import { Sync, type Actualizacion, type CamposEditables, type Estudio, type Paciente, type Visita } from './esquemas';
 
 export const valkey = new Valkey(process.env.VALKEY_URL ?? 'redis://localhost:6379');
 
