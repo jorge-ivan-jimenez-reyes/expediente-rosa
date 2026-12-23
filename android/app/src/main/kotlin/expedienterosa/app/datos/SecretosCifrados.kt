@@ -10,6 +10,7 @@ import expedienterosa.nucleo.Secretos
 import expedienterosa.nucleo.TipoFalla
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -36,6 +37,8 @@ class SecretosCifrados(contexto: Context, private val clave: () -> SecretKey = :
             null // Sin token se vuelve a entrar. Lo capturado no depende de esto.
         } catch (_: IllegalArgumentException) {
             null
+        } catch (_: ProviderException) {
+            null // El Keystore de algunos teléfonos falla así. Al volver a abrir se intenta otra vez.
         }
     }
 

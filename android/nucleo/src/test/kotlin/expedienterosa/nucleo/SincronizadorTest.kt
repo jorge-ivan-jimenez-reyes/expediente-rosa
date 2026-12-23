@@ -20,13 +20,20 @@ class SincronizadorTest {
         val secretos = SecretosEnMemoria()
         val api = ClienteApi(servidor.url, secretos, permitirHttp = true, esperaMs = 5_000)
         val sync = Sincronizador(almacen, api, secretos, reloj, "telefono-$rol")
-        val captura = Captura(almacen, reloj) { rol }
+        private var cuenta = Cuenta("", "", "")
+        val captura = Captura(almacen, reloj) { cuenta }
 
         init { entrar(rol) }
 
-        fun entrar(rol: String) = secretos.guardar(ClienteApi.TOKEN, api.entrar("$rol-1", "x").token)
+        fun entrar(rol: String, cual: String = "1") {
+            val entrada = api.entrar("$rol-$cual", "x")
+            cuenta = entrada.cuenta.copy(nombre = "$rol $cual")
+            sync.alEntrar(cuenta)
+            secretos.guardar(ClienteApi.TOKEN, entrada.token)
+        }
         fun alta(nombre: String = "Rosa", comunidad: String = "Comunidad Ficticia") =
             captura.alta(NuevaPaciente(nombre, "Ficticia", edad = "52", comunidad = comunidad), ServidorFalso.ORGANIZACION, FIRMA)
+        fun corregir(id: String, campos: CamposEditables) = captura.corregir(almacen.ficha(id)!!, campos)
         fun pendientes() = almacen.eventos(EstadoEvento.PENDIENTE).size
         fun vivas() = Uniones.vivas(almacen.fichas())
     }
@@ -77,12 +84,12 @@ class SincronizadorTest {
         enfermera.sync.ponerAlDia()
         enfermera.sync.prepararComunidad("Comunidad Ficticia")
         servidor.aplicar(JsonContrato.decodeFromString("""{"tipo":"actualizacion","llave":"otra","actualizacion":{"pacienteId":"${f.id}","campos":{"nombre":"Rosaura"},"versionBase":1,"autor":"otra"}}"""))
-        enfermera.captura.corregir(f.id, CamposEditables(nombre = "Rosita"))
+        enfermera.corregir(f.id, CamposEditables(nombre = "Rosita"))
         val r = enfermera.sync.ponerAlDia()
         assertEquals(1, r.cola.conflictos)
         assertEquals("Rosaura" to 2, enfermera.almacen.ficha(f.id)!!.let { it.paciente.nombre to it.version })
         // La siguiente corrección ya parte de lo que hay en el servidor.
-        enfermera.captura.corregir(f.id, CamposEditables(nombre = "Rosita"))
+        enfermera.corregir(f.id, CamposEditables(nombre = "Rosita"))
         assertEquals(1, enfermera.sync.ponerAlDia().cola.aplicados)
         assertEquals("Rosita", servidor.pacientes[f.id]!!["nombre"]!!.jsonPrimitive.content)
         assertEquals(3, enfermera.almacen.ficha(f.id)!!.version)
@@ -91,7 +98,7 @@ class SincronizadorTest {
     @Test fun `bajar no pisa una corrección que falta mandar`() {
         val f = enfermera.alta()
         enfermera.sync.ponerAlDia()
-        enfermera.captura.corregir(f.id, CamposEditables(nombre = "Rosita"))
+        enfermera.corregir(f.id, CamposEditables(nombre = "Rosita"))
         enfermera.sync.prepararComunidad("Comunidad Ficticia")
         assertEquals("Rosita", enfermera.almacen.ficha(f.id)!!.paciente.nombre)
         // Se saltó una ficha: la comunidad no se da por bajada y se vuelve a pedir entera.
@@ -249,6 +256,177 @@ class SincronizadorTest {
         assertArrayEquals(png, java.util.Base64.getDecoder().decode(enfermera.almacen.ajuste(Ajuste.LOGO)))
         assertNull(enfermera.api.logo("https://otro.sitio/logo.png"))
         assertNull(enfermera.api.logo("//otro.sitio/logo.png"))
+    }
+
+    private fun corregirDesdeOtroLado(id: String, campos: String, base: Int) =
+        servidor.aplicar(JsonContrato.decodeFromString("""{"tipo":"actualizacion","llave":"otra-$base","actualizacion":{"pacienteId":"$id","campos":$campos,"versionBase":$base,"autor":"otra"}}"""))
+    private fun enServidor(id: String, campo: String) = servidor.pacientes[id]!![campo]!!.jsonPrimitive.content
+
+    @Test fun `una corrección hecha mientras otra va en camino no le quita su llave ni choca con ella`() {
+        val f = enfermera.alta()
+        enfermera.sync.ponerAlDia()
+        enfermera.corregir(f.id, CamposEditables(nombre = "Rosita"))
+        val primera = enfermera.almacen.eventos(EstadoEvento.PENDIENTE).single().llave
+        var veces = 0
+        servidor.enVezDe = { if (it.ruta == "/sync" && veces++ == 0) enfermera.corregir(f.id, CamposEditables(apellidoPaterno = "Segunda")); null }
+        val r = enfermera.sync.ponerAlDia()
+        assertNull(r.falla)
+        assertEquals(2 to 0, r.cola.aplicados to r.cola.conflictos)
+        assertTrue(enfermera.almacen.eventos(EstadoEvento.CONFIRMADO).any { it.llave == primera })
+        assertEquals("Rosita" to "Segunda", enServidor(f.id, "nombre") to enServidor(f.id, "apellidoPaterno"))
+        assertEquals(3, enfermera.almacen.ficha(f.id)!!.version)
+    }
+
+    @Test fun `si la que iba en camino chocó, queda apuntado y la siguiente también la decide coordinación`() {
+        val f = enfermera.alta()
+        enfermera.sync.ponerAlDia()
+        corregirDesdeOtroLado(f.id, """{"nombre":"Rosaura"}""", 1)
+        enfermera.corregir(f.id, CamposEditables(nombre = "Rosita"))
+        var veces = 0
+        servidor.enVezDe = { if (it.ruta == "/sync" && veces++ == 0) enfermera.corregir(f.id, CamposEditables(nombre = "Rosalba")); null }
+        assertEquals(2, enfermera.sync.ponerAlDia().cola.conflictos)
+        assertEquals(2, enfermera.almacen.eventos(EstadoEvento.CONFIRMADO).count { it.conflictoId != null })
+        assertEquals("Rosaura", enServidor(f.id, "nombre")) // nadie la pisó
+        assertEquals("Rosaura", enfermera.almacen.ficha(f.id)!!.paciente.nombre)
+    }
+
+    @Test fun `una corrección que llegó sin que volviera la respuesta no choca con la siguiente`() {
+        val f = enfermera.alta()
+        enfermera.sync.ponerAlDia()
+        enfermera.corregir(f.id, CamposEditables(nombre = "Rosita"))
+        servidor.perderRespuesta = { it.ruta == "/sync" }
+        enfermera.sync.ponerAlDia()
+        servidor.perderRespuesta = { false }
+        enfermera.corregir(f.id, CamposEditables(apellidoPaterno = "Segunda"))
+        val r = enfermera.sync.ponerAlDia().cola
+        assertEquals(Triple(1, 1, 0), Triple(r.aplicados, r.repetidos, r.conflictos))
+        assertEquals("Segunda", enServidor(f.id, "apellidoPaterno"))
+    }
+
+    @Test fun `las correcciones de dos personas llegan cada una con su autora`() {
+        val f = enfermera.alta()
+        enfermera.sync.ponerAlDia()
+        enfermera.corregir(f.id, CamposEditables(apellidoPaterno = "De Ana"))
+        enfermera.sync.borrarLoQueYaEstaEnElServidor()
+        enfermera.entrar("enfermeria", "2")
+        enfermera.corregir(f.id, CamposEditables(municipio = "De Beatriz"))
+        val autoras = enfermera.almacen.eventos(EstadoEvento.PENDIENTE).map { (leerEvento(it.json) as Evento.DeActualizacion).actualizacion.let { a -> a.autor to a.campos } }
+        assertEquals(listOf("enfermeria 1" to CamposEditables(apellidoPaterno = "De Ana"), "enfermeria 2" to CamposEditables(municipio = "De Beatriz")), autoras)
+        val r = enfermera.sync.ponerAlDia().cola
+        assertEquals(2 to 0, r.aplicados to r.conflictos)
+        assertEquals("De Ana" to "De Beatriz", enServidor(f.id, "apellidoPaterno") to enServidor(f.id, "municipio"))
+    }
+
+    @Test fun `una cadena de uniones no se rompe al salir`() {
+        val b = enfermera.alta("Beatriz")
+        val a = enfermera.alta("Ana")
+        val c = enfermera.alta("Carmen")
+        enfermera.almacen.ponerAjuste(Ajuste.COMUNIDAD, "Comunidad Ficticia")
+        enfermera.sync.ponerAlDia()
+        enfermera.captura.visita(b.id)
+        val rechazada = enfermera.almacen.eventos(EstadoEvento.PENDIENTE).single()
+        enfermera.almacen.marcar(rechazada.copy(motivo = "dato-invalido:visita.motivo"))
+        enfermera.almacen.guardar(b.copy(fusionadaEn = a.id))
+        enfermera.almacen.guardar(a.copy(fusionadaEn = c.id))
+        assertEquals(c.id, enfermera.vivas()[b.id])
+        enfermera.sync.borrarLoQueYaEstaEnElServidor()
+        assertEquals(c.id, enfermera.vivas()[b.id])
+        assertNull(enfermera.almacen.ficha(a.id)) // la de en medio no tiene nada pendiente
+    }
+
+    @Test fun `si falta la ficha que quedó de una unión, se sigue pidiendo después de salir`() {
+        val b = enfermera.alta("Beatriz")
+        enfermera.sync.ponerAlDia()
+        val a = Telefono("medico").run { alta("Ana").also { sync.ponerAlDia() } }
+        enfermera.captura.visita(b.id)
+        enfermera.almacen.guardar(b.copy(fusionadaEn = a.id))
+        enfermera.almacen.pedirDespues(a.id)
+        enfermera.sync.borrarLoQueYaEstaEnElServidor()
+        enfermera.entrar("enfermeria")
+        enfermera.sync.ponerAlDia()
+        assertEquals(a.id, enfermera.vivas()[b.id])
+    }
+
+    @Test fun `al restaurar un respaldo, lo que no volvió a bajar no se queda como de otra paciente`() {
+        val a = enfermera.alta("Ana")
+        val b = enfermera.alta("Beatriz")
+        enfermera.almacen.ponerAjuste(Ajuste.COMUNIDAD, "Comunidad Ficticia")
+        enfermera.sync.ponerAlDia()
+        val restaurar = servidor.respaldo()
+        // Otro teléfono le toma un estudio a Beatriz; luego coordinación la une con Ana.
+        servidor.aplicar(JsonContrato.decodeFromString("""{"llave":"k-e","tipo":"estudio","estudio":{"id":"e-ajeno","pacienteId":"${b.id}","tipo":"mastografia","fecha":"2026-12-20T10:00:00-06:00","registradoPor":"otra"}}"""))
+        enfermera.captura.visita(b.id)
+        servidor.decidir("unir", a.id, b.id)
+        enfermera.sync.ponerAlDia()
+        assertEquals(a.id, enfermera.almacen.estudios["e-ajeno"]!!.pacienteId)
+        restaurar()
+        assertNull(enfermera.sync.ponerAlDia().falla)
+        assertEquals(setOf("e-ajeno"), enfermera.almacen.leer<Set<String>>("por-conciliar"))
+        // Lo propio sí se sabe de quién es: vuelve con Beatriz.
+        assertEquals(listOf(b.id), enfermera.almacen.visitas.values.map { it.pacienteId })
+        // Si el otro teléfono lo vuelve a mandar, deja de estar en duda y queda con su dueña.
+        servidor.aplicar(JsonContrato.decodeFromString("""{"llave":"k-e","tipo":"estudio","estudio":{"id":"e-ajeno","pacienteId":"${b.id}","tipo":"mastografia","fecha":"2026-12-20T10:00:00-06:00","registradoPor":"otra"}}"""))
+        enfermera.sync.ponerAlDia()
+        assertEquals(emptySet<String>(), enfermera.almacen.leer<Set<String>>("por-conciliar").orEmpty())
+        assertEquals(b.id, enfermera.almacen.estudios["e-ajeno"]!!.pacienteId)
+    }
+
+    @Test fun `una salida a medias no manda ni baja nada con la sesión anterior`() {
+        enfermera.alta()
+        enfermera.almacen.ponerAjuste(Ajuste.POR_BORRAR, "1")
+        servidor.pedidos.clear()
+        assertEquals(TipoFalla.SESION_VENCIDA, enfermera.sync.ponerAlDia().falla?.tipo)
+        assertTrue(servidor.pedidos.isEmpty())
+        assertEquals(2, enfermera.pendientes())
+    }
+
+    @Test fun `lo clínico que falta mandar no se queda a la vista de la siguiente cuenta y no se pierde`() {
+        val medico = Telefono("medico")
+        val e = medico.captura.estudio(medico.alta().id, NuevoEstudio(TipoEstudio.MASTOGRAFIA, ResultadoEstudio.ANORMAL, "BI-RADS 5", Conducta.REFERENCIA, "nota"))
+        medico.sync.borrarLoQueYaEstaEnElServidor()
+        medico.entrar("enfermeria")
+        assertEquals(e.copy(resultado = null, clasificacion = null, conducta = null, nota = null), medico.almacen.estudios.values.single())
+        // Vuelve el médico antes de que haya señal: lo ve completo.
+        medico.sync.borrarLoQueYaEstaEnElServidor()
+        medico.entrar("medico")
+        assertEquals(e, medico.almacen.estudios.values.single())
+        // Y al servidor le llega entero.
+        medico.sync.ponerAlDia()
+        assertEquals("BI-RADS 5", servidor.registros[e.id]!!["clasificacion"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `quien sube el papanicolaou de un médico con cuenta de enfermería sabe que quedó por confirmar`() {
+        val telefono = Telefono("medico")
+        val f = telefono.alta()
+        val pap = telefono.captura.estudio(f.id, NuevoEstudio(TipoEstudio.PAPANICOLAOU, ResultadoEstudio.ANORMAL, "Bethesda: HSIL"))
+        telefono.captura.estudio(f.id, NuevoEstudio(TipoEstudio.PAPANICOLAOU))
+        telefono.captura.estudio(f.id, NuevoEstudio(TipoEstudio.MASTOGRAFIA, ResultadoEstudio.NORMAL))
+        telefono.sync.borrarLoQueYaEstaEnElServidor()
+        telefono.entrar("enfermeria")
+        telefono.sync.ponerAlDia()
+        assertEquals(setOf(pap.id), telefono.almacen.leer<Set<String>>("por-confirmar"))
+        // El médico que lo capturó también se tiene que enterar al volver.
+        telefono.sync.borrarLoQueYaEstaEnElServidor()
+        assertEquals(setOf(pap.id), telefono.almacen.leer<Set<String>>("por-confirmar"))
+    }
+
+    @Test fun `una comunidad con fichas que no se pudieron leer dice cuántas faltan`() {
+        servidor.enVezDe = { if (it.ruta.startsWith("/pacientes?")) 200 to """[{"id":7},{"id":"p-1","nombre":"Rosa","apellidoPaterno":"Ficticia","comunidad":"C"}]""" else null }
+        enfermera.sync.prepararComunidad("C")
+        val p = enfermera.almacen.leer<Preparacion>(Ajuste.PREPARADA + "c")!!
+        assertEquals(1 to 1, p.pacientes to p.faltan)
+    }
+
+    @Test fun `se dice qué rechazos pueden entrar solos más tarde`() {
+        val rechazo = { llave: String, motivo: String, otra: Boolean -> """{"llave":"$llave","estado":"rechazado","motivo":"$motivo","reintentable":$otra}""" }
+        enfermera.alta()
+        val (alta, consentimiento) = enfermera.almacen.eventos(EstadoEvento.PENDIENTE).map { it.llave }
+        fun contesta(vararg r: String) { servidor.enVezDe = { if (it.ruta == "/sync") 200 to """{"protocolo":1,"epoca":"epoca-1","resultados":[${r.joinToString(",")}]}""" else null } }
+        contesta(rechazo(alta, "error-interno", true), rechazo(consentimiento, "paciente-pendiente", true))
+        assertEquals(2, enfermera.sync.ponerAlDia().cola.porReintentar)
+        // Con el alta mala, insistir no sirve hasta que alguien la corrija.
+        contesta(rechazo(alta, "dato-invalido:paciente.nombre", false), rechazo(consentimiento, "paciente-pendiente", true))
+        assertEquals(2 to 0, enfermera.sync.ponerAlDia().cola.let { it.noMandados to it.porReintentar })
     }
 
     private companion object {

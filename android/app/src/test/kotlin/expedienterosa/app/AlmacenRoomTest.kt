@@ -7,6 +7,7 @@ import expedienterosa.app.datos.AlmacenRoom
 import expedienterosa.app.datos.Base
 import expedienterosa.nucleo.CamposEditables
 import expedienterosa.nucleo.Captura
+import expedienterosa.nucleo.Cuenta
 import expedienterosa.nucleo.EstadoEvento
 import expedienterosa.nucleo.EstudioLocal
 import expedienterosa.nucleo.EventoGuardado
@@ -15,6 +16,10 @@ import expedienterosa.nucleo.NuevaPaciente
 import expedienterosa.nucleo.NuevoEstudio
 import expedienterosa.nucleo.ServidorFalso
 import expedienterosa.nucleo.TipoEstudio
+import expedienterosa.nucleo.JsonContrato
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -30,7 +35,7 @@ class AlmacenRoomTest {
     private val app = ApplicationProvider.getApplicationContext<AppDePrueba>()
     private var base = Base.abrir(app, "prueba.db")
     private val almacen get() = AlmacenRoom(base)
-    private val captura get() = Captura(almacen, Clock.systemDefaultZone()) { "Rocío Ficticia" }
+    private val captura get() = Captura(almacen, Clock.systemDefaultZone()) { Cuenta("enfermeria-1", "enfermeria", "Rocío Ficticia") }
 
     @After fun cerrar() = base.close()
 
@@ -88,13 +93,32 @@ class AlmacenRoomTest {
         val e = captura.estudio(f.id, NuevoEstudio(TipoEstudio.MASTOGRAFIA))
         almacen.conservarSolo(setOf(f.id), setOf(e.id))
         assertEquals(listOf(e.id), base.tablas().idsEstudio())
-        captura.corregir(f.id, CamposEditables(nombre = "Rosalía"))
+        captura.corregir(almacen.ficha(f.id)!!, CamposEditables(nombre = "Rosalía"))
         assertEquals("Rosalía", almacen.ficha(f.id)!!.paciente.nombre)
     }
 
     @Test fun `cada guardado llega al disco antes de contestar`() = enFondo {
         base.openHelper.writableDatabase.query("PRAGMA synchronous").use { it.moveToFirst(); assertEquals(2, it.getInt(0)) }
         // El modo del diario no: Robolectric lo pone en memoria. Lo revisa la instrumentada.
+    }
+
+    @Test fun `una base de la versión anterior conserva lo que falta mandar`() = enFondo {
+        val esquema = JsonContrato.parseToJsonElement(java.io.File("esquemas/expedienterosa.app.datos.Base/1.json").readText()).jsonObject["database"]!!.jsonObject
+        val archivo = app.getDatabasePath("vieja.db").apply { parentFile!!.mkdirs() }
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(archivo, null).use { db ->
+            for (tabla in esquema["entities"]!!.jsonArray.map { it.jsonObject }) {
+                val nombre = tabla["tableName"]!!.jsonPrimitive.content
+                val indices = tabla["indices"]?.jsonArray.orEmpty().map { it.jsonObject }
+                for (o in listOf(tabla) + indices) db.execSQL(o["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", nombre))
+            }
+            for (q in esquema["setupQueries"]!!.jsonArray) db.execSQL(q.jsonPrimitive.content)
+            db.execSQL("INSERT INTO evento (llave, json, tipo, pacienteId, creado, estado, reintentable) VALUES ('k', '{}', 'actualizacion', 'p', 1, 'PENDIENTE', 0)")
+            db.version = 1
+        }
+        base.close()
+        base = Base.abrir(app, "vieja.db")
+        val e = almacen.eventos(EstadoEvento.PENDIENTE).single()
+        assertEquals(Triple("k", null, true), Triple(e.llave, e.cuenta, e.enviado)) // no se sabe si salió: no se toca
     }
 
     @Test fun `una base dañada no se borra`() = enFondo {

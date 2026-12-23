@@ -64,6 +64,8 @@ data class EstadoExpediente(
     val cola: List<EnCola> = emptyList(),
     val hoy: LocalDate = LocalDate.MIN,
     val vinoHoy: Boolean = false,
+    /** Lo que bajó antes de restaurar un respaldo y no ha vuelto: puede ser de otra paciente. */
+    val porConciliar: List<String> = emptyList(),
 )
 
 class ExpedienteModelo(private val telefono: Telefono, private val id: String) : ViewModel() {
@@ -73,12 +75,16 @@ class ExpedienteModelo(private val telefono: Telefono, private val id: String) :
     @OptIn(ExperimentalCoroutinesApi::class)
     val estado: StateFlow<EstadoExpediente> = telefono.fichas.flatMapLatest { fichas ->
         val juntas = fichas.juntas(id)
-        combine(t.verVisitas(juntas), t.verEstudios(juntas), t.verCola()) { visitas, estudios, cola ->
+        combine(t.verVisitas(juntas), t.verEstudios(juntas), t.verCola(), telefono.contexto) { todasVisitas, todosEstudios, cola, contexto ->
+            val (visitasEnDuda, visitas) = todasVisitas.partition { it.visita.id in contexto.porConciliar }
+            val (estudiosEnDuda, estudios) = todosEstudios.partition { it.estudio.id in contexto.porConciliar }
             val hoy = telefono.reloj.hoy()
             val zona = telefono.reloj.zone
             EstadoExpediente(
                 false, fichas.viva(id), agruparVisitas(visitas.map { it.visita }, estudios.map { it.estudio }, zona),
                 cola.filter { it.pacienteId in juntas }, hoy, visitas.any { diaDe(it.visita.fecha, zona) == hoy },
+                visitasEnDuda.map { "Visita" to it.visita.fecha }.plus(estudiosEnDuda.map { nombreTipo(it.estudio.tipo) to it.estudio.fecha })
+                    .map { (que, cuando) -> "$que · ${diaDe(cuando, zona)?.larga() ?: "sin fecha"}" },
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EstadoExpediente())
@@ -135,7 +141,8 @@ fun ExpedientePantalla(
                 ficha != null -> {
                     Encabezado(ficha, contexto, e.hoy)
                     if (e.cola.isNotEmpty()) SinMandar(e.cola)
-                    Visitas(e, rol.veResultados)
+                    if (e.porConciliar.isNotEmpty()) PorConciliar(e.porConciliar)
+                    Visitas(e, rol.veResultados, contexto.porConfirmar)
                 }
                 !e.cargando -> Nota("Esta paciente ya no está en el teléfono. Búscala otra vez.")
             }
@@ -161,11 +168,18 @@ private fun SinMandar(cola: List<EnCola>) = Tarjeta(Modifier.widthIn(max = ANCHO
     val esperan = cola.count { it.falta && !it.rechazada }
     if (esperan > 0) Aviso(if (esperan == 1) "1 registro se manda cuando haya señal." else "$esperan registros se mandan cuando haya señal.", rosa.ambar, R.drawable.ic_pendiente)
     for (r in cola.filter { it.rechazada }) Aviso("${nombreEvento(r.tipo)}: ${explicarRechazo(r.motivo, r.tipo)}")
-    if (cola.any { it.conflictoId != null }) Aviso("Una corrección espera a coordinación: alguien cambió antes esos datos.", rosa.ambar, R.drawable.ic_pendiente)
+    if (cola.any { it.conflictoId != null }) Aviso("Algo de esta paciente espera a coordinación: en el servidor ya había otra cosa.", rosa.ambar, R.drawable.ic_pendiente)
 }
 
 @Composable
-private fun Visitas(e: EstadoExpediente, veResultados: Boolean) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
+private fun PorConciliar(registros: List<String>) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
+    Seccion("Por conciliar")
+    Aviso("El servidor volvió a un respaldo y esto no ha vuelto a bajar. Puede ser de otra paciente: avisa a coordinación antes de usarlo.", rosa.ambar, R.drawable.ic_pendiente)
+    for (r in registros) Text(r, style = Letra.cuerpo)
+}
+
+@Composable
+private fun Visitas(e: EstadoExpediente, veResultados: Boolean, porConfirmar: Set<String>) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
     Seccion("Visitas")
     if (!veResultados && e.grupos.any { it.estudios.isNotEmpty() }) Etiqueta("Resultados: solo médico", icono = R.drawable.ic_candado)
     if (e.grupos.isEmpty()) Text("Primera visita", color = rosa.secundario, style = Letra.cuerpo)
@@ -177,7 +191,7 @@ private fun Visitas(e: EstadoExpediente, veResultados: Boolean) = Tarjeta(Modifi
                 g.comunidad?.let { Nota(it) }
             }
             if (g.estudios.isEmpty()) Nota("Sin estudios todavía")
-            for (estudio in g.estudios) FilaEstudio(estudio, veResultados)
+            for (estudio in g.estudios) FilaEstudio(estudio, veResultados, estudio.id in porConfirmar)
         }
     }
 }
@@ -185,10 +199,10 @@ private fun Visitas(e: EstadoExpediente, veResultados: Boolean) = Tarjeta(Modifi
 /** La etapa la ven todos; el resultado, solo quien tiene permiso. Un dato que no bajó se dice, no se supone. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FilaEstudio(e: EstudioLocal, veResultado: Boolean) = Column(
+private fun FilaEstudio(e: EstudioLocal, veResultado: Boolean, porConfirmar: Boolean) = Column(
     Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, Arrangement.spacedBy(Espacio.xs),
 ) {
-    Text(TipoEstudio.entries.firstOrNull { it.codigo == e.tipo }?.nombre ?: e.tipo, style = Letra.cuerpo)
+    Text(nombreTipo(e.tipo), style = Letra.cuerpo)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(Espacio.s), verticalArrangement = Arrangement.spacedBy(Espacio.xs)) {
         if (veResultado) {
             val (texto, color, icono) = when (e.resultado) {
@@ -201,6 +215,7 @@ private fun FilaEstudio(e: EstudioLocal, veResultado: Boolean) = Column(
             Etiqueta(texto, color, icono)
         }
         e.etapa?.let { etapa -> Etiqueta(Etapa.entries.firstOrNull { it.codigo == etapa }?.nombre ?: etapa) }
+        if (porConfirmar) Etiqueta("Por confirmar", rosa.ambar, R.drawable.ic_pendiente)
     }
     if (veResultado) {
         val conducta = e.conducta?.let { c -> Conducta.entries.firstOrNull { it.codigo == c }?.nombre ?: c }
@@ -209,5 +224,7 @@ private fun FilaEstudio(e: EstudioLocal, veResultado: Boolean) = Column(
         e.nota?.let { Nota(it) }
     }
 }
+
+private fun nombreTipo(codigo: String) = TipoEstudio.entries.firstOrNull { it.codigo == codigo }?.nombre ?: codigo
 
 private data class Resultado(val texto: String, val color: Color, val icono: Int)

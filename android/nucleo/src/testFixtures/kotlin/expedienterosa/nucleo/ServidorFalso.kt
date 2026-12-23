@@ -146,6 +146,10 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
 
     fun resolver(o: JsonObject): Pair<Int, String> {
         val a = o.texto("a")!!; val b = o.texto("b")!!; val unir = o.texto("decision") == "unir"
+        val vistas = o["versiones"]?.jsonObject
+        if (vistas != null && listOf("a" to a, "b" to b).any { (cual, id) -> vistas[cual]!!.jsonPrimitive.int != pacientes[id]!!["version"]!!.jsonPrimitive.int }) {
+            return 409 to """{"error":"Una de las dos fichas cambió desde que la viste. Revísalas otra vez."}"""
+        }
         if (pacientes[a]?.contains("fusionadaEn") == true || pacientes[b]?.contains("fusionadaEn") == true) return 409 to """{"error":"Una de las dos fichas ya se había unido."}"""
         decidir(if (unir) "unir" else "separar", a, b)
         pares.removeAll { setOf(it.a?.id, it.b?.id) == setOf(a, b) }

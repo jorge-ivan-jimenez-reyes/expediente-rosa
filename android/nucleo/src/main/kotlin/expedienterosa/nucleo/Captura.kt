@@ -38,6 +38,12 @@ data class NuevaPaciente(
         if (f.idExterno == Campo.OBLIGATORIO && idExterno.isBlank()) add(organizacion.etiquetas.idExterno)
     }
 
+    /** Si dice de quién es lo mismo que [otra]: con otros datos, una firma ya tomada no vale. */
+    fun esLaMismaQue(otra: NuevaPaciente): Boolean = identidad == otra.identidad
+
+    private val identidad
+        get() = listOf(nombre, apellidoPaterno, apellidoMaterno, if (sabeFecha) nacimiento else edad, comunidad, entidadNacimiento, idExterno).map { it.trim() } + sabeFecha
+
     companion object {
         /** Las mismas que pide el iPhone en el alta. */
         val EDADES = 12..110
@@ -62,9 +68,11 @@ data class NuevoEstudio(
 class Captura(
     private val almacen: Almacen,
     private val reloj: Clock,
-    /** Quién registra: el nombre de la cuenta. */
-    private val autor: () -> String,
+    /** Quién registra. */
+    private val cuenta: () -> Cuenta,
 ) {
+    private fun autor() = cuenta().nombre
+
     fun alta(datos: NuevaPaciente, organizacion: Organizacion, firma: Firma): Ficha {
         val texto = organizacion.consentimiento ?: throw DatoInvalido("Falta bajar el texto de consentimiento. Conéctate y sincroniza.")
         val hoy = reloj.hoy()
@@ -122,10 +130,7 @@ class Captura(
             val estudio = Estudio(
                 nuevoId(), fichaId, nuevo.tipo, reloj.ahoraIso(), nuevo.resultado, nota, autor(), visita.id, clasificacion, nuevo.conducta, etapa,
             )
-            // Se guarda lo mismo que viaja: así la pantalla no puede decir otra cosa que el evento.
-            val local = JsonContrato.decodeFromJsonElement(
-                EstudioLocal.serializer(), JsonContrato.encodeToJsonElement(Estudio.serializer(), estudio),
-            )
+            val local = estudio.local()
             almacen.guardar(local)
             encolar(Evento.DeEstudio(nuevoId(), estudio), fichaId, estudio.id)
             local
@@ -133,10 +138,12 @@ class Captura(
     }
 
     /**
-     * Corrige datos de la paciente. Solo viajan los [campos] que cambiaron, con la última versión conocida: si
-     * alguien más la cambió antes, el servidor no la pisa y decide coordinación.
+     * Corrige datos de la paciente. Solo viajan los [campos] que cambiaron, con la versión que la persona tenía
+     * enfrente: [vista] es la ficha como estaba al abrir el formulario. Si alguien más la cambió desde entonces,
+     * aunque ese cambio ya haya bajado, el servidor no lo pisa y decide coordinación.
      */
-    fun corregir(fichaId: String, campos: CamposEditables) {
+    fun corregir(vista: Ficha, campos: CamposEditables) {
+        val fichaId = vista.id
         val limpios = revisar(campos)
         almacen.enTransaccion {
             val ficha = almacen.ficha(fichaId) ?: throw DatoInvalido("Esta paciente ya no está en el teléfono.")
@@ -144,17 +151,19 @@ class Captura(
             almacen.guardar(ficha.copy(paciente = paciente))
 
             val suyos = almacen.eventos(EstadoEvento.PENDIENTE).filter { it.pacienteId == fichaId }
-            val altaMala = suyos.firstOrNull { it.tipo == "alta" && it.motivo != null && !it.reintentable }
+            val altaMala = suyos.firstOrNull { it.tipo == "alta" && it.motivo != null && !it.reintentable && !it.enviado }
             if (altaMala != null) {
                 // El servidor no tiene a la paciente: se arregla el alta misma, que si no se rechazaría siempre.
                 almacen.reemplazar(altaMala.llave, guardado(Evento.DeAlta(nuevoId(), paciente), fichaId))
                 return@enTransaccion
             }
-            // Dos correcciones con la misma base chocarían entre sí: van juntas. La llave es nueva porque la anterior
-            // pudo llegar sin que volviera la respuesta, y con otro contenido sería un conflicto falso.
-            val previa = suyos.lastOrNull { it.tipo == "actualizacion" }
+            // Dos seguidas de la misma persona van juntas, si la primera no ha salido. La de otra persona, o una que ya
+            // salió, se queda como está: esta espera en la cola a saber qué pasó con ella.
+            val previa = suyos.lastOrNull { it.tipo == "actualizacion" }?.takeIf { !it.enviado && it.cuenta == cuenta().login }
             val antes = previa?.let { (leerEvento(it.json) as? Evento.DeActualizacion)?.actualizacion }
-            val junta = Actualizacion(fichaId, antes?.campos?.con(limpios) ?: limpios, antes?.versionBase ?: ficha.version, autor())
+            // Si dice lo mismo que vio, la versión nueva es la de su propia corrección anterior.
+            val base = if (ficha.paciente.editables == vista.paciente.editables) ficha.version else vista.version
+            val junta = Actualizacion(fichaId, antes?.campos?.con(limpios) ?: limpios, antes?.versionBase ?: base, autor())
             val evento = Evento.DeActualizacion(nuevoId(), junta)
             if (previa != null && antes != null) almacen.reemplazar(previa.llave, guardado(evento, fichaId)) else encolar(evento, fichaId)
         }
@@ -190,7 +199,8 @@ class Captura(
         val vivas = Uniones.vivas(fichas)
         val juntas = fichas.map { it.id }.filter { vivas[it] == vivas[fichaId] }
         val hoy = reloj.hoy()
-        almacen.visitas(juntas).firstOrNull { diaDe(it.fecha, reloj.zone) == hoy }?.let { return it }
+        val dudosas = almacen.conjunto(Ajuste.POR_CONCILIAR)
+        almacen.visitas(juntas).firstOrNull { diaDe(it.fecha, reloj.zone) == hoy && it.id !in dudosas }?.let { return it }
         val comunidad = almacen.ajuste(Ajuste.COMUNIDAD)?.limpio() ?: ficha.paciente.comunidad
         val visita = Visita(
             nuevoId(), fichaId, reloj.ahoraIso(), ficha.paciente.comunidad, "jornada de tamizaje", autor(),
@@ -213,7 +223,7 @@ class Captura(
             is Evento.DeActualizacion -> "actualizacion"
             is Evento.DeConsentimiento -> "consentimiento"
         }
-        return EventoGuardado(evento.llave, JsonContrato.encodeToString<Evento>(evento), tipo, pacienteId, registroId, reloj.millis())
+        return EventoGuardado(evento.llave, JsonContrato.encodeToString<Evento>(evento), tipo, pacienteId, registroId, reloj.millis(), cuenta = cuenta().login)
     }
 
     companion object {
@@ -248,6 +258,13 @@ fun cambios(antes: Paciente, edadDeHoy: Int?, ahora: NuevaPaciente): CamposEdita
         idExterno = distinto(ahora.idExterno, antes.idExterno),
     )
 }
+
+private val Paciente.editables
+    get() = CamposEditables(nombre, apellidoPaterno, apellidoMaterno, nacimiento, edad, edadEn, comunidad, municipio, entidadNacimiento, idExterno)
+
+/** Se guarda lo mismo que viaja: así la pantalla no puede decir otra cosa que el evento. */
+internal fun Estudio.local(): EstudioLocal =
+    JsonContrato.decodeFromJsonElement(EstudioLocal.serializer(), JsonContrato.encodeToJsonElement(Estudio.serializer(), this))
 
 internal fun Paciente.con(c: CamposEditables) = copy(
     nombre = c.nombre ?: nombre,

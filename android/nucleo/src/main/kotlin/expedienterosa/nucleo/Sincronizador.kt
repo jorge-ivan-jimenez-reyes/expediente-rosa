@@ -66,7 +66,7 @@ class Sincronizador(
         repeat(3) {
             val r = ColaEventos(almacen, dispositivo, reloj, api::sincronizar).sincronizar()
             total = ResultadoCola(
-                total.aplicados + r.aplicados, total.repetidos + r.repetidos, total.conflictos + r.conflictos, r.noMandados,
+                total.aplicados + r.aplicados, total.repetidos + r.repetidos, total.conflictos + r.conflictos, r.noMandados, r.porReintentar,
                 total.posiblesDuplicados + r.posiblesDuplicados, total.cambioEpoca || r.cambioEpoca, r.interrupcion,
             )
             if (r.interrupcion != null) return total
@@ -128,7 +128,7 @@ class Sincronizador(
     private fun bajarFaltantes(token: String) {
         val vistas = mutableSetOf<String>()
         while (true) {
-            val id = (almacen.leer<Set<String>>(Ajuste.POR_PEDIR) ?: emptySet()).firstOrNull { it !in vistas } ?: return
+            val id = almacen.conjunto(Ajuste.POR_PEDIR).firstOrNull { it !in vistas } ?: return
             vistas += id
             val remota = try {
                 api.paciente(id)
@@ -141,7 +141,7 @@ class Sincronizador(
                 val destino = remota?.fusionadaEn
                 if (destino != null && almacen.ficha(destino) == null) almacen.pedirDespues(destino)
                 // Si tiene algo sin mandar, se vuelve a pedir en la siguiente vuelta.
-                if (entera) almacen.escribir(Ajuste.POR_PEDIR, (almacen.leer<Set<String>>(Ajuste.POR_PEDIR) ?: emptySet()) - id)
+                if (entera) almacen.escribir(Ajuste.POR_PEDIR, almacen.conjunto(Ajuste.POR_PEDIR) - id)
             }
         }
     }
@@ -172,7 +172,7 @@ class Sincronizador(
             } else {
                 val entera = importar(bajada.pacientes) && bajada.ilegibles == 0
                 // Sin etag se vuelve a bajar: algo se saltó y no puede quedar así para siempre.
-                Preparacion(comunidad, bajada.pacientes.size, reloj.millis(), bajada.etag.takeIf { entera })
+                Preparacion(comunidad, bajada.pacientes.size, reloj.millis(), bajada.etag.takeIf { entera }, bajada.ilegibles)
             }
             almacen.escribir(llave, nueva)
             nueva.pacientes
@@ -190,6 +190,8 @@ class Sincronizador(
             for (e in r.estudios) if (e.id in registros) entera = false else almacen.guardar(e)
             for (v in r.visitas) if (v.id in registros) entera = false else almacen.guardar(v)
         }
+        val dudosos = almacen.conjunto(Ajuste.POR_CONCILIAR)
+        if (dudosos.isNotEmpty()) almacen.escribir(Ajuste.POR_CONCILIAR, dudosos - lista.flatMap { r -> r.estudios.map { it.id } + r.visitas.map { it.id } }.toSet())
         return entera
     }
 
@@ -202,17 +204,47 @@ class Sincronizador(
             val cola = almacen.eventos(EstadoEvento.PENDIENTE, EstadoEvento.APARTADO)
             val vivas = Uniones.vivas(almacen.fichas())
             val fichas = cola.flatMapTo(mutableSetOf()) { listOfNotNull(it.pacienteId, vivas[it.pacienteId]) }
+            // Las de en medio de una cadena de uniones se van: cada una apunta directo a la última.
+            for (id in fichas) almacen.ficha(id)?.let { f -> if (vivas[id] != id) almacen.guardar(f.copy(fusionadaEn = vivas[id])) }
+            // El cursor de decisiones ya pasó por esa unión: si no se sigue pidiendo, nadie la vuelve a decir.
+            val porPedir = almacen.conjunto(Ajuste.POR_PEDIR).filter { it in fichas } + fichas.mapNotNull { almacen.ficha(it)?.fusionadaEn }.filter { it !in fichas }
             almacen.conservarSolo(fichas, cola.mapNotNullTo(mutableSetOf()) { it.registroId })
+            esconderLoClinico()
             almacen.ajustes(Ajuste.PREPARADA).keys.forEach { almacen.ponerAjuste(it, null) }
-            for (llave in listOf(Ajuste.JORNADAS, Ajuste.POR_PEDIR, Ajuste.COMUNIDAD, Ajuste.ENTIDAD, Ajuste.POR_BORRAR)) almacen.ponerAjuste(llave, null)
+            for (llave in listOf(Ajuste.JORNADAS, Ajuste.POR_CONCILIAR, Ajuste.COMUNIDAD, Ajuste.ENTIDAD, Ajuste.POR_BORRAR)) almacen.ponerAjuste(llave, null)
+            almacen.escribir(Ajuste.POR_PEDIR, porPedir.toSet())
         }
     }
 
-    private fun token() = secretos.leer(ClienteApi.TOKEN) ?: throw Falla(TipoFalla.SESION_VENCIDA)
+    /** Deja a [cuenta] como la que usa el teléfono, con lo que su rol puede ver de lo que falta mandar. */
+    fun alEntrar(cuenta: Cuenta) = almacen.enTransaccion {
+        almacen.escribir(Ajuste.CUENTA, cuenta)
+        if (cuenta.rolApp?.veResultados == true) devolverLoClinico() else esconderLoClinico()
+    }
+
+    /** Lo que falta mandar puede ser de un médico: en la ficha queda lo que el servidor le mandaría a enfermería. */
+    private fun esconderLoClinico() {
+        val pendientes = almacen.eventos(EstadoEvento.PENDIENTE, EstadoEvento.APARTADO).mapNotNullTo(mutableSetOf()) { it.registroId }
+        for (e in almacen.estudios()) if (e.id in pendientes) almacen.guardar(e.copy(resultado = null, nota = null, clasificacion = null, conducta = null))
+    }
+
+    private fun devolverLoClinico() {
+        val estudios = almacen.estudios().associateBy { it.id }
+        for (evento in almacen.eventos(EstadoEvento.PENDIENTE)) {
+            val local = estudios[evento.registroId] ?: continue
+            val e = (leerEvento(evento.json) as? Evento.DeEstudio)?.estudio?.local() ?: continue
+            almacen.guardar(local.copy(resultado = e.resultado, nota = e.nota, clasificacion = e.clasificacion, conducta = e.conducta))
+        }
+    }
+
+    /** Con una salida a medias, el token que quede ya no es de nadie. */
+    private fun sesion(): String? = secretos.leer(ClienteApi.TOKEN).takeIf { almacen.ajuste(Ajuste.POR_BORRAR) == null }
+
+    private fun token() = sesion() ?: throw Falla(TipoFalla.SESION_VENCIDA)
 
     /** Alguien pudo salir, o entrar con otro rol, mientras bajaba: eso ya no se guarda. */
     private fun <T> guardar(token: String, bloque: () -> T): T = almacen.enTransaccion {
-        if (secretos.leer(ClienteApi.TOKEN) != token) throw Falla(TipoFalla.SESION_VENCIDA)
+        if (sesion() != token) throw Falla(TipoFalla.SESION_VENCIDA)
         bloque()
     }
 }

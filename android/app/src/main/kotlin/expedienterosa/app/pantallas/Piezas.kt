@@ -223,7 +223,6 @@ fun Confirmar(titulo: String, texto: String, si: String, alAceptar: () -> Unit, 
 class Borrador<T>(private val guardado: SavedStateHandle, private val llave: String, private val tipo: KSerializer<T>, inicial: T) {
     var valor: T by mutableStateOf(guardado.get<String>(llave)?.let { JsonContrato.decodeFromString(tipo, it) } ?: inicial)
         private set
-    val escrito get() = guardado.contains(llave)
 
     fun poner(nuevo: T) {
         valor = nuevo

@@ -47,6 +47,7 @@ import androidx.navigation.toRoute
 import expedienterosa.app.R
 import expedienterosa.app.datos.Contexto
 import expedienterosa.app.datos.Telefono
+import expedienterosa.nucleo.Falla
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -98,7 +99,15 @@ class RaizModelo(private val telefono: Telefono, senal: Flow<Boolean>) : ViewMod
     }
 
     /** Al abrir la app y al volver la señal, sin esperar a WorkManager. */
-    fun ponerAlDia() { if (telefono.haySesion()) viewModelScope.launch { telefono.ponerAlDia() } }
+    fun ponerAlDia() {
+        viewModelScope.launch {
+            try {
+                if (telefono.haySesion()) telefono.ponerAlDia()
+            } catch (_: Falla) {
+                // Sin espacio para terminar de salir: se intenta otra vez al abrir.
+            }
+        }
+    }
 }
 
 @Composable
@@ -107,6 +116,9 @@ fun Raiz(telefono: Telefono, senal: Flow<Boolean>, sinBloqueo: Boolean = false) 
     val arranque by modelo.arranque.collectAsStateWithLifecycle()
     val haySenal by modelo.senal.collectAsStateWithLifecycle()
     val contexto = (arranque as? Arranque.Listo)?.contexto
+    val buscar = viewModel(key = "buscar") { BuscarModelo(telefono, createSavedStateHandle()) }
+    // Lo que alguien buscó es de su sesión: al salir o entrar con otra cuenta se borra.
+    if (contexto != null) LaunchedEffect(contexto.cuenta?.login) { buscar.para(contexto.cuenta?.login) }
     Tema(contexto?.organizacion?.colores) {
         Box(Modifier.fillMaxSize().background(rosa.fondo)) {
             when (val a = arranque) {
@@ -118,7 +130,7 @@ fun Raiz(telefono: Telefono, senal: Flow<Boolean>, sinBloqueo: Boolean = false) 
                     } else {
                         LaunchedEffect(haySenal, a.contexto.cuenta) { if (haySenal) modelo.ponerAlDia() }
                         val porMandar by modelo.porMandar.collectAsStateWithLifecycle()
-                        Dentro(telefono, a.contexto, haySenal, porMandar, sinBloqueo, modelo::ponerAlDia)
+                        Dentro(telefono, buscar, a.contexto, haySenal, porMandar, sinBloqueo, modelo::ponerAlDia)
                     }
             }
         }
@@ -126,12 +138,11 @@ fun Raiz(telefono: Telefono, senal: Flow<Boolean>, sinBloqueo: Boolean = false) 
 }
 
 @Composable
-private fun Dentro(telefono: Telefono, contexto: Contexto, haySenal: Boolean, porMandar: Int, sinBloqueo: Boolean, ponerAlDia: () -> Unit) {
+private fun Dentro(telefono: Telefono, buscar: BuscarModelo, contexto: Contexto, haySenal: Boolean, porMandar: Int, sinBloqueo: Boolean, ponerAlDia: () -> Unit) {
     val nav = rememberNavController()
     val avisos = remember { SnackbarHostState() }
     val alcance = rememberCoroutineScope()
     val aqui by nav.currentBackStackEntryAsState()
-    val buscar = viewModel(key = "buscar") { BuscarModelo(telefono, createSavedStateHandle()) }
     fun avisar(texto: String) { alcance.launch { avisos.showSnackbar(texto) } }
     val enSeccion = aqui?.destination?.let { d -> d.hasRoute<RutaBuscar>() || d.hasRoute<RutaJornada>() || d.hasRoute<RutaRevision>() } != false
 

@@ -1,6 +1,8 @@
 package expedienterosa.app
 
 import android.content.pm.ApplicationInfo
+import android.os.Looper
+import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.work.ListenableWorker
@@ -10,19 +12,29 @@ import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.WorkManagerTestInitHelper
 import expedienterosa.app.datos.Telefono
 import expedienterosa.app.datos.TrabajoSync
+import expedienterosa.app.pantallas.AltaModelo
+import expedienterosa.app.pantallas.EditarModelo
+import expedienterosa.app.pantallas.RutaAlta
 import expedienterosa.nucleo.Ajuste
 import expedienterosa.nucleo.ClienteApi
+import expedienterosa.nucleo.Conducta
 import expedienterosa.nucleo.Cuenta
 import expedienterosa.nucleo.EstadoEvento
 import expedienterosa.nucleo.Falla
 import expedienterosa.nucleo.Firma
+import expedienterosa.nucleo.JsonContrato
 import expedienterosa.nucleo.NuevaPaciente
 import expedienterosa.nucleo.NuevoEstudio
 import expedienterosa.nucleo.Organizacion
+import expedienterosa.nucleo.ResultadoEstudio
 import expedienterosa.nucleo.TipoEstudio
 import expedienterosa.nucleo.TipoFalla
 import expedienterosa.nucleo.leer
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,6 +44,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 
 /** El teléfono sin pantallas: Room, cifrado, HTTP y WorkManager juntos. */
 @RunWith(AndroidJUnit4::class)
@@ -164,6 +177,148 @@ class TelefonoTest {
         assertNull(app.secretos.leer(ClienteApi.APARATO))
         archivo.edit().putString(ClienteApi.TOKEN, "basura").commit()
         assertNull(app.secretos.leer(ClienteApi.TOKEN))
+    }
+
+    @Test fun `sin un token que se pueda leer hay que volver a entrar, y no se borra nada`() = runBlocking {
+        telefono.entrar("medico-1", "x")
+        telefono.alta()
+        telefono.ponerAlDia()
+        val archivo = app.getSharedPreferences("secretos", 0)
+        val bueno = archivo.getString(ClienteApi.TOKEN, null)
+        archivo.edit().putString(ClienteApi.TOKEN, "basura").commit()
+        app.reiniciar()
+        telefono.abrir()
+        assertNull(telefono.contexto.first().cuenta)
+        enFondo { assertEquals(1, telefono.almacen.fichas().size) }
+        // Si el Keystore solo falló esa vez, al volver a abrir todo sigue igual.
+        archivo.edit().putString(ClienteApi.TOKEN, bueno).commit()
+        telefono.abrir()
+        assertEquals("medico-1", telefono.contexto.first().cuenta?.login)
+        // Si no, la misma persona entra y encuentra sus fichas; otra, no.
+        archivo.edit().putString(ClienteApi.TOKEN, "basura").commit()
+        telefono.abrir()
+        telefono.entrar("medico-1", "x")
+        enFondo { assertEquals(1, telefono.almacen.fichas().size) }
+        archivo.edit().putString(ClienteApi.TOKEN, "basura").commit()
+        telefono.abrir()
+        telefono.entrar("enfermeria-1", "x")
+        enFondo { assertEquals(0, telefono.almacen.fichas().size) }
+    }
+
+    @Test fun `con una salida a medias, el trabajo en segundo plano no usa la sesión anterior`() = runBlocking {
+        telefono.entrar("medico-1", "x")
+        telefono.alta()
+        enFondo { telefono.almacen.enTransaccion { telefono.almacen.ponerAjuste(Ajuste.POR_BORRAR, "1"); telefono.almacen.ponerAjuste(Telefono.CUENTA, null) } }
+        app.reiniciar()
+        servidor.pedidos.clear()
+        assertEquals(ListenableWorker.Result.success(), trabajo())
+        assertEquals(emptyList<String>(), servidor.pedidos.map { it.ruta }.filter { it != "/sesion" })
+        assertNull(app.secretos.leer(ClienteApi.TOKEN))
+        assertEquals(2, cola().size)
+    }
+
+    @Test fun `lo clínico que dejó pendiente el médico no lo puede leer enfermería en el teléfono`() = runBlocking {
+        telefono.entrar("medico-1", "x")
+        val f = telefono.alta()
+        telefono.capturar { estudio(f.id, NuevoEstudio(TipoEstudio.MASTOGRAFIA, ResultadoEstudio.ANORMAL, "BI-RADS 5", Conducta.REFERENCIA, "nota")) }
+        telefono.salir()
+        telefono.entrar("enfermeria-1", "x")
+        enFondo {
+            telefono.base.openHelper.readableDatabase.query("SELECT resultado, clasificacion, conducta, nota FROM estudio").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(listOf(null, null, null, null), (0..3).map(it::getString))
+            }
+        }
+        telefono.ponerAlDia()
+        assertEquals("anormal", servidor.estudiosDe(f.id).single()["resultado"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `un rechazo que se puede reintentar deja programado otro intento`() = runBlocking {
+        telefono.entrar("enfermeria-1", "x")
+        telefono.alta()
+        servidor.enVezDe = { p -> if (p.ruta == "/sync") 200 to rechazarTodo(p.texto) else null }
+        assertEquals(ListenableWorker.Result.success(), trabajo())
+        val otro = WorkManager.getInstance(app).getWorkInfosForUniqueWork("sincronizar-rechazados").get().single()
+        assertEquals(WorkInfo.State.ENQUEUED, otro.state)
+        // Ese intento se repite, cada vez más espaciado, hasta que entre.
+        assertEquals(ListenableWorker.Result.retry(), TestListenableWorkerBuilder<TrabajoSync>(app).setTags(listOf("sincronizar-rechazados")).build().doWork())
+        servidor.enVezDe = { null }
+        assertEquals(ListenableWorker.Result.success(), TestListenableWorkerBuilder<TrabajoSync>(app).setTags(listOf("sincronizar-rechazados")).build().doWork())
+        assertEquals(0, cola().size)
+    }
+
+    private fun rechazarTodo(cuerpo: String): String {
+        val llaves = JsonContrato.parseToJsonElement(cuerpo).jsonObject["eventos"]!!.jsonArray.map { it.jsonObject["llave"] }
+        return """{"protocolo":1,"epoca":"epoca-1","resultados":[${llaves.joinToString(",") { """{"llave":$it,"estado":"rechazado","motivo":"error-interno","reintentable":true}""" }}]}"""
+    }
+
+    // Los formularios, sin pantalla.
+
+    private fun hasta(listo: () -> Boolean) {
+        repeat(400) { shadowOf(Looper.getMainLooper()).idle(); if (listo()) return; Thread.sleep(25) }
+        fail("no pasó")
+    }
+
+    @Test fun `corregir con el formulario abierto no pisa lo que otra persona cambió mientras tanto`() {
+        val f = runBlocking {
+            telefono.entrar("enfermeria-1", "x")
+            telefono.alta().also { telefono.ponerAlDia(); telefono.prepararComunidad("Comunidad Ficticia", "") }
+        }
+        val estado = SavedStateHandle()
+        val abierto = EditarModelo(telefono, estado, f.id)
+        hasta { abierto.datos != null }
+        servidor.aplicar(JsonContrato.decodeFromString("""{"tipo":"actualizacion","llave":"otra","actualizacion":{"pacienteId":"${f.id}","campos":{"apellidoPaterno":"Hernández"},"versionBase":1,"autor":"otra"}}"""))
+        runBlocking { telefono.ponerAlDia(); enFondo { assertEquals(2, telefono.almacen.ficha(f.id)!!.version) } }
+        // Android cierra la app y la vuelve a abrir en el mismo formulario.
+        val formulario = EditarModelo(telefono, SavedStateHandle(estado.keys().associateWith { estado.get<Any?>(it) }), f.id)
+        hasta { formulario.datos != null }
+        assertEquals("Ficticia", formulario.datos!!.apellidoPaterno)
+        formulario.escribir(formulario.datos!!.copy(apellidoPaterno = "González"))
+        formulario.guardar()
+        hasta { formulario.estado.value.listo != null }
+        val r = runBlocking { telefono.ponerAlDia() }
+        assertEquals(0 to 1, r.cola.aplicados to r.cola.conflictos)
+        assertEquals("Hernández", servidor.pacientes[f.id]!!["apellidoPaterno"]!!.jsonPrimitive.content)
+    }
+
+    private val organizacion = expedienterosa.nucleo.ServidorFalso.ORGANIZACION
+    private val trazo = listOf(listOf(0.1f, 0.1f), listOf(0.6f, 0.3f))
+    private fun altaAbierta() = AltaModelo(telefono, SavedStateHandle(), RutaAlta("Ana", "García", "", "52", "San Ficticio"))
+
+    @Test fun `la firma de una paciente no se queda si los datos pasan a ser de otra`() {
+        val alta = altaAbierta()
+        alta.trazo(trazo, "dedo", organizacion)
+        val ana = alta.borrador.datos
+        alta.escribir(ana.copy(municipio = "Municipio Ficticio", nombre = "Ana ")) // sigue siendo ella
+        assertEquals(1, alta.borrador.trazos.size)
+        alta.escribir(ana.copy(nombre = "Beatriz", apellidoPaterno = "López"))
+        assertEquals(0, alta.borrador.trazos.size)
+        assertTrue(alta.estado.value.error!!.contains("volver a firmar"))
+        assertEquals(listOf("firma"), alta.faltan(alta.borrador, organizacion))
+    }
+
+    @Test fun `una firma tomada con otro texto de consentimiento no se completa con el nuevo`() {
+        val v2 = organizacion.copy(consentimiento = organizacion.consentimiento!!.copy(version = "prueba-2", parrafos = listOf("Otro texto.")))
+        val v3 = organizacion.copy(consentimiento = organizacion.consentimiento!!.copy(version = "prueba-3")) // mismos párrafos
+        for (nueva in listOf(v2, v3)) {
+            val alta = altaAbierta()
+            alta.trazo(trazo, "dedo", organizacion)
+            alta.trazo(trazo, "dedo", nueva)
+            assertEquals(0, alta.borrador.trazos.size)
+            assertTrue(alta.estado.value.error!!.contains("consentimiento cambió"))
+            alta.trazo(trazo, "dedo", nueva)
+            assertEquals(1, alta.borrador.trazos.size)
+            assertNull(alta.estado.value.error)
+            alta.guardar(organizacion)
+            assertEquals(0, alta.borrador.trazos.size)
+        }
+    }
+
+    @Test fun `lo que se ve firmado es lo que se guarda`() {
+        val alta = altaAbierta()
+        repeat(201) { alta.trazo(trazo, "dedo", organizacion) }
+        assertEquals(alta.borrador.trazos.size, alta.borrador.firma().trazos.size)
+        assertTrue(alta.estado.value.error!!.contains("demasiados trazos"))
     }
 
     @Test fun `los datos no van a los respaldos del sistema`() {

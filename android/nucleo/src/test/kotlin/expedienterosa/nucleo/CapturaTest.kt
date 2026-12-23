@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test
 class CapturaTest {
     private val almacen = AlmacenEnMemoria()
     private val reloj = RelojDePrueba()
-    private val captura = Captura(almacen, reloj) { "Rocío Ficticia" }
+    private val captura = Captura(almacen, reloj) { Cuenta("enfermeria-1", "enfermeria", "Rocío Ficticia") }
     private val organizacion = ServidorFalso.ORGANIZACION
     private val firma = Firma.de("dedo", listOf(listOf(0.1f to 0.2f, 0.5f to 0.6f)))
     private val rosa = NuevaPaciente(nombre = " Rosa ", apellidoPaterno = "Ficticia", edad = "52", comunidad = "Comunidad Ficticia", idExterno = "X-1")
@@ -77,22 +77,22 @@ class CapturaTest {
     @Test fun `dos correcciones van juntas, con la primera base y llave nueva`() {
         almacen.guardar(Ficha(captura.alta(rosa, organizacion, firma).paciente, version = 4))
         val id = almacen.fichas().single().id
-        captura.corregir(id, CamposEditables(nombre = "Rosalía"))
+        captura.corregir(almacen.ficha(id)!!, CamposEditables(nombre = "Rosalía"))
         val llave = almacen.eventos(EstadoEvento.PENDIENTE).last().llave
-        captura.corregir(id, CamposEditables(edad = 53))
+        captura.corregir(almacen.ficha(id)!!, CamposEditables(edad = 53))
         assertEquals(CamposEditables(nombre = "Rosalía", edad = 53, edadEn = "2026-12-23"), correccion().campos)
         assertEquals(4, correccion().versionBase)
         assertTrue(almacen.eventos(EstadoEvento.PENDIENTE).last().llave != llave)
         assertEquals("Rosalía" to 53, almacen.ficha(id)!!.paciente.let { it.nombre to it.edad })
-        assertThrows(DatoInvalido::class.java) { captura.corregir(id, CamposEditables()) }
-        assertThrows(DatoInvalido::class.java) { captura.corregir(id, CamposEditables(nombre = "  ")) }
+        assertThrows(DatoInvalido::class.java) { captura.corregir(almacen.ficha(id)!!, CamposEditables()) }
+        assertThrows(DatoInvalido::class.java) { captura.corregir(almacen.ficha(id)!!, CamposEditables(nombre = "  ")) }
     }
 
     @Test fun `un alta que el servidor no acepta se arregla al corregir los datos`() {
         val f = captura.alta(rosa, organizacion, firma)
         val alta = almacen.eventos(EstadoEvento.PENDIENTE).first()
         almacen.marcar(alta.copy(motivo = "dato-invalido:paciente.nombre", reintentable = false))
-        captura.corregir(f.id, CamposEditables(nombre = "Rosalba"))
+        captura.corregir(almacen.ficha(f.id)!!, CamposEditables(nombre = "Rosalba"))
         assertEquals(listOf("alta", "consentimiento"), almacen.eventos(EstadoEvento.PENDIENTE).map { it.tipo })
         assertEquals("Rosalba", (eventos().first() as Evento.DeAlta).paciente.nombre)
         assertNull(almacen.eventos(EstadoEvento.PENDIENTE).first().motivo)
@@ -111,6 +111,12 @@ class CapturaTest {
         assertTrue(f.trazos.sumOf { it.size } <= Firma.MAXIMO_PUNTOS)
         assertEquals(listOf(0.995, 0.0), f.trazos[0].last())
         assertEquals(listOf(1.0, 0.0), Firma.de("dedo", listOf(listOf(3f to -1f, 0f to 0f))).trazos[0][0])
+    }
+
+    @Test fun `un toque sin moverse no es una firma`() {
+        assertEquals(false, Firma.de("dedo", listOf(listOf(0.5f to 0.5f, 0.5f to 0.5f))).sirve)
+        assertEquals(false, Firma.de("dedo", List(5) { listOf(0.5f to 0.5f, 0.505f to 0.5f) }).sirve) // el temblor del dedo
+        assertTrue(Firma.de("dedo", listOf(listOf(0.5f to 0.5f), listOf(0.2f to 0.2f, 0.3f to 0.2f))).sirve)
     }
 
     @Test fun `un color que no se lee no se usa`() {

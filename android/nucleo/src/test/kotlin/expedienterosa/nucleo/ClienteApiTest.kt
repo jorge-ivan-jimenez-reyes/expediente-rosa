@@ -66,7 +66,20 @@ class ClienteApiTest {
 
     @Test fun `la decisión que llega tarde trae el motivo`() {
         servidor.enVezDe = { 409 to """{"error":"Alguien ya marcó estas dos fichas como distintas."}""" }
-        val f = falla { api.resolver("a", "b", unir = true) }
+        val f = falla { api.resolver(remota("a"), remota("b"), unir = true) }
         assertEquals(TipoFalla.CHOCA to "Alguien ya marcó estas dos fichas como distintas.", f.tipo to f.mensaje)
     }
+
+    @Test fun `unir viaja con las versiones que se vieron y no vale si una cambió`() {
+        secretos.guardar(ClienteApi.TOKEN, api.entrar("coordinacion-1", "x").token)
+        for (id in listOf("a", "b")) servidor.aplicar(JsonContrato.decodeFromString("""{"llave":"k-$id","tipo":"alta","paciente":{"id":"$id","folio":"ER-$id","nombre":"Rosa","apellidoPaterno":"Ficticia","edad":52,"edadEn":"2026-12-01","comunidad":"C","consentimiento":"2026-12-01T10:00:00Z","creadaPor":"x","creada":"2026-12-01T10:00:00Z"}}"""))
+        val (a, b) = api.paciente("a") to api.paciente("b")
+        servidor.aplicar(JsonContrato.decodeFromString("""{"llave":"k-2","tipo":"actualizacion","actualizacion":{"pacienteId":"b","campos":{"apellidoPaterno":"Distinta"},"versionBase":1,"autor":"otra"}}"""))
+        assertEquals(TipoFalla.CHOCA, falla { api.resolver(a, b, unir = true) }.tipo)
+        assertEquals(0, servidor.decisiones.size)
+        api.resolver(a, api.paciente("b"), unir = false)
+        assertEquals("separar", servidor.decisiones.single().tipo)
+    }
+
+    private fun remota(id: String) = PacienteRemota(id, nombre = "Rosa", apellidoPaterno = "Ficticia", comunidad = "C")
 }

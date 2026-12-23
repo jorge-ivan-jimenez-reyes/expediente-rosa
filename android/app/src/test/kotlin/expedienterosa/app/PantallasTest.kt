@@ -37,10 +37,13 @@ import expedienterosa.nucleo.Firma
 import expedienterosa.nucleo.Formulario
 import expedienterosa.nucleo.JsonContrato
 import expedienterosa.nucleo.NuevaPaciente
+import expedienterosa.nucleo.NuevoEstudio
 import expedienterosa.nucleo.Organizacion
 import expedienterosa.nucleo.ParDuplicado
 import expedienterosa.nucleo.PacienteRemota
+import expedienterosa.nucleo.ResultadoEstudio
 import expedienterosa.nucleo.ServidorFalso
+import expedienterosa.nucleo.TipoEstudio
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonObject
@@ -260,6 +263,84 @@ class PantallasTest {
         esperar("Ya se habían unido. Vale la decisión que ya estaba en el servidor.")
     }
 
+    @Test fun `si una de las dos cambió después de verla, no se une y se vuelve a comparar`() {
+        val (a, b) = sembrar("María", "Pérez") to sembrar("Mariana", "Pérez")
+        fun remota(id: String) = JsonContrato.decodeFromJsonElement(PacienteRemota.serializer(), servidor.pacientes[id]!!)
+        servidor.pares += ParDuplicado("duplicado:1", 0.91, "nombre parecido", remota(a), remota(b))
+        entrar("coordinacion")
+        tocar("Revisión")
+        esperar("Mariana")
+        servidor.aplicar(JsonContrato.decodeFromString("""{"tipo":"actualizacion","llave":"otra","actualizacion":{"pacienteId":"$b","campos":{"nombre":"Josefina"},"versionBase":1,"autor":"otra"}}"""))
+        servidor.pares[0] = ParDuplicado("duplicado:1", 0.7, "mismo apellido", remota(a), remota(b))
+        tocar("Unir")
+        esperar("¿Unir estos dos expedientes?")
+        c.onAllNodesWithText("Unir")[1].performClick()
+        esperar("Josefina")
+        ver("cambió desde que la viste")
+        c.onNodeWithText("Vale la decisión", substring = true).assertDoesNotExist()
+        assertEquals(0, servidor.decisiones.size)
+    }
+
+    @Test fun `lo que alguien buscó no le aparece a la siguiente cuenta`() {
+        entrar("medico")
+        campo("Nombre").performTextInput("Guadalupe")
+        campo("Apellido paterno").performTextInput("Buscada")
+        tocar("Jornada")
+        tocar("Salir")
+        esperar("¿Salir?")
+        c.onAllNodesWithText("Salir")[1].performClick()
+        esperar("Usuario")
+        campo("Usuario").performTextInput("enfermeria-1")
+        campo("Contraseña").performTextInput("secreta")
+        tocar("Entrar")
+        esperar("Apellido paterno")
+        c.onNodeWithText("Guadalupe").assertDoesNotExist()
+        c.onNodeWithText("Buscada").assertDoesNotExist()
+    }
+
+    @Test fun `una comunidad que bajó incompleta se dice antes de salir`() {
+        sembrar()
+        val lista = "[" + servidor.pacientes.values.single() + ""","otra cosa"]"""
+        servidor.enVezDe = { if (it.ruta.startsWith("/pacientes?")) 200 to lista else null }
+        entrar("enfermeria")
+        tocar("Jornada")
+        campo("Comunidad").performScrollTo().performTextInput("San Ficticio")
+        c.onNode(hasText("Bajar") and hasClickAction()).performScrollTo().performClick()
+        esperar("1 paciente no se pudo bajar y no está en este teléfono")
+        captura("16-incompleta")
+    }
+
+    @Test fun `enfermería se entera de que subió un resultado por confirmar`() {
+        runBlocking {
+            app.telefono.entrar("medico-1", "x")
+            app.telefono.capturar {
+                val f = alta(NuevaPaciente("Rosa", "Pendiente", edad = "40", comunidad = "C"), ServidorFalso.ORGANIZACION, FIRMA)
+                estudio(f.id, NuevoEstudio(TipoEstudio.PAPANICOLAOU, ResultadoEstudio.ANORMAL, "Bethesda: HSIL"))
+            }
+            app.telefono.salir()
+        }
+        entrar("enfermeria")
+        tocar("Jornada")
+        esperar("se subió con una cuenta de enfermería")
+        captura("17-por-confirmar")
+        c.onNode(hasText("Entendido") and hasClickAction()).performScrollTo().performClick()
+        hasta("no se quitó") { c.onAllNodesWithText("se subió con una cuenta de enfermería", substring = true).fetchSemanticsNodes().isEmpty() }
+    }
+
+    @Test fun `lo que quedó en duda al restaurar un respaldo no sale entre sus visitas`() {
+        val id = sembrar()
+        runBlocking { app.telefono.entrar("medico-1", "x"); app.telefono.prepararComunidad("San Ficticio", "") }
+        enBase { app.telefono.almacen.ponerAjuste("por-conciliar", """["e-$id"]""") }
+        servidor.enVezDe = { if (it.ruta.startsWith("/pacientes")) 503 to "" else null }
+        abrir()
+        esperar("Hernández")
+        c.onNode(hasText("Hernández", substring = true) and hasClickAction() and !hasSetTextAction()).performClick()
+        esperar("Por conciliar")
+        captura("18-por-conciliar")
+        ver("Mastografía · 1 de noviembre de 2025")
+        c.onNodeWithText("Anormal").assertDoesNotExist()
+    }
+
     @Test fun `revisión solo la ve coordinación`() {
         entrar("enfermeria")
         c.onNodeWithText("Revisión").assertDoesNotExist()
@@ -331,6 +412,19 @@ class PantallasTest {
         ver("Girada")
         c.onNodeWithContentDescription("Atrás").performClick()
         esperar("¿Salir sin guardar?")
+    }
+
+    @Test fun `tocar el recuadro sin mover el dedo no es firmar`() {
+        entrar("enfermeria")
+        campo("Nombre").performTextInput("Rosa")
+        campo("Apellido paterno").performTextInput("Tocada")
+        tocar("Es nueva")
+        esperar("firma")
+        val cuadro = { c.onNodeWithContentDescription("Espacio para la firma de la paciente").performScrollTo() }
+        cuadro().performTouchInput { down(center); up() }
+        c.onNodeWithContentDescription("Firma capturada").assertDoesNotExist()
+        firmar()
+        c.onNodeWithContentDescription("Firma capturada").assertExists()
     }
 
     @Test fun `la organización pone nombre, color, campos y texto, y se usan sin señal`() {

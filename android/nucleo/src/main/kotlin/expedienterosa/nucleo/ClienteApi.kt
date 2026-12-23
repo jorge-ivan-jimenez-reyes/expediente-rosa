@@ -35,7 +35,8 @@ class ClienteApi(
 
     @Serializable private data class Credenciales(val usuario: String, val contrasena: String)
     @Serializable private data class ErrorServidor(val error: String, val reiniciar: Boolean = false)
-    @Serializable private data class Resolver(val a: String, val b: String, val decision: String)
+    @Serializable private data class Versiones(val a: Int, val b: Int)
+    @Serializable private data class Resolver(val a: String, val b: String, val decision: String, val versiones: Versiones)
 
     private class Respuesta(val codigo: Int, val cuerpo: ByteArray, val etag: String?)
 
@@ -97,9 +98,10 @@ class ClienteApi(
     fun duplicados(cursor: String?): PaginaDuplicados =
         leer(PaginaDuplicados.serializer(), pedir("GET", "/duplicados?limite=50" + cursor?.let { "&cursor=${codificar(it)}" }.orEmpty()))
 
-    /** Al unir queda [a]. */
-    fun resolver(a: String, b: String, unir: Boolean) {
-        exigir(pedir("POST", "/duplicados/resolver", JsonContrato.encodeToString(Resolver(a, b, if (unir) "unir" else "separar"))))
+    /** Al unir queda [a]. Van las versiones que vio quien decide: si alguna cambió, el servidor contesta 409. */
+    fun resolver(a: PacienteRemota, b: PacienteRemota, unir: Boolean) {
+        val cuerpo = Resolver(a.id, b.id, if (unir) "unir" else "separar", Versiones(a.version, b.version))
+        exigir(pedir("POST", "/duplicados/resolver", JsonContrato.encodeToString(cuerpo)))
     }
 
     private fun <T> leer(como: DeserializationStrategy<T>, r: Respuesta): T {

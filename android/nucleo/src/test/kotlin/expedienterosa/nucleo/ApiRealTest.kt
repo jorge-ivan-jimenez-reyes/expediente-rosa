@@ -29,9 +29,9 @@ class ApiRealTest {
         val api = ClienteApi(url, secretos, permitirHttp = true, esperaMs = 20_000)
         val quien = api.entrar(cuenta, contrasena).also { secretos.guardar(ClienteApi.TOKEN, it.token) }.cuenta
         val sync = Sincronizador(almacen, api, secretos, Clock.systemDefaultZone(), "prueba-$cuenta")
-        val captura = Captura(almacen, Clock.systemDefaultZone()) { quien.nombre }
+        val captura = Captura(almacen, Clock.systemDefaultZone()) { quien }
 
-        init { sync.bajarOrganizacion() }
+        init { sync.alEntrar(quien); sync.bajarOrganizacion() }
 
         fun alta(nombre: String = "Rosa", edad: String = "52") =
             captura.alta(NuevaPaciente(nombre, apellido, edad = edad, comunidad = comunidad), almacen.leer<Organizacion>(Ajuste.ORGANIZACION)!!, FIRMA)
@@ -80,8 +80,8 @@ class ApiRealTest {
         val f = uno.alta()
         uno.alDia()
         dos.sync.prepararComunidad(comunidad)
-        uno.captura.corregir(f.id, CamposEditables(municipio = "Uno"))
-        dos.captura.corregir(f.id, CamposEditables(municipio = "Dos"))
+        uno.captura.corregir(uno.almacen.ficha(f.id)!!, CamposEditables(municipio = "Uno"))
+        dos.captura.corregir(dos.almacen.ficha(f.id)!!, CamposEditables(municipio = "Dos"))
         assertEquals(1, uno.alDia().aplicados)
         assertEquals(1, dos.alDia().conflictos)
         assertEquals("Uno", dos.remota(f.id).municipio)
@@ -97,11 +97,65 @@ class ApiRealTest {
         val coordinacion = Telefono("coordinacion")
         assertTrue(generateSequence(coordinacion.api.duplicados(null)) { p -> p.siguiente?.let(coordinacion.api::duplicados) }
             .flatMap { it.pares }.any { setOf(it.a?.id, it.b?.id) == setOf(a.id, b.id) })
-        coordinacion.api.resolver(a.id, b.id, unir = true)
+        coordinacion.api.resolver(coordinacion.remota(a.id), coordinacion.remota(b.id), unir = true)
         enfermera.alDia()
         assertEquals(a.id, Uniones.vivas(enfermera.almacen.fichas())[b.id])
         assertEquals(1, enfermera.remota(a.id).visitas.size)
         assertNotNull(enfermera.almacen.ajuste(Ajuste.CURSOR))
+    }
+
+    @Test fun `una corrección que llegó sin respuesta y la siguiente entran las dos, en orden`() {
+        val t = Telefono("enfermera")
+        val f = t.alta()
+        t.alDia()
+        t.captura.corregir(t.almacen.ficha(f.id)!!, CamposEditables(municipio = "Uno"))
+        ColaEventos(t.almacen, "prueba-corte", Clock.systemDefaultZone()) { t.api.sincronizar(it); throw Falla(TipoFalla.SIN_SERVIDOR) }.sincronizar()
+        t.captura.corregir(t.almacen.ficha(f.id)!!, CamposEditables(entidadNacimiento = "Oaxaca"))
+        val r = t.alDia()
+        assertEquals(Triple(1, 1, 0), Triple(r.aplicados, r.repetidos, r.conflictos))
+        assertEquals(Triple("Uno", "Oaxaca", 3), t.remota(f.id).let { Triple(it.municipio, it.entidadNacimiento, it.version) })
+        assertEquals(3, t.almacen.ficha(f.id)!!.version)
+    }
+
+    @Test fun `corregir con una ficha vieja enfrente no pisa el cambio que ya bajó`() {
+        val (uno, dos) = Telefono("enfermera") to Telefono("coordinacion")
+        val vista = uno.alta()
+        uno.alDia()
+        dos.sync.prepararComunidad(comunidad)
+        dos.captura.corregir(dos.almacen.ficha(vista.id)!!, CamposEditables(nombre = "Rosaura"))
+        dos.alDia()
+        uno.sync.prepararComunidad(comunidad)
+        assertEquals(2, uno.almacen.ficha(vista.id)!!.version)
+        uno.captura.corregir(vista, CamposEditables(nombre = "Rosita"))
+        assertEquals(1, uno.alDia().conflictos)
+        assertEquals("Rosaura", uno.remota(vista.id).nombre)
+    }
+
+    @Test fun `la API no une dos fichas si una cambió después de verla`() {
+        val enfermera = Telefono("enfermera")
+        val (a, b) = enfermera.alta("Ana") to enfermera.alta("Beatriz")
+        enfermera.alDia()
+        val coordinacion = Telefono("coordinacion")
+        val (vistaA, vistaB) = coordinacion.remota(a.id) to coordinacion.remota(b.id)
+        enfermera.captura.corregir(enfermera.almacen.ficha(b.id)!!, CamposEditables(nombre = "Berta"))
+        enfermera.alDia()
+        val f = org.junit.jupiter.api.assertThrows<Falla> { coordinacion.api.resolver(vistaA, vistaB, unir = true) }
+        assertEquals(TipoFalla.CHOCA, f.tipo)
+        assertNull(coordinacion.remota(b.id).fusionadaEn)
+    }
+
+    @Test fun `el papanicolaou de un médico que sube enfermería queda pendiente y el teléfono lo sabe`() {
+        val t = Telefono("medico")
+        val f = t.alta()
+        val pap = t.captura.estudio(f.id, NuevoEstudio(TipoEstudio.PAPANICOLAOU, ResultadoEstudio.ANORMAL, "Bethesda: HSIL"))
+        t.sync.borrarLoQueYaEstaEnElServidor()
+        val nueva = t.api.entrar("enfermera", contrasena)
+        t.sync.alEntrar(nueva.cuenta)
+        t.secretos.guardar(ClienteApi.TOKEN, nueva.token)
+        assertNull(t.almacen.estudios[pap.id]!!.resultado)
+        t.alDia()
+        assertEquals(setOf(pap.id), t.almacen.leer<Set<String>>(Ajuste.POR_CONFIRMAR))
+        assertEquals("pendiente" to "en-laboratorio", Telefono("medico").remota(f.id).estudios.single().let { it.resultado to it.etapa })
     }
 
     @Test fun `un cursor que la API no reconoce se olvida y se vuelve a empezar`() {

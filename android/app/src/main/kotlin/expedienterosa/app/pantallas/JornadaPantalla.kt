@@ -81,6 +81,8 @@ class JornadaModelo(private val telefono: Telefono) : ViewModel() {
         }
     }
 
+    fun enterado() { viewModelScope.launch { intentar { telefono.enterado() } } }
+
     fun salir() {
         viewModelScope.launch {
             try {
@@ -115,6 +117,7 @@ fun JornadaPantalla(modelo: JornadaModelo, contexto: Contexto, haySenal: Boolean
                 }
             }
             Pendientes(cola, sync, haySenal, modelo::sincronizar)
+            if (contexto.porConfirmar.isNotEmpty()) PorConfirmar(contexto.porConfirmar.size, modelo::enterado)
             Preparar(contexto, preparar, haySenal, modelo::bajar)
             Tarjeta(Modifier.widthIn(max = ANCHO)) {
                 Seccion("Cuenta")
@@ -158,8 +161,8 @@ private fun Pendientes(cola: EstadoCola, sync: EstadoSync, haySenal: Boolean, si
         Nota("Siguen guardados en este teléfono. No borres la app.")
     }
     if (cola.conflictos > 0) {
-        val texto = if (cola.conflictos == 1) "1 corrección espera a coordinación" else "${cola.conflictos} correcciones esperan a coordinación"
-        Aviso("$texto: alguien cambió antes esos datos.", rosa.ambar, R.drawable.ic_pendiente)
+        val texto = if (cola.conflictos == 1) "1 registro espera a coordinación" else "${cola.conflictos} registros esperan a coordinación"
+        Aviso("$texto: en el servidor ya había otra cosa.", rosa.ambar, R.drawable.ic_pendiente)
     }
     val ultima = sync.ultima
     if (ultima != null && ultima.falla == null && !sync.trabajando) {
@@ -168,10 +171,27 @@ private fun Pendientes(cola: EstadoCola, sync: EstadoSync, haySenal: Boolean, si
             cuantos(c.aplicados, "nuevo", "nuevos").takeIf { c.aplicados > 0 }, cuantos(c.repetidos, "ya estaba", "ya estaban").takeIf { c.repetidos > 0 },
             "${c.posiblesDuplicados.size} a revisar".takeIf { c.posiblesDuplicados.isNotEmpty() },
         )
-        Aviso(if (partes.isEmpty()) "Todo al día" else "Listo: ${partes.joinToString(", ")}", rosa.verde, R.drawable.ic_normal)
+        // Con algo rechazado no está al día, y arriba ya se dice qué.
+        if (partes.isNotEmpty()) Aviso("Listo: ${partes.joinToString(", ")}", rosa.verde, R.drawable.ic_normal)
+        else if (c.noMandados == 0) Aviso("Todo al día", rosa.verde, R.drawable.ic_normal)
     }
     BotonPrincipal(if (sync.trabajando) "Sincronizando…" else "Sincronizar", sincronizar, icono = R.drawable.ic_sincronizar, activo = haySenal, trabajando = sync.trabajando)
 }
+
+/** El servidor no toma como definitiva la lectura de un papanicolaou si la cuenta que lo sube es de enfermería. */
+@Composable
+private fun PorConfirmar(cuantos: Int, enterado: () -> Unit) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
+    Seccion("Resultados por confirmar")
+    Aviso(
+        if (cuantos == 1) "1 papanicolaou con lectura de un médico se subió con una cuenta de enfermería. Quedó pendiente hasta que patología lo confirme."
+        else "$cuantos papanicolaous con lectura de un médico se subieron con una cuenta de enfermería. Quedaron pendientes hasta que patología los confirme.",
+        rosa.ambar, R.drawable.ic_pendiente,
+    )
+    Text("Avisa a coordinación o a quien los capturó.", style = Letra.cuerpo)
+    BotonSecundario("Entendido", enterado, Modifier.fillMaxWidth())
+}
+
+private fun faltaron(cuantas: Int) = "${cuantos(cuantas, "paciente no se pudo bajar y no está", "pacientes no se pudieron bajar y no están")} en este teléfono"
 
 @Composable
 private fun Preparar(contexto: Contexto, estado: EstadoPreparar, haySenal: Boolean, bajar: (String, String) -> Unit) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
@@ -185,7 +205,7 @@ private fun Preparar(contexto: Contexto, estado: EstadoPreparar, haySenal: Boole
             Column(Modifier.semantics(mergeDescendants = true) {}) {
                 Text(j.comunidad, style = Letra.seccion)
                 Nota(listOfNotNull(runCatching { LocalDate.parse(j.fecha).larga() }.getOrDefault(j.fecha), j.municipio, j.estado.ifBlank { null }).joinToString(" · "))
-                Nota(lista?.let { "${cuantos(it.pacientes, "paciente", "pacientes")} en el teléfono" } ?: "Sin bajar", color = if (lista != null) rosa.verde else rosa.ambar)
+                Nota(lista?.let { "${cuantos(it.pacientes, "paciente", "pacientes")} en el teléfono" } ?: "Sin bajar", color = if (lista != null && lista.faltan == 0) rosa.verde else rosa.ambar)
             }
             if (esta) Etiqueta("Jornada de hoy", rosa.rosa) else BotonSecundario("Elegir", { bajar(j.comunidad, j.estado) }, activo = haySenal && !estado.bajando)
         }
@@ -197,6 +217,8 @@ private fun Preparar(contexto: Contexto, estado: EstadoPreparar, haySenal: Boole
     if (estados.isNotEmpty()) Lista("Estado", entidad, listOf("" to "Sin elegir") + estados.map { it to it }, { entidad = it })
     Campo(if (contexto.jornadas.isEmpty()) "Comunidad" else "Otra comunidad", comunidad, { comunidad = it }, ultimo = true)
     estado.error?.let { Aviso(it) }
-    estado.bajadas?.let { Aviso("${cuantos(it, "paciente", "pacientes")} en el teléfono", rosa.verde, R.drawable.ic_normal) }
+    val incompletas = contexto.preparadas.values.filter { it.faltan > 0 }
+    estado.bajadas?.let { if (incompletas.isEmpty()) Aviso("${cuantos(it, "paciente", "pacientes")} en el teléfono", rosa.verde, R.drawable.ic_normal) }
+    for (p in incompletas) Aviso("${p.comunidad}: ${faltaron(p.faltan)}. Antes de salir, actualiza la app o avisa a coordinación.")
     BotonSecundario(if (estado.bajando) "Bajando…" else "Bajar", { bajar(comunidad, entidad) }, Modifier.fillMaxWidth(), activo = haySenal && !estado.bajando && comunidad.isNotBlank())
 }

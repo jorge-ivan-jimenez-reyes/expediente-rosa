@@ -13,6 +13,7 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Upsert
+import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
@@ -43,12 +44,14 @@ data class FilaVisita(@Embedded val visita: Visita)
 data class FilaEvento(
     @PrimaryKey(autoGenerate = true) val orden: Long,
     val llave: String, val json: String, val tipo: String, val pacienteId: String, val registroId: String?, val creado: Long,
-    val estado: EstadoEvento, val confirmado: Long?, val conflictoId: String?, val motivo: String?, val reintentable: Boolean,
+    val estado: EstadoEvento, val confirmado: Long?, val conflictoId: String?, val motivo: String?, val reintentable: Boolean, val cuenta: String?,
+    /** De lo guardado antes de tener esta columna no se sabe: cuenta como que ya salió. */
+    @ColumnInfo(defaultValue = "1") val enviado: Boolean,
 ) {
     constructor(e: EventoGuardado) : this(
-        e.orden, e.llave, e.json, e.tipo, e.pacienteId, e.registroId, e.creado, e.estado, e.confirmado, e.conflictoId, e.motivo, e.reintentable,
+        e.orden, e.llave, e.json, e.tipo, e.pacienteId, e.registroId, e.creado, e.estado, e.confirmado, e.conflictoId, e.motivo, e.reintentable, e.cuenta, e.enviado,
     )
-    fun evento() = EventoGuardado(llave, json, tipo, pacienteId, registroId, creado, orden, estado, confirmado, conflictoId, motivo, reintentable)
+    fun evento() = EventoGuardado(llave, json, tipo, pacienteId, registroId, creado, orden, estado, confirmado, conflictoId, motivo, reintentable, cuenta, enviado)
 }
 
 @Entity(tableName = "ajuste")
@@ -61,8 +64,8 @@ interface Tablas {
     @Query("DELETE FROM evento WHERE llave = :llave") fun quitar(llave: String)
     @Query("SELECT * FROM evento WHERE estado = 'PENDIENTE' AND orden > :despuesDe ORDER BY orden LIMIT :maximo") fun porMandar(maximo: Int, despuesDe: Long): List<FilaEvento>
     @Query("SELECT * FROM evento WHERE estado IN (:estados) ORDER BY orden") fun eventos(estados: List<EstadoEvento>): List<FilaEvento>
-    @Query("UPDATE evento SET estado = :estado, confirmado = :confirmado, conflictoId = :conflictoId, motivo = :motivo, reintentable = :reintentable WHERE llave = :llave")
-    fun marcar(llave: String, estado: EstadoEvento, confirmado: Long?, conflictoId: String?, motivo: String?, reintentable: Boolean)
+    @Query("UPDATE evento SET estado = :estado, confirmado = :confirmado, conflictoId = :conflictoId, motivo = :motivo, reintentable = :reintentable, enviado = :enviado WHERE llave = :llave")
+    fun marcar(llave: String, estado: EstadoEvento, confirmado: Long?, conflictoId: String?, motivo: String?, reintentable: Boolean, enviado: Boolean)
     @Query("UPDATE evento SET estado = 'PENDIENTE', confirmado = NULL, conflictoId = NULL WHERE estado = 'CONFIRMADO'") fun reencolar()
     @Query("DELETE FROM evento WHERE estado = 'CONFIRMADO' AND confirmado < :antesDe") fun borrarConfirmados(antesDe: Long)
 
@@ -72,9 +75,11 @@ interface Tablas {
     @Query("UPDATE ficha SET fusionadaEn = NULL") fun olvidarUniones()
     @Query("DELETE FROM ficha WHERE id = :id") fun quitarFicha(id: String)
     @Upsert fun poner(e: FilaEstudio)
+    @Query("SELECT * FROM estudio") fun estudios(): List<FilaEstudio>
     @Query("SELECT id FROM estudio") fun idsEstudio(): List<String>
     @Query("DELETE FROM estudio WHERE id = :id") fun quitarEstudio(id: String)
     @Upsert fun poner(v: FilaVisita)
+    @Query("SELECT * FROM visita") fun visitas(): List<FilaVisita>
     @Query("SELECT * FROM visita WHERE pacienteId IN (:pacientes)") fun visitas(pacientes: List<String>): List<FilaVisita>
     @Query("SELECT id FROM visita") fun idsVisita(): List<String>
     @Query("DELETE FROM visita WHERE id = :id") fun quitarVisita(id: String)
@@ -104,12 +109,19 @@ data class EnCola(
     val rechazada get() = falta && motivo != null
 }
 
-@Database(entities = [FilaFicha::class, FilaEstudio::class, FilaVisita::class, FilaEvento::class, FilaAjuste::class], version = 1)
+@Database(entities = [FilaFicha::class, FilaEstudio::class, FilaVisita::class, FilaEvento::class, FilaAjuste::class], version = 2)
 abstract class Base : RoomDatabase() {
     abstract fun tablas(): Tablas
 
     companion object {
         const val ARCHIVO = "expediente.db"
+
+        private val DE_1_A_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE evento ADD COLUMN cuenta TEXT")
+                db.execSQL("ALTER TABLE evento ADD COLUMN enviado INTEGER NOT NULL DEFAULT 1")
+            }
+        }
 
         /**
          * Sin migraciones destructivas. TRUNCATE y no WAL: así cada «Guardada» ya está en el disco
@@ -119,6 +131,7 @@ abstract class Base : RoomDatabase() {
             Room.databaseBuilder(contexto, Base::class.java, archivo)
                 .setJournalMode(JournalMode.TRUNCATE)
                 .openHelperFactory(SinBorrar)
+                .addMigrations(DE_1_A_2)
                 .build()
     }
 

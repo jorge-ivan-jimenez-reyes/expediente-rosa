@@ -10,6 +10,7 @@ import expedienterosa.nucleo.Ficha
 import expedienterosa.nucleo.Jornada
 import expedienterosa.nucleo.JsonContrato
 import expedienterosa.nucleo.Organizacion
+import expedienterosa.nucleo.PacienteRemota
 import expedienterosa.nucleo.PaginaDuplicados
 import expedienterosa.nucleo.Preparacion
 import expedienterosa.nucleo.PuestaAlDia
@@ -18,7 +19,6 @@ import expedienterosa.nucleo.Secretos
 import expedienterosa.nucleo.Sincronizador
 import expedienterosa.nucleo.TipoFalla
 import expedienterosa.nucleo.Uniones
-import expedienterosa.nucleo.escribir
 import expedienterosa.nucleo.leer
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +35,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.SetSerializer
+import kotlinx.serialization.builtins.serializer
 import java.time.Clock
 import java.util.Base64
 
@@ -56,6 +58,9 @@ data class Contexto(
     val jornadas: List<Jornada> = emptyList(),
     /** Por [claveComunidad][expedienterosa.nucleo.claveComunidad]. */
     val preparadas: Map<String, Preparacion> = emptyMap(),
+    /** Ids de estudios y visitas: ver [Ajuste.POR_CONCILIAR] y [Ajuste.POR_CONFIRMAR]. */
+    val porConciliar: Set<String> = emptySet(),
+    val porConfirmar: Set<String> = emptySet(),
 ) {
     val rol: Rol get() = cuenta?.rolApp ?: Rol.ENFERMERIA
 }
@@ -81,15 +86,24 @@ class Telefono(
 ) {
     val almacen = AlmacenRoom(base)
     private val sincronizador by lazy { Sincronizador(almacen, api, secretos, reloj, dispositivo()) }
-    private val captura = Captura(almacen, reloj) { almacen.leer<Cuenta>(CUENTA)?.nombre ?: throw Falla(TipoFalla.SESION_VENCIDA) }
+    private val captura = Captura(almacen, reloj) { almacen.leer<Cuenta>(CUENTA) ?: throw Falla(TipoFalla.SESION_VENCIDA) }
 
     private val _sync = MutableStateFlow(EstadoSync())
     val sync: StateFlow<EstadoSync> = _sync.asStateFlow()
 
     /** Abre la base. Lanza si está dañada o no hay espacio; se puede repetir. */
     suspend fun abrir() = withContext(hilo) {
-        // Si la app se cerró a media salida, aquí se termina de borrar.
-        if (almacen.ajuste(Ajuste.POR_BORRAR) != null) sincronizador.borrarLoQueYaEstaEnElServidor()
+        // Si la app se cerró a media salida, aquí se termina.
+        if (almacen.ajuste(Ajuste.POR_BORRAR) != null) return@withContext terminarSalida()
+        // El nombre guardado no prueba quién es: sin un token que se pueda leer hay que volver a entrar. No se borra
+        // nada, y si el Keystore solo falló esta vez, la cuenta vuelve al abrir de nuevo.
+        val (de, a) = if (secretos.leer(ClienteApi.TOKEN) != null) SIN_TOKEN to CUENTA else CUENTA to SIN_TOKEN
+        almacen.enTransaccion {
+            almacen.ajuste(de)?.let {
+                almacen.ponerAjuste(a, it)
+                almacen.ponerAjuste(de, null)
+            }
+        }
     }
 
     /** Lo que las pantallas necesitan saber siempre. Se actualiza solo cuando algo cambia en la base. */
@@ -105,6 +119,8 @@ class Telefono(
                 comunidad = a[Ajuste.COMUNIDAD].orEmpty(),
                 entidad = a[Ajuste.ENTIDAD].orEmpty(),
                 jornadas = leer(Ajuste.JORNADAS, ListSerializer(Jornada.serializer())).orEmpty(),
+                porConciliar = leer(Ajuste.POR_CONCILIAR, SetSerializer(String.serializer())).orEmpty(),
+                porConfirmar = leer(Ajuste.POR_CONFIRMAR, SetSerializer(String.serializer())).orEmpty(),
                 preparadas = a.keys.filter { it.startsWith(Ajuste.PREPARADA) }
                     .mapNotNull { llave -> leer(llave, Preparacion.serializer())?.let { llave.removePrefix(Ajuste.PREPARADA) to it } }.toMap(),
             )
@@ -114,7 +130,11 @@ class Telefono(
     /** Las pacientes que se ven: una por cada grupo de fichas unidas. */
     val fichas: Flow<Fichas> = base.tablas().verFichas().map { filas -> Fichas(filas.map { it.ficha() }) }.flowOn(hilo)
 
-    fun haySesion() = secretos.leer(ClienteApi.TOKEN) != null
+    /** Hay token y se sabe de quién es. Si alguien salió a medias, primero termina de salir. */
+    suspend fun haySesion(): Boolean = enDisco {
+        if (almacen.ajuste(Ajuste.POR_BORRAR) != null) terminarSalida()
+        almacen.ajuste(CUENTA) != null && secretos.leer(ClienteApi.TOKEN) != null
+    }
 
     /** Necesita señal. Deja listo el texto de consentimiento, para que la primera alta pueda ser sin red. */
     suspend fun entrar(usuario: String, contrasena: String) = enDisco {
@@ -124,12 +144,13 @@ class Telefono(
             throw Falla(TipoFalla.SIN_PERMISO, "Esta cuenta no usa el teléfono: entra desde el panel en la computadora.")
         }
         // Otra persona, o la misma con otro rol, sin haber salido: lo que bajó para la cuenta anterior no es suyo.
-        val anterior = almacen.leer<Cuenta>(CUENTA)
+        val anterior = almacen.leer<Cuenta>(CUENTA) ?: almacen.leer<Cuenta>(SIN_TOKEN)
         val esOtra = anterior != null && (anterior.login != entrada.cuenta.login || anterior.rol != entrada.cuenta.rol)
         // El token va al final: si la app muere a la mitad se vuelve a entrar, y nada queda a nombre de otra persona.
         secretos.guardar(ClienteApi.TOKEN, null)
-        if (esOtra) sincronizador.borrarLoQueYaEstaEnElServidor()
-        almacen.escribir(CUENTA, entrada.cuenta)
+        if (esOtra || almacen.ajuste(Ajuste.POR_BORRAR) != null) sincronizador.borrarLoQueYaEstaEnElServidor()
+        sincronizador.alEntrar(entrada.cuenta)
+        almacen.ponerAjuste(SIN_TOKEN, null)
         secretos.guardar(ClienteApi.TOKEN, entrada.token)
         try {
             sincronizador.bajarOrganizacion()
@@ -152,20 +173,28 @@ class Telefono(
     suspend fun duplicados(cursor: String?): PaginaDuplicados = withContext(hilo) { api.duplicados(cursor) }
 
     /** La decisión se toma en el servidor; al ponerse al día este teléfono la aprende igual que los demás. */
-    suspend fun resolver(a: String, b: String, unir: Boolean) = withContext(hilo) { api.resolver(a, b, unir) }
+    suspend fun resolver(a: PacienteRemota, b: PacienteRemota, unir: Boolean) = withContext(hilo) { api.resolver(a, b, unir) }
 
     /** Sale ya, aunque no haya señal. Lo que falta mandar se queda en el teléfono. */
     suspend fun salir() = enDisco {
-        val token = secretos.leer(ClienteApi.TOKEN)
         almacen.enTransaccion {
             almacen.ponerAjuste(Ajuste.POR_BORRAR, "1")
             almacen.ponerAjuste(CUENTA, null)
+            almacen.ponerAjuste(SIN_TOKEN, null)
         }
+        terminarSalida()
+        _sync.update { it.copy(ultima = null) }
+    }
+
+    private fun terminarSalida() {
+        val token = secretos.leer(ClienteApi.TOKEN)
         secretos.guardar(ClienteApi.TOKEN, null)
         if (token != null) alcance.launch(hilo) { api.salir(token) }
         sincronizador.borrarLoQueYaEstaEnElServidor()
-        _sync.update { it.copy(ultima = null) }
     }
+
+    /** Quien usa el teléfono ya leyó que hay papanicolaous por confirmar. */
+    suspend fun enterado() = enDisco { almacen.ponerAjuste(Ajuste.POR_CONFIRMAR, null) }
 
     suspend fun ponerAlDia(): PuestaAlDia = trabajando {
         val r = try {
@@ -210,7 +239,8 @@ class Telefono(
     }
 
     companion object {
-        /** Quién usa el teléfono. No es secreto: el token va aparte, cifrado. */
-        const val CUENTA = "cuenta"
+        const val CUENTA = Ajuste.CUENTA
+        /** La cuenta que estaba cuando el token dejó de poderse leer. */
+        private const val SIN_TOKEN = "cuenta-sin-token"
     }
 }

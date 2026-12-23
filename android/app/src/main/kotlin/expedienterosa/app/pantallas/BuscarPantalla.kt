@@ -68,7 +68,7 @@ data class EstadoBuscar(
     val enTelefono: Int = 0,
 )
 
-class BuscarModelo(private val telefono: Telefono, guardado: SavedStateHandle) : ViewModel() {
+class BuscarModelo(private val telefono: Telefono, private val guardado: SavedStateHandle) : ViewModel() {
     private val borrador = Borrador(guardado, "consulta", Consulta.serializer(), Consulta())
     val consulta get() = borrador.valor
     val hoy: LocalDate get() = telefono.reloj.hoy()
@@ -79,6 +79,13 @@ class BuscarModelo(private val telefono: Telefono, guardado: SavedStateHandle) :
 
     fun escribir(c: Consulta) = borrador.poner(c)
     fun limpiar() = escribir(Consulta())
+
+    /** [login] es quien usa la app ahora, o `null` si nadie. */
+    fun para(login: String?) {
+        if (guardado.get<String>("de") == login) return
+        limpiar()
+        guardado["de"] = login
+    }
 
     private fun buscar(c: Consulta, fichas: Fichas, contexto: Contexto): EstadoBuscar {
         val comunidad = c.comunidad ?: contexto.comunidad

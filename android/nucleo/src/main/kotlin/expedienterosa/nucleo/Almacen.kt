@@ -28,9 +28,14 @@ data class EventoGuardado(
     val conflictoId: String? = null,
     val motivo: String? = null,
     val reintentable: Boolean = false,
+    /** Login de quien lo capturó. */
+    val cuenta: String? = null,
+    /** Salió hacia el servidor y no se sabe que lo haya rechazado: ya no se cambia, o se perdería su respuesta. */
+    val enviado: Boolean = false,
 )
 
 /** Una paciente en el teléfono. */
+@Serializable
 data class Ficha(
     val paciente: Paciente,
     /** La última del servidor que se conoce: las correcciones viajan con ella. */
@@ -43,7 +48,14 @@ data class Ficha(
 
 /** Cuándo se bajó una comunidad. Sin [etag] hay que volver a bajarla. */
 @Serializable
-data class Preparacion(val comunidad: String, val pacientes: Int, val cuando: Long, val etag: String? = null)
+data class Preparacion(
+    val comunidad: String,
+    val pacientes: Int,
+    val cuando: Long,
+    val etag: String? = null,
+    /** Las que mandó el servidor y esta versión no pudo leer: no están en el teléfono. */
+    val faltan: Int = 0,
+)
 
 /** Llaves de [Almacen.ajuste]. */
 object Ajuste {
@@ -51,6 +63,12 @@ object Ajuste {
     const val CURSOR = "cursor-decisiones"
     /** Fichas que hay que pedir una por una: la que quedó de una unión o la que tuvo un conflicto. */
     const val POR_PEDIR = "por-pedir"
+    /** Estudios y visitas que bajaron antes de que el servidor restaurara un respaldo y no han vuelto a bajar. */
+    const val POR_CONCILIAR = "por-conciliar"
+    /** Papanicolaous con lectura que se subieron con una cuenta de enfermería: el servidor los dejó pendientes. */
+    const val POR_CONFIRMAR = "por-confirmar"
+    /** Quién usa el teléfono. No es secreto: el token va aparte, cifrado. */
+    const val CUENTA = "cuenta"
     const val ORGANIZACION = "organizacion"
     /** En base64, para mostrarlo sin señal. */
     const val LOGO = "logo"
@@ -79,7 +97,7 @@ interface Almacen {
     /** `PENDIENTE`, del más viejo al más nuevo, después de ese lugar de la cola. */
     fun porMandar(maximo: Int, despuesDe: Long): List<EventoGuardado>
     fun eventos(vararg estados: EstadoEvento): List<EventoGuardado>
-    /** Actualiza estado, motivo, conflicto y fecha; el JSON no se toca. Si ya no está, no hace nada. */
+    /** Actualiza estado, motivo, conflicto, fecha y si ya salió; el JSON no se toca. Si ya no está, no hace nada. */
     fun marcar(evento: EventoGuardado)
     fun reencolarConfirmados()
     fun borrarConfirmados(antesDe: Long)
@@ -90,6 +108,8 @@ interface Almacen {
     fun olvidarUniones()
     fun guardar(estudio: EstudioLocal)
     fun guardar(visita: Visita)
+    fun estudios(): List<EstudioLocal>
+    fun visitas(): List<Visita>
     fun visitas(pacientes: Collection<String>): List<Visita>
     /** Quita fichas, estudios y visitas que no estén en estas listas, y los eventos confirmados. */
     fun conservarSolo(fichas: Set<String>, registros: Set<String>)
@@ -105,9 +125,11 @@ inline fun <reified T> Almacen.leer(llave: String): T? =
 
 inline fun <reified T> Almacen.escribir(llave: String, valor: T) = ponerAjuste(llave, JsonContrato.encodeToString(valor))
 
+internal fun Almacen.conjunto(llave: String): Set<String> = leer<Set<String>>(llave).orEmpty()
+
 /** Agrega fichas por pedir una por una. */
 internal fun Almacen.pedirDespues(id: String) =
-    escribir(Ajuste.POR_PEDIR, (leer<Set<String>>(Ajuste.POR_PEDIR) ?: emptySet()) + id)
+    escribir(Ajuste.POR_PEDIR, conjunto(Ajuste.POR_PEDIR) + id)
 
 /** A qué ficha viva lleva cada una, siguiendo las uniones. */
 object Uniones {

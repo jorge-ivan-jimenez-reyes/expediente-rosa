@@ -13,13 +13,20 @@ App nativa en Kotlin, Jetpack Compose y Material 3. Hace lo mismo que la de iPho
 
 - Cada captura queda junto con su evento en una transacción de Room (`Almacen` es la interfaz; `AlmacenRoom`, la de verdad).
 - La cola va en orden y solo suelta lo que el servidor confirmó por su nombre. Lo rechazado se queda, con su motivo, en Jornada y en el expediente. Un JSON dañado se aparta sin detener a los demás.
-- Lo confirmado se guarda 7 días: si el servidor restaura un respaldo (cambia `epoca`), se vuelve a mandar.
-- Al salir se borra del teléfono lo que ya está en el servidor. Lo que falta mandar se queda.
+- Lo que ya salió hacia el servidor no se cambia, aunque no haya contestado. Una corrección nueva de la misma paciente espera en la cola a saber qué pasó con la anterior; la de otra cuenta siempre va aparte, con su autora.
+- Una corrección viaja con la versión que la persona tenía enfrente al abrir el formulario, no con la última que bajó.
+- Lo confirmado se guarda 7 días: si el servidor restaura un respaldo (cambia `epoca`), se vuelve a mandar. Los estudios y visitas que bajaron antes y no vuelven a bajar quedan aparte, en «Por conciliar»: pueden ser de otra paciente.
+- Lo que el servidor rechaza pero deja reintentar se intenta solo, cada vez más espaciado, con la app cerrada.
+- Al salir se borra del teléfono lo que ya está en el servidor. Lo que falta mandar se queda, sin su resultado, clasificación, conducta ni nota a la vista: vuelven si entra alguien que puede verlos.
 - Una base dañada no se borra: la app lo dice y no deja capturar encima.
 
 ## Seguridad
 
-El token va cifrado con una llave del Keystore. Nada va a los respaldos de Google ni a otro teléfono. La pantalla no se puede capturar ni se ve en recientes. Solo HTTPS; la variante de desarrollo permite HTTP hacia la computadora y nada más. La base de datos **no** tiene cifrado propio: depende del cifrado del teléfono, así que tiene que tener bloqueo de pantalla (la app avisa si no).
+El token va cifrado con una llave del Keystore. Nada va a los respaldos de Google ni a otro teléfono. La pantalla no se puede capturar ni se ve en recientes. Solo HTTPS; la variante de desarrollo permite HTTP hacia la computadora y nada más. La base de datos **no** tiene cifrado propio: depende del cifrado del teléfono, así que tiene que tener bloqueo de pantalla (la app avisa si no). Un estudio de un médico que falta mandar sigue completo dentro de la cola, sin cifrar aparte: ninguna pantalla lo enseña a enfermería, pero quien pueda sacar la base del teléfono lo podría leer.
+
+Sin un token que se pueda leer hay que volver a entrar, y para eso hace falta señal. No se borra nada mientras tanto.
+
+La firma se borra si cambian los datos de la paciente o el texto de consentimiento.
 
 ## Qué cambia por organización
 

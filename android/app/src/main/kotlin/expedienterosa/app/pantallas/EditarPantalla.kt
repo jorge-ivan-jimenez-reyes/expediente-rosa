@@ -10,8 +10,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
@@ -23,6 +21,7 @@ import expedienterosa.app.R
 import expedienterosa.app.datos.Contexto
 import expedienterosa.app.datos.Telefono
 import expedienterosa.nucleo.CamposEditables
+import expedienterosa.nucleo.Ficha
 import expedienterosa.nucleo.NuevaPaciente
 import expedienterosa.nucleo.Paciente
 import expedienterosa.nucleo.cambios
@@ -32,33 +31,36 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.serialization.builtins.nullable
 
 /** Solo viajan los campos que cambian; si otro teléfono ya los cambió, decide coordinación. */
 class EditarModelo(private val telefono: Telefono, guardado: SavedStateHandle, private val id: String) : ViewModel() {
-    private var paciente by mutableStateOf<Paciente?>(null)
+    /** La ficha como estaba al abrir. Se guarda con lo escrito: si Android cierra la app, la de la base ya puede ser otra. */
+    private val vista = Borrador(guardado, "vista", Ficha.serializer().nullable, null)
     private val escrito = Borrador(guardado, "editar", NuevaPaciente.serializer(), NuevaPaciente())
     /** `null` mientras se lee la ficha. */
-    val datos: NuevaPaciente? get() = escrito.valor.takeIf { paciente != null }
+    val datos: NuevaPaciente? get() = escrito.valor.takeIf { vista.valor != null }
     private val _estado = MutableStateFlow(EstadoGuardar<String>())
     val estado: StateFlow<EstadoGuardar<String>> = _estado
 
     init {
-        viewModelScope.launch {
-            val p = telefono.fichas.first().todas.firstOrNull { it.id == id }?.paciente ?: return@launch
-            if (!escrito.escrito) escrito.poner(p.formulario(telefono))
-            paciente = p
+        if (vista.valor == null) viewModelScope.launch {
+            val f = telefono.fichas.first().todas.firstOrNull { it.id == id } ?: return@launch
+            escrito.poner(f.paciente.formulario(telefono))
+            vista.poner(f)
         }
     }
 
     fun escribir(d: NuevaPaciente) = escrito.poner(d)
 
-    fun cambios(d: NuevaPaciente): CamposEditables = paciente?.let { cambios(it, it.edadHoy(telefono.reloj.hoy()), d) } ?: CamposEditables()
+    fun cambios(d: NuevaPaciente): CamposEditables = vista.valor?.paciente?.let { cambios(it, it.edadHoy(telefono.reloj.hoy()), d) } ?: CamposEditables()
 
     fun guardar() {
         val c = datos?.let(::cambios) ?: return
+        val enfrente = vista.valor ?: return
         if (_estado.value.guardando || _estado.value.listo != null) return
         _estado.value = EstadoGuardar(guardando = true)
-        viewModelScope.launch { _estado.value = intentar { telefono.capturar { corregir(id, c); id } } }
+        viewModelScope.launch { _estado.value = intentar { telefono.capturar { corregir(enfrente, c); id } } }
     }
 }
 
