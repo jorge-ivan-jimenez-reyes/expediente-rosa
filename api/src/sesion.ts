@@ -7,6 +7,8 @@
 // - Cada cuenta tiene una generación aleatoria. Cambiar la contraseña, dar de alta otra vez o cerrar
 //   las sesiones pone una nueva, y un token solo vale si trae la actual. Es aleatoria y no un
 //   contador para que borrar la cuenta y crearla de nuevo no repita un valor viejo.
+// - Quien entra bien deja además su aparato como conocido (`dispositivo:<sha256>`): desde ahí tiene su
+//   propio límite de intentos, y un ataque desde otro lado no lo deja fuera.
 // - El rol se relee de la cuenta en cada petición: nunca viene del cliente, y una baja o un
 //   cambio de rol aplica de inmediato.
 import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual, type ScryptOptions } from 'node:crypto';
@@ -19,6 +21,7 @@ export type Rol = (typeof ROLES)[number];
 export type Cuenta = { login: string; rol: Rol; nombre: string; cedula?: string };
 
 export const DIAS_SESION = 7;
+export const DIAS_DISPOSITIVO = 180;
 
 // Fallos permitidos antes de responder 429. Solo cuentan los fallos: entrar bien no gasta.
 export const MAX_INTENTOS = 10; // la misma cuenta desde el mismo origen
@@ -31,9 +34,13 @@ const LUGAR_MS = 8_000; // lo que sigue apartado un lugar si el proceso muere si
 const ESPERA_TURNO_MS = 10_000; // más que LUGAR_MS, para que una caída no rechace a quien entra bien
 
 const K = { usuario: (login: string) => `usuario:${login}` };
-export const llaveSesion = (token: string) => `sesion:${createHash('sha256').update(token).digest('hex')}`;
+const sha256 = (texto: string) => createHash('sha256').update(texto).digest('hex');
+export const llaveSesion = (token: string) => `sesion:${sha256(token)}`;
+const llaveDispositivo = (token: string) => `dispositivo:${sha256(token)}`;
 
 const normalizarLogin = (login: string) => login.trim().toLowerCase();
+/** Una cookie por cuenta: en una computadora compartida, cada persona conserva la suya. */
+export const cookieDispositivo = (login: string) => `dispositivo-${sha256(normalizarLogin(login)).slice(0, 16)}`;
 
 const nuevaGeneracion = () => randomBytes(16).toString('hex');
 
@@ -141,38 +148,47 @@ for _, limite in ipairs(KEYS) do
 end`;
 // ARGV: id del lugar, '1' si entró bien y la ventana de cada límite, que corre desde el primer fallo.
 // Entrar bien borra solo KEYS[1], el contador propio; si borrara el del origen, quien tenga una
-// cuenta lo reiniciaría a voluntad.
+// cuenta lo reiniciaría a voluntad. Devuelve cuántos fallos lleva cada límite.
 const SCRIPT_SOLTAR = `
+for _, limite in ipairs(KEYS) do redis.call('ZREM', 'curso:' .. limite, ARGV[1]) end
+if ARGV[2] == '1' then redis.call('DEL', 'limite:' .. KEYS[1]) return {} end
+local fallos = {}
 for i, limite in ipairs(KEYS) do
-  redis.call('ZREM', 'curso:' .. limite, ARGV[1])
-  if ARGV[2] == '0' and redis.call('INCR', 'limite:' .. limite) == 1 then redis.call('EXPIRE', 'limite:' .. limite, ARGV[i + 2]) end
+  fallos[i] = redis.call('INCR', 'limite:' .. limite)
+  if fallos[i] == 1 then redis.call('EXPIRE', 'limite:' .. limite, ARGV[i + 2]) end
 end
-if ARGV[2] == '1' then redis.call('DEL', 'limite:' .. KEYS[1]) end`;
+return fallos`;
 
-type Limite = [nombre: string, tope: number, ventanaS: number];
-function limitesDe(login: string, origen: string): Limite[] {
+// Un aparato conocido (device cookies de OWASP) solo gasta su propio límite. Los demás los puede agotar
+// un tercero con muchas IP, y mientras dure el ataque un aparato NUEVO no puede entrar aunque traiga la
+// contraseña buena: los topes de cuenta, red y global no distinguen a la titular. Quien ya entró una vez
+// desde su aparato no lo nota.
+type Limite = { nombre: string; tope: number; ventanaS: number; deLaCuenta?: true };
+function limitesDe(login: string, origen: string, dispositivo: string | null): Limite[] {
+  const ventanaS = VENTANA_INTENTOS_S;
+  if (dispositivo) return [{ nombre: llaveDispositivo(dispositivo), tope: MAX_INTENTOS, ventanaS, deLaCuenta: true }];
   const red = redDe(origen);
   return [
-    [`cuenta-origen:${origen}|${login}`, MAX_INTENTOS, VENTANA_INTENTOS_S],
-    [`origen:${origen}`, MAX_ORIGEN, VENTANA_INTENTOS_S],
-    ...(red ? [[`red:${red}`, MAX_RED, VENTANA_INTENTOS_S] satisfies Limite] : []),
-    [`cuenta:${login}`, MAX_CUENTA, VENTANA_INTENTOS_S],
-    ['global', MAX_GLOBAL, 60],
+    { nombre: `cuenta-origen:${origen}|${login}`, tope: MAX_INTENTOS, ventanaS, deLaCuenta: true },
+    { nombre: `origen:${origen}`, tope: MAX_ORIGEN, ventanaS },
+    ...(red ? [{ nombre: `red:${red}`, tope: MAX_RED, ventanaS }] : []),
+    { nombre: `cuenta:${login}`, tope: MAX_CUENTA, ventanaS, deLaCuenta: true },
+    { nombre: 'global', tope: MAX_GLOBAL, ventanaS: 60 },
   ];
 }
 
 /** Aparta un intento y devuelve cómo soltarlo con su resultado, o null si ya no hay intentos. */
 async function apartarIntento(valkey: Valkey, limites: Limite[]) {
-  const nombres = limites.map((l) => l[0]);
+  const nombres = limites.map((l) => l.nombre);
   const lugar = randomBytes(8).toString('hex');
   const hasta = Date.now() + ESPERA_TURNO_MS;
   for (;;) {
-    const r = await valkey.eval(SCRIPT_APARTAR, nombres.length, ...nombres, lugar, LUGAR_MS, ...limites.map((l) => l[1]));
+    const r = await valkey.eval(SCRIPT_APARTAR, nombres.length, ...nombres, lugar, LUGAR_MS, ...limites.map((l) => l.tope));
     if (r === 'pasa') {
       const renovar = setInterval(() => { valkey.eval(SCRIPT_RENOVAR, nombres.length, ...nombres, lugar, LUGAR_MS).catch(() => {}); }, LUGAR_MS / 4);
       return (bien: boolean) => {
         clearInterval(renovar);
-        return valkey.eval(SCRIPT_SOLTAR, nombres.length, ...nombres, lugar, bien ? 1 : 0, ...limites.map((l) => l[2]));
+        return valkey.eval(SCRIPT_SOLTAR, nombres.length, ...nombres, lugar, bien ? 1 : 0, ...limites.map((l) => l.ventanaS)) as Promise<number[]>;
       };
     }
     if (r === 'bloqueado' || Date.now() > hasta) return null;
@@ -181,42 +197,61 @@ async function apartarIntento(valkey: Valkey, limites: Limite[]) {
 }
 
 // --- Entrar -------------------------------------------------------------------
-export type ResultadoEntrar = { ok: true; token: string; cuenta: Cuenta } | { ok: false; motivo: 'no-coincide' | 'demasiados-intentos' };
+type Entrada = { token: string; cuenta: Cuenta; dispositivo: string };
+export type ResultadoEntrar =
+  | ({ ok: true } & Entrada)
+  // bloqueada: el login de una cuenta que existe, solo la primera vez que llega al tope en la ventana
+  | { ok: false; motivo: 'no-coincide' | 'demasiados-intentos'; bloqueada?: string };
 
-export async function entrar(valkey: Valkey, usuario: string, contrasena: string, origen: string): Promise<ResultadoEntrar> {
+export async function entrar(valkey: Valkey, usuario: string, contrasena: string, origen: string, cookie?: string): Promise<ResultadoEntrar> {
   const login = normalizarLogin(usuario);
-  const soltar = await apartarIntento(valkey, limitesDe(login, origen));
+  const conocido = cookie && (await cuentaDe(valkey, llaveDispositivo(cookie)))?.login === login ? cookie : null;
+  const limites = limitesDe(login, origen, conocido);
+  const soltar = await apartarIntento(valkey, limites);
   if (!soltar) return { ok: false, motivo: 'demasiados-intentos' };
-  let sesion: { token: string; cuenta: Cuenta } | null = null;
+  let sesion: Entrada | null = null, fallos: number[] = [];
   try {
-    sesion = await abrirSesion(valkey, login, contrasena);
+    sesion = await abrirSesion(valkey, login, contrasena, conocido);
   } finally {
-    await soltar(sesion !== null);
+    fallos = await soltar(sesion !== null);
   }
-  return sesion ? { ok: true, ...sesion } : { ok: false, motivo: 'no-coincide' };
+  if (sesion) return { ok: true, ...sesion };
+  const alTope = limites.some((l, i) => l.deLaCuenta && fallos[i] === l.tope);
+  const avisar = alTope && await valkey.exists(K.usuario(login)) && await valkey.set(`limite:avisada:${login}`, 1, 'EX', VENTANA_INTENTOS_S, 'NX');
+  return { ok: false, motivo: 'no-coincide', ...(avisar ? { bloqueada: login } : {}) };
 }
 
-async function abrirSesion(valkey: Valkey, login: string, contrasena: string) {
+async function abrirSesion(valkey: Valkey, login: string, contrasena: string, conocido: string | null): Promise<Entrada | null> {
   const [hash, generacion] = await valkey.hmget(K.usuario(login), 'hash', 'generacion'); // juntos, en un solo paso
   const bien = await coincide(contrasena, hash ?? HASH_FICTICIO);
   if (!bien || !hash || !generacion) return null;
   const token = randomBytes(32).toString('base64url');
-  // La sesión lleva la generación leída junto con el hash. Si la cuenta cambió mientras se
+  const dispositivo = conocido ?? randomBytes(32).toString('base64url');
+  // Las dos llevan la generación leída junto con el hash. Si la cuenta cambió mientras se
   // verificaba, ya no coincide y cuentaDeToken la rechaza, ahora o en cualquier petición futura.
-  await valkey.set(llaveSesion(token), `${generacion}:${login}`, 'EX', DIAS_SESION * 86400);
+  const valor = `${generacion}:${login}`;
+  await valkey.multi()
+    .set(llaveSesion(token), valor, 'EX', DIAS_SESION * 86400)
+    .set(llaveDispositivo(dispositivo), valor, 'EX', DIAS_DISPOSITIVO * 86400)
+    .exec();
   const cuenta = await cuentaDeToken(valkey, token);
-  return cuenta && { token, cuenta };
+  return cuenta && { token, cuenta, dispositivo };
+}
+
+/** La cuenta de una sesión o un dispositivo guardado, o null si su generación ya no es la actual. */
+async function cuentaDe(valkey: Valkey, llave: string): Promise<Cuenta | null> {
+  const valor = await valkey.get(llave);
+  if (!valor) return null;
+  const corte = valor.indexOf(':');
+  const cuenta = corte > 0 ? await leerCuenta(valkey, valor.slice(corte + 1), valor.slice(0, corte)) : null;
+  if (!cuenta) await valkey.del(llave);
+  return cuenta;
 }
 
 /** La cuenta del token, o null. Renueva el vencimiento con cada uso. */
 export async function cuentaDeToken(valkey: Valkey, token: string): Promise<Cuenta | null> {
-  const llave = llaveSesion(token);
-  const sesion = await valkey.get(llave);
-  if (!sesion) return null;
-  const corte = sesion.indexOf(':'); // las sesiones de antes solo traían el login: no valen
-  const cuenta = corte > 0 ? await leerCuenta(valkey, sesion.slice(corte + 1), sesion.slice(0, corte)) : null;
-  if (!cuenta) { await valkey.del(llave); return null; }
-  await valkey.expire(llave, DIAS_SESION * 86400);
+  const cuenta = await cuentaDe(valkey, llaveSesion(token));
+  if (cuenta) await valkey.expire(llaveSesion(token), DIAS_SESION * 86400);
   return cuenta;
 }
 

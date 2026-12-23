@@ -26,6 +26,10 @@ const entrarDesde = (ip: string, usuario: string, contrasena: string, headers: R
   return raiz.request('/api/sesion', { ...p, headers: { ...p.headers, ...headers } }, { incoming: { socket: { remoteAddress: ip } } });
 };
 const CLAVE = 'una-contrasena-larga';
+const limpiarLimites = async () => {
+  const llaves = [...await valkey.keys('limite:*'), ...await valkey.keys('curso:*')];
+  if (llaves.length) await valkey.del(...llaves);
+};
 const conToken = (token: string, init: RequestInit = {}) => ({ ...init, headers: { ...(init.headers as object), authorization: `Bearer ${token}` } });
 
 async function cuenta(rol: 'enfermeria' | 'medico' | 'coordinacion' | 'patologia', nombre = `Prueba ${rol}`) {
@@ -130,6 +134,13 @@ describe('permisos por rol', () => {
     expect(autor).toBe('Ana López');
     const bit = await (await raiz.request('/api/bitacora', conToken(coord.token))).json() as { tipo: string; autor: string; jornadaId?: string }[];
     expect(bit.find((x) => x.jornadaId === id)).toMatchObject({ tipo: 'jornada-programada', autor: 'Ana López' });
+  });
+
+  it('dos personas con el mismo nombre se distinguen en la bitácora por su cuenta', async () => {
+    const [una, otra] = [await cuenta('coordinacion', 'Ana López'), await cuenta('coordinacion', 'Ana López')];
+    for (const { token } of [una, otra]) await raiz.request('/api/jornadas', conToken(token, json({ comunidad: 'Tuxpan', estado: 'Jalisco', fecha: '2026-12-20' })));
+    const bit = await (await raiz.request('/api/bitacora?limite=2', conToken(una.token))).json();
+    expect(bit).toMatchObject([{ autor: 'Ana López', login: otra.login }, { autor: 'Ana López', login: una.login }]);
   });
 
   it('sync anota quién sincronizó, tomado de la cuenta', async () => {
@@ -309,7 +320,7 @@ describe('revocar sesiones', () => {
 
 describe('límite de intentos', () => {
   // Cada prueba mide sus propios fallos, no los de las anteriores.
-  beforeEach(async () => { const l = [...await valkey.keys('limite:*'), ...await valkey.keys('curso:*')]; if (l.length) await valkey.del(...l); });
+  beforeEach(limpiarLimites);
   const codigos = async (rs: (Response | Promise<Response>)[]) => (await Promise.all(rs)).map((r) => r.status);
   const cuantos = (cs: number[], codigo: number) => cs.filter((c) => c === codigo).length;
 
@@ -405,6 +416,121 @@ describe('límite de intentos', () => {
     const llaves = await valkey.keys('limite:*');
     expect(llaves.length).toBeGreaterThanOrEqual(4);
     for (const l of [...llaves, ...await valkey.keys('curso:*')]) expect(await valkey.ttl(l), l).toBeGreaterThan(0);
+  });
+});
+
+describe('dispositivo conocido', () => {
+  beforeEach(limpiarLimites);
+  afterAll(limpiarLimites);
+  /** Un navegador: guarda las cookies que le dan y las manda al entrar. */
+  function navegador(ip: string) {
+    const cookies = new Map<string, string>();
+    return {
+      cookies,
+      async entrar(usuario: string, contrasena: string) {
+        const r = await entrarDesde(ip, usuario, contrasena, { cookie: [...cookies].map(([k, v]) => `${k}=${v}`).join('; ') });
+        for (const c of r.headers.getSetCookie()) { const [par] = c.split(';'); cookies.set(par.slice(0, par.indexOf('=')), par.slice(par.indexOf('=') + 1)); }
+        return r;
+      },
+    };
+  }
+  /** Un tercero agota los topes de la cuenta y el global desde muchas redes. */
+  const atacar = (login: string) => valkey.mset(`limite:cuenta:${login}`, MAX_CUENTA, 'limite:global', MAX_GLOBAL);
+
+  it('entrar bien da una cookie larga que JavaScript no lee y que solo viaja al entrar', async () => {
+    const { login } = await cuenta('enfermeria');
+    const cookie = (await entrar(login, CLAVE)).headers.getSetCookie().find((c) => c.startsWith('dispositivo-'));
+    expect(cookie).toMatch(/^dispositivo-[0-9a-f]{16}=[\w-]{43};/);
+    expect(cookie).toMatch(/HttpOnly/i);
+    expect(cookie).toMatch(/SameSite=Strict/i);
+    expect(cookie).toMatch(/Path=\/api\/sesion/i);
+    expect(Number(cookie!.match(/Max-Age=(\d+)/i)![1])).toBeGreaterThan(90 * 86400);
+    expect((await entrar(login, 'mal')).headers.getSetCookie()).toEqual([]);
+  });
+
+  it('con los topes agotados por un tercero, la titular entra desde su aparato', async () => {
+    const { login } = await cuenta('coordinacion');
+    const suyo = navegador('198.51.100.30');
+    await suyo.entrar(login, CLAVE);
+    await atacar(login);
+    expect((await suyo.entrar(login, CLAVE)).status).toBe(200);
+    expect((await suyo.entrar(login, CLAVE)).status).toBe(200); // la cookie sigue sirviendo
+    // Un aparato nuevo sí se queda fuera mientras dura el ataque.
+    expect((await navegador('198.51.100.30').entrar(login, CLAVE)).status).toBe(429);
+  });
+
+  it('el aparato conocido tiene su propio tope y no gasta los demás', async () => {
+    const { login } = await cuenta('enfermeria');
+    const suyo = navegador('198.51.100.31');
+    await suyo.entrar(login, CLAVE);
+    const cs: number[] = [];
+    for (let i = 0; i <= MAX_INTENTOS; i++) cs.push((await suyo.entrar(login, 'mal')).status);
+    expect(cs).toEqual([...Array(MAX_INTENTOS).fill(401), 429]);
+    expect(await valkey.mget('limite:origen:198.51.100.31', `limite:cuenta:${login}`, 'limite:global')).toEqual([null, null, null]);
+    expect((await navegador('198.51.100.31').entrar(login, CLAVE)).status).toBe(200);
+  });
+
+  it('la cookie de una cuenta no sirve para otra, ni una inventada', async () => {
+    const [a, b] = [await cuenta('enfermeria'), await cuenta('medico')];
+    const ajeno = navegador('198.51.100.32');
+    await ajeno.entrar(a.login, CLAVE);
+    const otro = navegador('198.51.100.33');
+    await otro.entrar(b.login, CLAVE);
+    const deDispositivo = (n: typeof ajeno) => [...n.cookies.keys()].find((k) => k.startsWith('dispositivo-'))!;
+    ajeno.cookies.set(deDispositivo(otro), ajeno.cookies.get(deDispositivo(ajeno))!);
+    await atacar(b.login);
+    expect((await ajeno.entrar(b.login, CLAVE)).status).toBe(429);
+    ajeno.cookies.set(deDispositivo(otro), randomBytes(32).toString('base64url'));
+    expect((await ajeno.entrar(b.login, CLAVE)).status).toBe(429);
+  });
+
+  it('dos personas que comparten un navegador conservan cada una la suya', async () => {
+    const [a, b] = [await cuenta('coordinacion'), await cuenta('patologia')];
+    const compartido = navegador('198.51.100.34');
+    await compartido.entrar(a.login, CLAVE);
+    await compartido.entrar(b.login, CLAVE);
+    await atacar(a.login); await atacar(b.login);
+    expect((await compartido.entrar(a.login, CLAVE)).status).toBe(200);
+    expect((await compartido.entrar(b.login, CLAVE)).status).toBe(200);
+  });
+
+  it.each([
+    ['cambio de contraseña', async (login: string) => { await crearUsuario(valkey, { login, rol: 'enfermeria', nombre: 'X', contrasena: CLAVE }); }],
+    ['baja y nueva alta', async (login: string) => { await darDeBaja(valkey, login); await crearUsuario(valkey, { login, rol: 'enfermeria', nombre: 'X', contrasena: CLAVE }); }],
+    ['cierre de todas las sesiones', async (login: string) => { await cerrarSesiones(valkey, login); }],
+  ])('deja de ser conocido: %s', async (_n, revocar) => {
+    const { login } = await cuenta('enfermeria');
+    const suyo = navegador('198.51.100.35');
+    await suyo.entrar(login, CLAVE);
+    await revocar(login);
+    await atacar(login);
+    expect((await suyo.entrar(login, CLAVE)).status).toBe(429);
+  });
+});
+
+describe('aviso a coordinación', () => {
+  beforeEach(limpiarLimites);
+  afterAll(limpiarLimites);
+  const avisos = async () => (await valkey.xrange('eventos', '-', '+')).map(([, f]) => Object.fromEntries(Array.from({ length: f.length / 2 }, (_, i) => [f[2 * i], f[2 * i + 1]]))).filter((f) => f.tipo === 'cuenta-bloqueada');
+  const fallar = async (ip: string, login: string, veces: number) => { for (let i = 0; i < veces; i++) await entrarDesde(ip, login, 'mi-clave-secreta'); };
+
+  it('la primera vez que una cuenta llega al tope queda una entrada, sin contraseña ni IP', async () => {
+    const { login } = await cuenta('enfermeria');
+    const antes = await avisos();
+    await fallar('203.0.113.50', login, MAX_INTENTOS - 1);
+    expect(await avisos()).toEqual(antes);
+    await fallar('203.0.113.50', login, 3);
+    await fallar('203.0.113.51', login, MAX_INTENTOS); // otro origen, misma ventana
+    expect((await avisos()).slice(antes.length)).toEqual([{ tipo: 'cuenta-bloqueada', cuenta: login }]);
+    const { token } = await cuenta('coordinacion');
+    const bit = await (await raiz.request('/api/bitacora', conToken(token))).json() as { tipo: string }[];
+    expect(bit.find((x) => x.tipo === 'cuenta-bloqueada')).toMatchObject({ cuenta: login, autor: null });
+  });
+
+  it('una cuenta que no existe no deja aviso: lo tecleado puede ser una contraseña', async () => {
+    const antes = await avisos();
+    await fallar('203.0.113.52', 'mi-clave-por-error', MAX_INTENTOS + 1);
+    expect(await avisos()).toEqual(antes);
   });
 });
 

@@ -15,7 +15,7 @@ import { cifrar, descifrar, sePuedeDescifrar, cifradoActivo } from './cifrado';
 import { guardarVector, hayModuloSearch, crearIndice, knn, llaveVector } from './busqueda';
 import { existsSync } from 'node:fs';
 import { armar, revisar, llamarModelo, type Fuente, type BitacoraA } from './asistente';
-import { entrar, salir, cuentaDeToken, origenDe, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
+import { entrar, salir, cuentaDeToken, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
 
 export const valkey = new Valkey(process.env.VALKEY_URL ?? 'redis://localhost:6379');
 
@@ -416,6 +416,8 @@ const BRIGADA: Rol[] = ['enfermeria', 'medico', 'coordinacion'];
 const COORD: Rol[] = ['coordinacion'];
 /** Quién firma en la bitácora: la persona de la cuenta, no lo que mande el cliente. */
 const quien = (c: { get: (k: 'cuenta') => Cuenta }) => c.get('cuenta').nombre;
+/** Lo mismo para la bitácora, con el login: dos personas pueden llamarse igual. */
+const firma = (c: { get: (k: 'cuenta') => Cuenta }) => ({ autor: quien(c), login: c.get('cuenta').login });
 
 app.get('/salud', async (c) => c.json({ ok: true, valkey: await valkey.ping(), cifrado: cifradoActivo() }));
 
@@ -426,14 +428,16 @@ app.post('/sesion', async (c) => {
   const body = Entrar.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: 'Escribe tu usuario y tu contraseña.' }, 400);
   const origen = origenDe(c.env?.incoming?.socket.remoteAddress, c.req.header('x-forwarded-for'));
-  const r = await entrar(valkey, body.data.usuario, body.data.contrasena, origen);
+  const r = await entrar(valkey, body.data.usuario, body.data.contrasena, origen, getCookie(c, cookieDispositivo(body.data.usuario)));
+  // Coordinación se entera en la bitácora. Ni la IP ni lo que teclearon: solo qué cuenta.
+  if (!r.ok && r.bloqueada) await bitacora({ tipo: 'cuenta-bloqueada', cuenta: r.bloqueada });
   if (!r.ok) return r.motivo === 'demasiados-intentos'
     ? c.json({ error: 'Demasiados intentos. Espera 15 minutos o pídele a coordinación que revise tu cuenta.' }, 429)
     : c.json({ error: 'El usuario o la contraseña no coinciden.' }, 401);
-  setCookie(c, COOKIE, r.token, {
-    httpOnly: true, sameSite: 'Strict', path: '/api', maxAge: DIAS_SESION * 86400,
-    secure: process.env.NODE_ENV === 'production',
-  });
+  const segura = { httpOnly: true, sameSite: 'Strict', secure: process.env.NODE_ENV === 'production' } as const;
+  setCookie(c, COOKIE, r.token, { ...segura, path: '/api', maxAge: DIAS_SESION * 86400 });
+  // Sigue ahí después de salir: solo sirve para tener un límite de intentos propio, no para entrar.
+  setCookie(c, cookieDispositivo(r.cuenta.login), r.dispositivo, { ...segura, path: '/api/sesion', maxAge: DIAS_DISPOSITIVO * 86400 });
   return c.json({ token: r.token, cuenta: r.cuenta, venceEnDias: DIAS_SESION });
 });
 app.get('/sesion', (c) => c.json(c.get('cuenta')));
@@ -536,7 +540,7 @@ app.post('/duplicados/resolver', solo(...COORD), async (c) => {
     await valkey.multi().sadd(K.distintas(a), b).sadd(K.distintas(b), a).exec();
   }
   await valkey.multi().zrem(K.duplicados, K.par(a, b)).del(K.par(a, b)).exec();
-  await bitacora({ tipo: `duplicado-${decision}`, pacienteId: a, otraPacienteId: b, autor: quien(c) });
+  await bitacora({ tipo: `duplicado-${decision}`, pacienteId: a, otraPacienteId: b, ...firma(c) });
   return c.json({ ok: true });
 });
 
@@ -569,7 +573,7 @@ app.post('/seguimiento/:estudioId/atendido', solo('medico', 'coordinacion'), asy
   const quitado = await valkey.zrem(K.seguimiento, id);
   if (!quitado) return c.json({ error: 'no está en seguimiento' }, 404);
   await valkey.del(K.segEstudio(id));
-  await bitacora({ tipo: 'seguimiento-atendido', pacienteId: pacienteId ?? undefined, estudioId: id, autor: quien(c) });
+  await bitacora({ tipo: 'seguimiento-atendido', pacienteId: pacienteId ?? undefined, estudioId: id, ...firma(c) });
   return c.json({ ok: true });
 });
 
@@ -707,7 +711,7 @@ app.post('/conflictos/:id/resolver', solo(...COORD), async (c) => {
     version = p.version;
   }
   await valkey.multi().zrem(K.conflictos, id).hset(K.conflicto(id), { estado: body.data.decision, resuelto: new Date().toISOString() }).expire(K.conflicto(id), 60 * 60 * 24 * 30).exec();
-  await bitacora({ tipo: `conflicto-${body.data.decision}`, pacienteId: h.pacienteId, conflictoId: id, campos: Object.keys(JSON.parse(h.propuesto)).join(','), autor: quien(c), version });
+  await bitacora({ tipo: `conflicto-${body.data.decision}`, pacienteId: h.pacienteId, conflictoId: id, campos: Object.keys(JSON.parse(h.propuesto)).join(','), ...firma(c), version });
   return c.json({ ok: true, ...(version ? { version } : {}) });
 });
 
@@ -730,6 +734,8 @@ app.get('/bitacora', solo(...COORD), async (c) => {
         cuando: new Date(Number(sid.split('-')[0])).toISOString(),
         tipo: f.tipo,
         autor: f.autor ?? null,
+        ...(f.login ? { login: f.login } : {}),
+        ...(f.cuenta ? { cuenta: f.cuenta } : {}),
         dispositivo: f.dispositivo ?? null,
         pacienteId: f.pacienteId ?? f.a ?? null,
         ...(f.otraPacienteId ?? f.b ? { otraPacienteId: f.otraPacienteId ?? f.b } : {}),
@@ -906,7 +912,7 @@ app.post('/estudios/:id/interpretacion', solo('patologia'), async (c) => {
     const motivo = bethesdaNegativa(clasificacion) ? 'resultado anormal' : `Bethesda ${clasificacion}`;
     await registrarSeguimiento(e, { plazo: '15-dias', motivo }, ahora);
   }
-  await bitacora({ tipo: 'interpretacion', pacienteId: e.pacienteId, estudioId: e.id, autor: patologo });
+  await bitacora({ tipo: 'interpretacion', pacienteId: e.pacienteId, estudioId: e.id, ...firma(c) });
   return c.json({ ok: true, seguimiento, estudio: e });
 });
 
@@ -919,7 +925,7 @@ app.post('/estudios/:id/avisado', solo(...BRIGADA), async (c) => {
   if ('error' in r) return r.error === 'no-existe'
     ? c.json({ error: 'no existe' }, 404)
     : c.json({ error: r.etapa === 'avisado' ? 'ya estaba avisado' : 'todavía no hay resultado', etapa: r.etapa }, 409);
-  await bitacora({ tipo: 'avisado', pacienteId: r.estudio.pacienteId, estudioId: r.estudio.id, autor });
+  await bitacora({ tipo: 'avisado', pacienteId: r.estudio.pacienteId, estudioId: r.estudio.id, ...firma(c) });
   return c.json({ ok: true, estudio: r.estudio });
 });
 
@@ -1047,7 +1053,7 @@ app.post('/jornadas', solo(...COORD), async (c) => {
   if (nota) campos.nota = nota;
   await valkey.multi().hset(K.jornadaProgramada(j.id), campos).zadd(K.jornadas, epochDia(fecha), j.id).exec();
   // Bitácora: quién programó y a dónde. Ni pacientes ni datos clínicos.
-  await bitacora({ tipo: 'jornada-programada', autor, jornadaId: j.id, comunidad });
+  await bitacora({ tipo: 'jornada-programada', ...firma(c), jornadaId: j.id, comunidad });
   return c.json(j, 201);
 });
 
@@ -1079,11 +1085,10 @@ app.get('/jornadas', solo(...TODOS), async (c) => {
 
 app.delete('/jornadas/:id', solo(...COORD), async (c) => {
   const id = c.req.param('id');
-  const autor = quien(c);
   const comunidad = await valkey.hget(K.jornadaProgramada(id), 'comunidad');
   const [[, quitado]] = (await valkey.multi().zrem(K.jornadas, id).del(K.jornadaProgramada(id)).exec()) as [[unknown, number], ...unknown[]];
   if (!quitado && !comunidad) return c.json({ error: 'no existe' }, 404);
-  await bitacora({ tipo: 'jornada-cancelada', autor, jornadaId: id, comunidad: comunidad ?? undefined });
+  await bitacora({ tipo: 'jornada-cancelada', ...firma(c), jornadaId: id, comunidad: comunidad ?? undefined });
   return c.json({ ok: true });
 });
 
@@ -1128,7 +1133,7 @@ export async function fuenteAsistente(): Promise<Fuente> {
       pacienteId, estudioId: f.estudioId ?? f.estudio ?? null, comunidad: f.comunidad ?? null,
       folio: pacienteId ? porId.get(pacienteId)?.folio ?? null : null,
     };
-  });
+  }).filter((b) => b.tipo !== 'cuenta-bloqueada'); // el asistente habla del trabajo de las brigadas
 
   const inicio = epochDia(hoy());
   const ids = await valkey.zrangebyscore(K.jornadas, inicio, `(${inicio + 30 * DIA_MS}`);
@@ -1160,7 +1165,7 @@ app.post('/asistente', solo(...COORD), async (c) => {
       : r.codigo === 4 ? 'el modelo no quiso responder' : r.error === 'tiempo agotado' ? 'el modelo tardó más de 45 s' : `el modelo falló (${r.error})`;
   }
   // Bitácora: quién consultó. Nunca la pregunta ni la respuesta.
-  if (process.env.ASISTENTE_BITACORA !== '0') await bitacora({ tipo: 'consulta-asistente', autor: quien(c) });
+  if (process.env.ASISTENTE_BITACORA !== '0') await bitacora({ tipo: 'consulta-asistente', ...firma(c) });
   return c.json({ respuesta, motor, ...(motivo ? { motivo } : {}), ms: r.ms, datosUsados: a.datos });
 });
 
