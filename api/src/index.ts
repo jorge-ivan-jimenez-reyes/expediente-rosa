@@ -907,7 +907,7 @@ async function rellenarDecisiones() {
     if ((await valkey.zscore(K.duplicados, K.par(a, b))) == null) pares.set(`separar|${a}|${b}`, ['separar', a, b]);
   }
   for (const id of await llavesCon(K.paciente(''))) {
-    if (id.endsWith(':estudios') || id.endsWith(':visitas')) continue;
+    if (/:(estudios|visitas|consentimientos)$/.test(id)) continue;
     const a = await valkey.hget(K.paciente(id), 'fusionadaEn');
     if (a) pares.set(`unir|${a}|${id}`, ['unir', a, id]);
   }
