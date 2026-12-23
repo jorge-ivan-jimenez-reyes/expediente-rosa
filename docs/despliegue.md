@@ -18,7 +18,7 @@ docker compose -f compose.prod.yml --profile tls up -d --build --wait
 
 Guarda `CLAVE_DATOS` también fuera del servidor. Sin ella no se pueden leer las notas ni los consentimientos, tampoco los de un respaldo.
 
-Si la máquina ya tiene nginx, omite `--profile tls` y apúntalo a `127.0.0.1:8787`. La búsqueda lleva nombres en la URL: en ese sitio usa un formato de log con `$uri`, sin `$request` ni `$args`, y para `/api/en-vivo` apaga `proxy_buffering`.
+Si la máquina ya tiene nginx, omite `--profile tls` y apúntalo a `127.0.0.1:8787`. La búsqueda lleva nombres en la URL: en ese sitio usa un formato de log con `$uri`, sin `$request` ni `$args`, y para `/api/jornada/<comunidad>/en-vivo` apaga `proxy_buffering`.
 
 ## Cuentas
 
