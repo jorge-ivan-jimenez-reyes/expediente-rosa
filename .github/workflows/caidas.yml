@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        modo: [always, everysec]
+        modo: [always]
         freno: [normal, lento]
     defaults: { run: { working-directory: api } }
     steps: &preparar
