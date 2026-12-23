@@ -1,0 +1,45 @@
+# Carga y desastres con datos ficticios, en una máquina de GitHub. Tarda: solo corre en esta rama, no en cada PR.
+name: carga
+on:
+  push:
+    branches: [prueba/carga-en-ci]
+permissions:
+  contents: read
+concurrency:
+  group: carga-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  carga:
+    name: ${{ matrix.nombre }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { nombre: 'chica, always', args: '--pacientes 2000 --memorias 512 --segundos 2 --caidas 8 --semilla 21' }
+          - { nombre: 'chica, everysec', args: '--pacientes 2000 --memorias 512 --segundos 2 --caidas 8 --semilla 21 --appendfsync everysec' }
+          - { nombre: '60 mil pacientes', args: '--pacientes 60000 --memorias 512,1024 --caidas 20 --semilla 1' }
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: api/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: api/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Bajar las imágenes que la prueba no baja sola
+        run: |
+          docker pull -q "$(sed -nE 's/.*image: (valkey\/valkey:[^ ]+).*/\1/p' ../compose.prod.yml | head -1)"
+          docker pull -q "$(sed -nE 's/^FROM (node:[^ ]+) AS base.*/\1/p' ../Dockerfile | head -1)"
+      - run: pnpm carga:completa ${{ matrix.args }} --salida "$RUNNER_TEMP/carga"
+      - if: always()
+        run: cat "$RUNNER_TEMP/carga/resumen.md" | tee -a "$GITHUB_STEP_SUMMARY"
