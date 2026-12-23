@@ -173,6 +173,52 @@ Para regresar, haz lo mismo con `git checkout --detach <commit anterior>` y sin 
 
 El CI corre los dos en cada PR.
 
+## Capacidad
+
+Medido el 23-dic-2026 en una laptop compartida, con datos ficticios: 60,000 pacientes, 80,000 estudios, 1,000 pares en la cola y 500 conflictos. Son cifras para comparar, no una promesa: falta medir en la máquina de AWS.
+
+**Memoria.** Valkey usó 613 MB, unos 10.7 KB por paciente. **No cabe en los 512 MB de `valkey.conf`**, que alcanzan para unas 50,000. La mitad, 305 MB, son las firmas.
+
+Propuesta, sin aplicar todavía, porque cambia la máquina y el costo:
+
+| | Hoy | Para 60,000 pacientes |
+|---|---|---|
+| `maxmemory` | 512 MB | 1 GB: unas 100,000 pacientes |
+| `mem_limit` de Valkey | 1 GB | 2 GB: al reescribir el AOF puede copiar parte de la base |
+| `mem_limit` de la API | 512 MB, 259 de Node | 1 GB |
+| Máquina | t4g.small, 2 GB | 4 GB |
+
+Comprimir la firma antes de cifrarla la bajó de unos 4,140 a 1,435 caracteres en una muestra. No está hecho: una versión anterior de la API no podría leerlas, y eso impide regresar.
+
+**Tiempos**, en milisegundos, con la API en 256 MB y Valkey sin disco. Otros procesos usaban la laptop, con carga de 11 a 38 en 10 núcleos, así que hay ruido: «Hernández» salió más lenta sola que con teléfonos, con 3 muestras. Hay que repetirlo en una máquina quieta:
+
+| Ruta | Sola, p50 | Sola, p95 | Con 20 teléfonos, p50 | Con 20 teléfonos, p95 |
+|---|---|---|---|---|
+| Abrir una ficha | 35 | 85 | 327 | 640 |
+| Bajar una comunidad de 200 | 69 | 301 | 361 | 924 |
+| Bajar una comunidad de 4,000 | 967 | 3,900 | 2,957 | 3,222 |
+| Buscar «Hernández» | 4,159 | 4,219 | 1,046 | 1,289 |
+| Seguimiento, médico | 125 | 245 | 401 | 615 |
+| Unir dos fichas | 43 | 96 | 599 | 981 |
+| Resumen | 2,040 | 2,230 | 16,811 | 32,200 |
+| Bitácora de una paciente | 1,412 | 1,696 | 12,678 | 15,146 |
+
+La meta era un p95 de 300 ms. Sola la cumplen las rutas de una ficha; con 20 teléfonos subiendo sin parar, casi ninguna. El límite es el procesador de la API, que atiende todo en un solo proceso: el script de Valkey que más tardó fue de 41 ms.
+
+**Lo que todavía tumba la API con 256 MB:** que coordinación pida todas las pacientes (75 MB de respuesta) mientras suben 20 teléfonos, y preguntarle al asistente. La del asistente se vio con toda la bitácora fechada el mismo día, que es peor que lo normal; falta repetirla con fechas repartidas y con más memoria.
+
+**Lo que se pierde.** Se mató la API ocho veces y Valkey otras ocho, con lotes, uniones y conflictos entrando y la red cortada a media respuesta. Con `always` y con `everysec`, todo lo confirmado quedó, una sola vez y nada a medias. La diferencia sale si se apaga la máquina, y eso no se probó: `always` no pierde lo confirmado y `everysec` puede perder cerca de un segundo, que el teléfono ya borró de su cola. `always` costó unos 2 ms por escritura; los lotes de 200 tardaron lo mismo. Con la memoria llena, la API contesta 500, no guarda nada y sigue leyendo. Estas pruebas se hicieron con 6,000 pacientes, no con la base llena.
+
+**Cuándo ya no basta:** la memoria pasa del 75% de `maxmemory`, un script pasa de 50 ms en `SLOWLOG`, o el resumen tarda más de lo que coordinación acepta esperar.
+
+Para repetirlo, desde `api/` y en una base vacía. Llena la base, dice qué ocupa, mide y prueba los desastres:
+
+```bash
+export VALKEY_URL=redis://127.0.0.1:6418
+pnpm carga:generar && pnpm carga:memoria && pnpm carga:medir
+pnpm caidas --llena --contenedor <el de ese Valkey>
+```
+
 ## Antes de guardar datos reales
 
 - Un simulacro de restauración en la máquina de verdad, con una persona siguiendo estos pasos. La ida y vuelta la prueba un script, no se ha hecho en AWS.
