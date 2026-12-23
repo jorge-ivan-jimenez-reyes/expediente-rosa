@@ -151,7 +151,7 @@ fun JornadaPantalla(modelo: JornadaModelo, contexto: Contexto, haySenal: Boolean
                 }
             }
             Pendientes(cola, contexto, sync, haySenal, abrir, modelo::sincronizar)
-            if (contexto.porAvisar.isNotEmpty()) PorConfirmar(contexto.porAvisar, contexto.pacientePorConfirmar, contexto.avisosPorComprobar, nombres, buscada, modelo::buscar) { modelo.enterado(contexto.porAvisar) }
+            if (contexto.porAvisar.isNotEmpty()) PorConfirmar(contexto.porAvisar, contexto.pacientePorConfirmar, contexto.avisosPorComprobar, nombres, buscada, modelo::buscar) { modelo.enterado(contexto.porAvisar - contexto.avisosPorComprobar) }
             Preparar(contexto, preparar, haySenal, modelo::bajar)
             Tarjeta(Modifier.widthIn(max = ANCHO)) {
                 Seccion("Cuenta")
@@ -241,7 +241,7 @@ private fun PorConfirmar(
     )
     if (estudios.any { it !in pacientes && it !in porComprobar }) Nota("De lo que se subió con una versión anterior de la app no se sabe de qué paciente es: pregunta en coordinación.")
     Text("Avisa a coordinación o a quien los capturó.", style = Letra.cuerpo)
-    BotonSecundario("Entendido", enterado, Modifier.fillMaxWidth())
+    if (enDuda < estudios.size) BotonSecundario("Entendido", enterado, Modifier.fillMaxWidth()) // el que está en duda se queda hasta saber de quién es
 }
 
 private fun faltaron(cuantas: Int) = "${cuantos(cuantas, "paciente no se pudo bajar y no está", "pacientes no se pudieron bajar y no están")} en este teléfono"

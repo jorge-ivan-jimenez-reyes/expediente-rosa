@@ -344,6 +344,12 @@ class PantallasTest {
         c.onNodeWithText("Buscar a la paciente").assertDoesNotExist()
         c.onNodeWithText("versión anterior de la app", substring = true).assertDoesNotExist()
         captura("23-aviso-por-comprobar")
+        // Nadie puede darse por enterado de algo que todavía no se sabe de quién es.
+        c.onNode(hasText("Entendido") and hasClickAction()).assertDoesNotExist()
+        enBase { app.telefono.almacen.escribir(Ajuste.PACIENTE_POR_CONFIRMAR, mapOf("pap-1" to "ana")) }
+        esperar("Buscar a la paciente")
+        c.onNode(hasText("Entendido") and hasClickAction()).performScrollTo().performClick()
+        hasta("no se quitó") { c.onAllNodesWithText("se subió con una cuenta de enfermería", substring = true).fetchSemanticsNodes().isEmpty() }
     }
 
     @Test fun `el médico encuentra a la paciente desde el aviso aunque ya no esté en el teléfono`() {
@@ -444,10 +450,13 @@ class PantallasTest {
     }
 
     @Test fun `con algo apartado no dice que está al día`() {
+        servidor.enVezDe = { if (it.ruta == "/sync") 503 to "" else null } // al entrar ya se está mandando: que no se la lleve antes de dañarla
         entrar("enfermeria")
         runBlocking { app.telefono.capturar { alta(NuevaPaciente("Rosa", "Apartada", edad = "40", comunidad = "C"), ServidorFalso.ORGANIZACION, FIRMA) } }
         enBase { app.telefono.almacen.apply { eventos(EstadoEvento.PENDIENTE).last().let { reemplazar(it.llave, it.copy(json = "{")) } } }
-        runBlocking { app.telefono.ponerAlDia(); app.telefono.ponerAlDia() } // la segunda ya no lo intenta
+        runBlocking { app.telefono.ponerAlDia() } // espera a la vuelta que ya iba, que pudo leerla antes del daño
+        servidor.enVezDe = { null }
+        runBlocking { app.telefono.ponerAlDia() } // ya no lo intenta
         tocar("Jornada")
         esperar("El teléfono no lo puede leer")
         c.onNodeWithText("Todo al día").assertDoesNotExist()
