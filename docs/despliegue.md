@@ -175,9 +175,9 @@ El CI corre los dos en cada PR.
 
 ## Capacidad
 
-Medido el 23-dic-2026 en una laptop compartida, con datos ficticios: 60,000 pacientes, 80,000 estudios, 1,000 pares en la cola y 500 conflictos. Son cifras para comparar, no una promesa. **Las de tiempo y las de la API salieron de una versión anterior de estas herramientas, que tenía errores: hay que repetirlas** (ver «Qué no está medido»).
+Medido el 23-dic-2026 en una máquina de GitHub con 4 núcleos y nada más corriendo, con `pnpm carga:completa` y datos ficticios: 60,000 pacientes, 80,000 estudios, 1,000 pares en la cola, 500 conflictos y 352,000 renglones de bitácora. Valkey y la API corrieron como en producción, cada uno en su contenedor con límite y con el AOF en `always`. Es una sola corrida y no es la máquina de AWS: son cifras para comparar, no una promesa.
 
-**Memoria de Valkey.** Usó 613 MB, unos 10.7 KB por paciente. La mitad, 305 MB, son las firmas. **No cabe en los 512 MB de `valkey.conf`.** Al pasar del 75% de `maxmemory` ya hay que hacer algo, así que lo que cuenta es la columna de en medio:
+**Memoria de Valkey.** Usó 612 MB, unos 10.7 KB por paciente. La mitad son las firmas. **No cabe en los 512 MB de `valkey.conf`.** Al pasar del 75% de `maxmemory` ya hay que hacer algo, así que lo que cuenta es la columna de en medio:
 
 | `maxmemory` | Pacientes al 75% | Con la memoria agotada |
 |---|---|---|
@@ -191,36 +191,42 @@ Propuesta, sin aplicar todavía, porque cambia la máquina y el costo:
 | | Hoy | Para 60,000 pacientes | Qué la respalda |
 |---|---|---|---|
 | `maxmemory` | 512 MB | 1 GB | Con 613 MB queda al 60% |
-| `mem_limit` de Valkey | 1 GB | 2 GB | Nada todavía: falta medir cuánto pide al reescribir el AOF con teléfonos encima |
-| `mem_limit` de la API | 512 MB | 1 GB | Nada todavía: solo se probó limitando la memoria de JavaScript, no la del contenedor |
-| Máquina | t4g.small, 2 GB | 4 GB | Nada todavía: no se han probado juntos los dos servicios, el sistema y sus picos |
+| `mem_limit` de Valkey | 1 GB | 2 GB | Al reescribir el AOF con 20 teléfonos encima llegó a 902 MB, 1,053 con la caché de disco |
+| `mem_limit` de la API | 512 MB | 512 MB, igual | Lo más que usó fueron 326 MB con 20 teléfonos, y 384 en el peor caso del asistente |
+| Máquina | t4g.small, 2 GB | 4 GB | Los picos de los dos suman más de 1.4 GB, sin contar el sistema ni los respaldos |
 
 Comprimir la firma antes de cifrarla la bajó de unos 4,140 a 1,435 caracteres en una muestra. No está hecho: una versión anterior de la API no podría leerlas, y eso impide regresar.
 
-**Tiempos**, en milisegundos, con 256 MB para JavaScript y Valkey sin disco. Otros procesos usaban la laptop, con carga de 11 a 38 en 10 núcleos, así que hay ruido: «Hernández» salió más lenta sola que con teléfonos, con 3 muestras. Con tan pocas, el p95 es simplemente la más lenta:
+**Tiempos**, en milisegundos, con la API en 512 MB. Donde hay menos de 20 muestras, el p95 es simplemente la más lenta:
 
 | Ruta | Sola, p50 | Sola, p95 | Con 20 teléfonos, p50 | Con 20 teléfonos, p95 |
 |---|---|---|---|---|
-| Abrir una ficha | 35 | 85 | 327 | 640 |
-| Bajar una comunidad de 200 | 69 | 301 | 361 | 924 |
-| Bajar una comunidad de 4,000 | 967 | 3,900 | 2,957 | 3,222 |
-| Buscar «Hernández» | 4,159 | 4,219 | 1,046 | 1,289 |
-| Seguimiento, médico | 125 | 245 | 401 | 615 |
-| Unir dos fichas | 43 | 96 | 599 | 981 |
-| Resumen | 2,040 | 2,230 | 16,811 | 32,200 |
-| Bitácora de una paciente | 1,412 | 1,696 | 12,678 | 15,146 |
+| Abrir una ficha | 2 | 4 | 592 | 706 |
+| Buscar | 81 | 172 | 1,264 | 1,801 |
+| Buscar «Hernández» | 215 | 417 | 2,522 | 3,207 |
+| Bajar una comunidad de 200 | 28 | 314 | 765 | 1,431 |
+| Bajar una comunidad de 4,000 | 429 | 536 | 5,012 | 7,142 |
+| Seguimiento, médico | 176 | 196 | 3,034 | 3,119 |
+| Seguimiento, enfermería | 1,205 | 1,359 | 21,005 | 24,027 |
+| Estudios incompletos | 1,136 | 1,172 | 24,284 | 31,674 |
+| Unir dos fichas | 82 | 182 | 1,532 | 2,421 |
+| Resumen | 3,228 | 3,271 | 24,063 | 24,519 |
+| Bitácora de una paciente | 3,370 | 3,416 | 34,027 | 37,848 |
+| Asistente | 6,256 | 6,372 | 35,607 | 36,982 |
 
-La lista de seguimiento de esa base era mucho más larga que la de una organización que sí atiende: el generador creía haber atendido lo viejo y no lo hacía. Los eventos que se decían subidos por los teléfonos contaban también los rechazados.
+La meta era un p95 de 300 ms. Sola la cumplen casi todas las rutas de una ficha. Las que recorren a todas las pacientes, no: seguimiento de enfermería sin elegir comunidad, incompletos, resumen, bitácora de una paciente y asistente.
 
-La meta era un p95 de 300 ms. Sola la cumplen las rutas de una ficha; con 20 teléfonos subiendo sin parar, casi ninguna. El límite es el procesador de la API, que atiende todo en un solo proceso: el script de Valkey que más tardó fue de 41 ms.
+«Con 20 teléfonos» es el peor caso: suben sin parar durante toda la medición. La API aplicó unos 47 eventos por segundo, así que un día de 20 teléfonos con 100 eventos cada uno entra en menos de un minuto. El límite es el procesador de la API, que atiende todo en un solo proceso; lo que más detuvo a Valkey fueron 43 ms. Darle 1 GB en vez de 512 MB no cambió eso.
 
-El primer arranque con esa base contesta de inmediato y tardó 90 s en terminar de poner los datos al día; los siguientes, menos de un segundo.
+**Con esa base y los 20 subiendo a la vez, un lote de 200 tardó 83 segundos.** Las apps mandan 100 y esperan 30 segundos, 45 en la web: por la cuenta, varios envíos se cortarían de su lado. El servidor termina el lote de todos modos y al reintentar salen como repetidos, así que nada se pierde ni se duplica, pero tarda más y gasta de más. No está probado con las apps.
 
-**El asistente** puede tumbar la API: lee a todas las pacientes y toda la bitácora del día. Se cayó con 256 MB para JavaScript y la bitácora de tres años fechada el mismo día, que es su peor caso y no el normal. El generador ahora reparte la bitácora en los tres años; el peor caso se reproduce con `pnpm carga:generar --bitacora-hoy`. La medición completa prueba los dos.
+Con 2,000 pacientes y los mismos 20 teléfonos, el seguimiento y los incompletos quedaron por debajo de 0.8 segundos.
 
-**Lo que se pierde.** Todo esto se probó con 2,000 pacientes inventadas; con la base llena, todavía no. Se comparó el contenido completo de cada ficha antes y después: resultado, clasificación, nota, visitas, firmas, seguimiento, índices, decisión y bitácora.
+El primer arranque con la base llena tardó 55 segundos en poner los datos al día; los siguientes, medio segundo.
 
-- **Caídas.** En una máquina de GitHub, con cuatro semillas por caso y en cada una seis muertes de la API, seis de Valkey y respuestas cortadas a la mitad:
+**Lo que se pierde.** Se comparó el contenido completo de cada ficha antes y después: resultado, clasificación, nota, visitas, firmas, seguimiento, índices, decisión y bitácora.
+
+- **Caídas.** Con la base llena, 82,712 pacientes, diez muertes de la API y diez de Valkey en `always`: nada perdido. Con 2,000 pacientes, cuatro semillas por caso y en cada una seis muertes de la API, seis de Valkey y respuestas cortadas a la mitad:
 
   | Modo de Valkey | Disco normal | Disco frenado a 2 MB/s y 100 escrituras por segundo |
   |---|---|---|
@@ -237,22 +243,17 @@ El primer arranque con esa base contesta de inmediato y tardó 90 s en terminar 
 
 **Qué no está medido:**
 
-- Los tiempos y la memoria de la API con 60,000 pacientes, dentro de un contenedor con su límite completo y con el AOF encendido.
-- El pico de Valkey al reescribir el AOF con esa base y teléfonos subiendo.
-- Los desastres con la base llena.
 - Un corte de luz. Matar el proceso no es apagar la máquina.
 - Las apps de iPhone y Android recuperándose de un respaldo: se probó con un teléfono simulado que cumple el contrato.
 - La máquina de AWS.
 
-Un solo comando, desde `api/`, está hecho para medir los tres primeros puntos de esa lista: genera la base, la mide sola y con 20 teléfonos con la API en 512 MB y en 1 GB, la tumba, deja un resumen y borra sus contenedores. Usa un Valkey propio y no descarga imágenes:
+Un solo comando, desde `api/`, repite toda la medición: genera la base, la mide sola y con 20 teléfonos con la API en 512 MB y en 1 GB, la tumba, deja un resumen y borra sus contenedores. Usa un Valkey propio y no descarga imágenes:
 
 ```bash
 pnpm carga:completa
 ```
 
-El ensayo chico ya corrió completo, con `always` y con `everysec`, en unos 3 minutos. El de 60,000, todavía no.
-
-Antes de empezar revisa que haya disco (calcula 4 GB libres para 60,000 pacientes; es una estimación) y espera a que la máquina se desocupe. Calcula entre 45 y 90 minutos, también sin medir. Con `--pacientes 2000 --memorias 512 --segundos 2 --caidas 4` es el ensayo chico. Sale con error si algo no cuadra, y `resumen.md` dice qué.
+Antes de empezar revisa que haya disco, unos 4 GB libres para 60,000 pacientes, y espera a que la máquina se desocupe. Tardó 45 minutos. Con `--pacientes 2000 --memorias 512 --segundos 2 --caidas 4` es el ensayo chico, de unos 3 minutos. Sale con error si algo no cuadra, y `resumen.md` dice qué.
 
 Por partes, en una base vacía. `carga:generar` se niega si la base tiene cualquier cosa, y los demás si no la creó él; las contraseñas y la llave son nuevas en cada corrida:
 
