@@ -1,7 +1,7 @@
 // Cuánto tarda cada ruta que usa una persona, sola y con teléfonos subiendo lotes a la vez, sobre la base
 // que dejó `pnpm carga:generar`. También cuánto detiene a los demás el script más lento de Valkey.
 //
-//   VALKEY_URL=redis://127.0.0.1:6418 pnpm carga:medir [--telefonos 20] [--solo] [--rutas resumen,buscar] [--memoria 256] [--api otra/src/index.ts]
+//   VALKEY_URL=redis://127.0.0.1:6418 pnpm carga:medir [--telefonos 20] [--solo] [--rutas resumen,buscar] [--memoria 256] [--segundos 12] [--api otra/src/index.ts]
 //
 // Con la máquina ocupada una latencia no dice nada. Por eso cada corrida anota la carga y `espera` (cuánto más
 // de lo debido tarda un cálculo fijo: 1 es una máquina libre), y cada ruta, el procesador que gastó, que no
@@ -19,6 +19,7 @@ const arg = (n: string) => { const i = process.argv.indexOf(`--${n}`); return i 
 const URL_BASE = process.env.VALKEY_URL, PUERTO = Number(process.env.PORT ?? 8818), API = `http://127.0.0.1:${PUERTO}/api`;
 if (!URL_BASE) { console.error('Falta VALKEY_URL: la base que llenó `pnpm carga:generar`.'); process.exit(2); }
 const HEAP = Number(arg('memoria') ?? 256); // MB de Node: lo que le toca en un contenedor de 512
+const SEGUNDOS = Number(arg('segundos') ?? 12); // lo más que se le dedica a cada ruta
 const db = new Valkey(URL_BASE);
 
 const cuantil = (xs: number[], q: number) => [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.ceil(xs.length * q) - 1)];
@@ -181,13 +182,13 @@ console.log(`arranque: contesta en ${arranque.atiendeMs} ms, lista en ${arranque
 try {
   await entrar();
   await db.config('SET', 'slowlog-log-slower-than', '1000'); await db.config('SET', 'slowlog-max-len', '10000'); await db.call('SLOWLOG', 'RESET');
-  await medirRutas('Sola', 12);
+  await medirRutas('Sola', SEGUNDOS);
   await lentos();
   if (!process.argv.includes('--solo')) {
     await db.call('SLOWLOG', 'RESET');
     const n = Number(arg('telefonos') ?? 20), parar = telefonos(n);
     await dormir(1000);
-    await medirRutas(`Con ${n} teléfonos subiendo`, 12, 40);
+    await medirRutas(`Con ${n} teléfonos subiendo`, SEGUNDOS, 40);
     await parar();
     await lentos();
   }

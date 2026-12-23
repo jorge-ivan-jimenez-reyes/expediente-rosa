@@ -1962,12 +1962,13 @@ app.get('/jornadas', solo(...TODOS), async (c) => {
   const quiero = new Set(jornadas.map((j) => claveComunidad(j.comunidad)));
   const enSeguimiento = new Set(await valkey.zrange(K.seguimiento, 0, -1));
   const previas = new Map<string, number>(), pendientes = new Map<string, number>();
-  for await (const x of expedientes(await valkey.sunion(...[...quiero].map(K.comunidad)))) {
-    const k = claveComunidad(x.p.comunidad);
-    if (!quiero.has(k)) continue;
-    previas.set(k, (previas.get(k) ?? 0) + 1);
-    const n = x.estudios.filter((e) => estaPendiente(c.get('cuenta').rol, e, enSeguimiento.has(e.id))).length;
-    pendientes.set(k, (pendientes.get(k) ?? 0) + n);
+  for (const comunidad of quiero) for (const lote of enLotes(await valkey.smembers(K.comunidad(comunidad)), 500)) {
+    const [fichas, estudios] = await Promise.all([
+      leerJuntas<(string | null)[]>(lote, (id) => ['hmget', K.paciente(id), 'id', 'fusionadaEn']), leerJuntas<string[]>(lote, (id) => ['lrange', K.estudios(id), 0, -1])]);
+    const suyos = estudios.filter((_, i) => fichas[i][0] && !fichas[i][1]);
+    const n = suyos.flat().filter((s) => { const e = conEtapa(JSON.parse(s) as TEstudioGuardado); return estaPendiente(c.get('cuenta').rol, e, enSeguimiento.has(e.id)); }).length;
+    previas.set(comunidad, (previas.get(comunidad) ?? 0) + suyos.length);
+    pendientes.set(comunidad, (pendientes.get(comunidad) ?? 0) + n);
   }
   return c.json(jornadas.map((j) => ({ ...j, pacientesPrevias: previas.get(claveComunidad(j.comunidad)) ?? 0, estudiosPendientes: pendientes.get(claveComunidad(j.comunidad)) ?? 0 })));
 });
