@@ -312,10 +312,10 @@ describe('revocar sesiones', () => {
   it('el tablero en vivo manda todos los mensajes de una ráfaga, en orden', async () => {
     const { token } = await cuenta('coordinacion');
     const ctrl = new AbortController();
-    const r = await raiz.request('/api/jornada/Tuxpan/en-vivo', conToken(token, { signal: ctrl.signal }));
+    const r = await raiz.request('/api/jornada/Rafaga/en-vivo', conToken(token, { signal: ctrl.signal }));
     const lector = r.body!.getReader();
     await lector.read(); // la foto inicial
-    await Promise.all([1, 2, 3].map((n) => valkey.publish('canal:jornada:tuxpan', JSON.stringify({ tipo: 'alta', n }))));
+    await Promise.all([1, 2, 3].map((n) => valkey.publish('canal:jornada:rafaga', JSON.stringify({ tipo: 'alta', n }))));
     let texto = '';
     while ((texto.match(/event: alta/g) ?? []).length < 3) texto += new TextDecoder().decode((await lector.read()).value);
     ctrl.abort();
@@ -354,11 +354,11 @@ describe('revocar sesiones', () => {
   it('el tablero en vivo se corta al revocar, sin mandar lo que llegue después', async () => {
     const { login, token } = await cuenta('coordinacion');
     const ctrl = new AbortController();
-    const r = await raiz.request('/api/jornada/Tuxpan/en-vivo', conToken(token, { signal: ctrl.signal }));
+    const r = await raiz.request('/api/jornada/Renueva/en-vivo', conToken(token, { signal: ctrl.signal }));
     const lector = r.body!.getReader();
     expect(new TextDecoder().decode((await lector.read()).value)).toContain('event: estado');
     await cerrarSesiones(valkey, login);
-    await valkey.publish('canal:jornada:tuxpan', JSON.stringify({ tipo: 'alta' }));
+    await valkey.publish('canal:jornada:renueva', JSON.stringify({ tipo: 'alta' }));
     const siguiente = await lector.read();
     ctrl.abort();
     expect(siguiente.done).toBe(true);

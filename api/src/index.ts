@@ -1154,9 +1154,9 @@ app.post('/sync', solo(...BRIGADA), async (c) => {
 // para poder reconocerlas sin señal.
 app.get('/pacientes', solo(...BRIGADA), etag(), async (c) => {
   const comunidad = c.req.query('comunidad')?.trim();
-  // Todas las comunidades de un golpe, solo coordinación: un teléfono de brigada baja la de su jornada.
-  if (!comunidad && c.get('cuenta').rol !== 'coordinacion') return c.json({ error: 'Elige una comunidad para bajar a sus pacientes.' }, 400);
-  const ids = comunidad ? await valkey.smembers(K.comunidad(comunidad)) : await valkey.smembers(K.todas);
+  // Todas de un golpe, nadie: con 60,000 son 75 MB y tumban la API. Las cifras del panel salen de /resumen.
+  if (!comunidad) return c.json({ error: 'Elige una comunidad para bajar a sus pacientes.' }, 400);
+  const ids = await valkey.smembers(K.comunidad(comunidad));
   const pacientes = [];
   for (const id of ids) {
     const p = await leerPaciente(id);

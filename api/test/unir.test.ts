@@ -699,7 +699,7 @@ describe('GET /decisiones', () => {
     expect(hechas.length).toBeGreaterThan(0);
     expect(pares(await lista()).map((x: string[]) => x.join()).sort()).toEqual(hechas.map(([x, y]) => ['unir', x.id, y.id].join()).sort());
     for (const [x, y] of hechas) expect((await ficha(y)).fusionadaEn).toBe(x.id);
-    const vivas = await get('/api/pacientes');
+    const vivas = (await Promise.all([...new Set(fichas.map((f: any) => f.comunidad.toLowerCase()))].map((x) => get(`/api/pacientes?comunidad=${encodeURIComponent(x as string)}`)))).flat();
     expect(vivas).toHaveLength(fichas.length - hechas.length);
     const estudios = vivas.flatMap((p: any) => p.estudios), visitas = vivas.flatMap((p: any) => p.visitas);
     expect(ids(estudios).sort()).toEqual(ids(es).sort());
@@ -891,7 +891,6 @@ it('una ficha unida no sale en ninguna lista, tampoco si se unió antes de este 
   await otro.hset(`paciente:${vieja.id}`, 'fusionadaEn', a.id); // antes, unir la dejaba en los índices
   await unir(a, b);
   expect((await post('/api/jornadas', { comunidad: 'Tuxpan', estado: 'Jalisco', fecha: new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' }).format(new Date()) })).status).toBe(201);
-  expect(ids(await get('/api/pacientes'))).toEqual([a.id]);
   expect(ids(await get('/api/pacientes?comunidad=tuxpan'))).toEqual([a.id]);
   await vi.waitFor(async () => { // con valkey-search, el índice se llena en segundo plano
     const buscar = await get(`/api/buscar?${new URLSearchParams({ nombre: 'Lupe', apellidoPaterno: 'Hernández', apellidoMaterno: 'Velázquez' })}`);

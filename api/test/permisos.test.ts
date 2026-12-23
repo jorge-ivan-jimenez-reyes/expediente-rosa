@@ -190,15 +190,14 @@ describe('enfermería', () => {
 });
 
 describe('las demás cuentas', () => {
-  it('bajar pacientes pide una comunidad, salvo a coordinación', async () => {
+  it('bajar pacientes pide una comunidad, también a coordinación', async () => {
     await sync(coord, alta(paciente()), alta(paciente({ nombre: 'Rosario', apellidoPaterno: 'Luna', comunidad: 'Naupan' })));
     for (const q of ['', '?comunidad=', '?comunidad=%20%20']) {
-      for (const como of [enfermera, medico]) {
+      for (const como of [enfermera, medico, coord]) {
         const r = await como.request(`/api/pacientes${q}`);
         expect(r.status).toBe(400);
         expect(await r.json()).toEqual({ error: 'Elige una comunidad para bajar a sus pacientes.' });
       }
-      expect(await get(coord, `/api/pacientes${q}`)).toHaveLength(2);
     }
     expect(await get(medico, '/api/pacientes?comunidad=naupan')).toHaveLength(1);
   });
