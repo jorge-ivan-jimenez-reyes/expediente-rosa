@@ -15,7 +15,7 @@ vi.setConfig({ testTimeout: 30_000 }); // scrypt es lento a propósito y el CI t
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_SESION ?? 'redis://localhost:6379/11';
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
 
-const { default: raiz, valkey, cerrar } = await import('../src/index');
+const { default: raiz, valkey, cerrar, identidad } = await import('../src/index');
 const { crearUsuario, darDeBaja, cerrarSesiones, origenDe, llaveSesion, DIAS_SESION, MAX_INTENTOS, MAX_ORIGEN, MAX_RED, MAX_CUENTA, MAX_GLOBAL } = await import('../src/sesion');
 
 const json = (body: object) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -194,6 +194,24 @@ describe('cuerpos', () => {
     expect(leidos).toBeLessThanOrEqual(4);
   });
 
+  it('una firma del tamaño máximo cabe en /sync; un lote que no cabe da 413 y partido entra', async () => {
+    const { token } = await cuenta('enfermeria');
+    const p = randomUUID();
+    const alta = { llave: randomUUID(), tipo: 'alta', paciente: { id: p, folio: 'F-1', nombre: 'Firma', apellidoPaterno: 'Ficticia', comunidad: 'Tuxpan', consentimiento: '2026-12-01', creadaPor: 'e', creada: '2026-12-01' } };
+    // Lo más largo que escribe JSON.stringify para un número entre 0 y 1.
+    const punto = [1.2345678901234567e-7, 1.2345678901234567e-7];
+    const firmado = () => ({ llave: randomUUID(), tipo: 'consentimiento', consentimiento: {
+      id: randomUUID(), pacienteId: p, version: 'demo-1', huellaTexto: 'a'.repeat(64), aceptado: '2026-12-01', registradoPor: 'e',
+      firma: { metodo: 'dedo', trazos: Array.from({ length: 200 }, () => Array(25).fill(punto)) } } });
+    const mandar = (eventos: object[]) => raiz.request('/api/sync', conToken(token, json({ protocolo: 1, dispositivo: 'ios-1', eventos })));
+    expect(JSON.stringify(firmado()).length).toBeLessThan(250_000);
+    const ocho = Array.from({ length: 8 }, firmado);
+    const r = await mandar([alta, ...ocho]);
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as any).resultados.map((x: any) => x.estado)).toEqual(Array(9).fill('aplicado'));
+    expect((await mandar(Array.from({ length: 9 }, firmado))).status).toBe(413);
+  });
+
   it('las demás rutas no aceptan más de 16 KB', async () => {
     const { token } = await cuenta('coordinacion');
     expect((await mandarEnTrozos('/api/asistente', 5, token)).r.status).toBe(413);
@@ -315,6 +333,80 @@ describe('revocar sesiones', () => {
     const siguiente = await lector.read();
     ctrl.abort();
     expect(siguiente.done).toBe(true);
+  });
+});
+
+describe('cuenta suspendida (un respaldo restaurado)', () => {
+  const comando = (...args: string[]) => promisify(execFile)('node_modules/.bin/tsx', ['scripts/usuario.ts', ...args], { env: process.env });
+  const suspender = (login: string) => valkey.hset(`usuario:${login}`, 'suspendida', '2026-12-23T10:00:00Z');
+  beforeEach(async () => { await valkey.flushdb(); });
+
+  it('no entra ni usa un token, aunque la contraseña y la generación sean las buenas', async () => {
+    const { login, token } = await cuenta('medico');
+    await suspender(login);
+    expect((await raiz.request('/api/sesion', conToken(token))).status).toBe(401);
+    expect((await entrar(login, CLAVE)).status).toBe(401);
+    expect(await valkey.keys('sesion:*')).toEqual([]);
+  });
+
+  it('se reactiva una por una; el token de antes no revive y la contraseña sí sirve', async () => {
+    const { login, token } = await cuenta('medico'), otra = await cuenta('enfermeria');
+    await suspender(login); await suspender(otra.login);
+    await comando('reactivar', login);
+    expect((await raiz.request('/api/sesion', conToken(token))).status).toBe(401);
+    expect((await entrar(login, CLAVE)).status).toBe(200);
+    expect((await entrar(otra.login, CLAVE)).status).toBe(401);
+    await expect(comando('reactivar', login)).rejects.toMatchObject({ code: 1 }); // ya estaba activa
+  });
+
+  it('todas a la vez, solo con el código de la lista que se acaba de ver', async () => {
+    const a = await cuenta('medico'), b = await cuenta('enfermeria'), activa = await cuenta('coordinacion');
+    await suspender(a.login); await suspender(b.login);
+    await expect(comando('reactivar', '--todas')).rejects.toMatchObject({ code: 1 });
+    const { stdout } = await comando('lista');
+    for (const x of [a, b]) expect(stdout).toMatch(new RegExp(`${x.login}.*SUSPENDIDA`));
+    expect(stdout).toMatch(new RegExp(`${activa.login}.*activa`));
+    const codigo = stdout.match(/--todas (\w+)/)![1];
+    await darDeBaja(valkey, b.login); // la lista ya no es la que se vio
+    await expect(comando('reactivar', '--todas', codigo)).rejects.toMatchObject({ code: 1 });
+    expect((await entrar(a.login, CLAVE)).status).toBe(401);
+    await comando('reactivar', '--todas', (await comando('lista')).stdout.match(/--todas (\w+)/)![1]);
+    expect((await entrar(a.login, CLAVE)).status).toBe(200);
+    expect((await entrar(b.login, CLAVE)).status).toBe(401);
+  });
+
+  it('un alta nueva también la reactiva, con otra contraseña', async () => {
+    const { login } = await cuenta('medico');
+    await suspender(login);
+    await crearUsuario(valkey, { login, rol: 'medico', nombre: 'Prueba', contrasena: 'otra-contrasena-larga' });
+    expect((await entrar(login, CLAVE)).status).toBe(401);
+    expect((await entrar(login, 'otra-contrasena-larga')).status).toBe(200);
+  });
+});
+
+describe('otro proveedor de identidad', () => {
+  const propio = identidad.loginDe;
+  afterEach(() => { identidad.loginDe = propio; });
+
+  it('solo dice quién es: rol, permisos y bitácora salen de la cuenta local', async () => {
+    const jefa = await cuenta('coordinacion', 'Jefa Local'), enfermera = await cuenta('enfermeria');
+    identidad.loginDe = async (token) => ({ 'oidc-jefa': jefa.login, 'oidc-enfermera': enfermera.login, 'oidc-extrana': 'sin-cuenta-aqui' })[token] ?? null;
+    const pedir = (token: string, ruta: string, init?: RequestInit) => raiz.request(ruta, conToken(token, init));
+
+    expect(await (await pedir('oidc-jefa', '/api/sesion')).json()).toEqual({ login: jefa.login, rol: 'coordinacion', nombre: 'Jefa Local' });
+    expect((await pedir('oidc-jefa', '/api/bitacora')).status).toBe(200);
+    expect((await pedir('oidc-enfermera', '/api/bitacora')).status).toBe(403);
+    expect((await pedir('oidc-extrana', '/api/sesion')).status).toBe(401); // sin cuenta local no entra
+    expect((await pedir(jefa.token, '/api/sesion')).status).toBe(401); // el token propio ya no es de nadie
+
+    expect((await pedir('oidc-jefa', '/api/jornadas', json({ comunidad: 'Tuxpan', estado: 'Puebla', fecha: '2027-01-10', autor: 'Otra persona' }))).status).toBe(201);
+    const [fila] = await (await pedir('oidc-jefa', '/api/bitacora?limite=1')).json() as { tipo: string; autor: string; login: string }[];
+    expect(fila).toMatchObject({ tipo: 'jornada-programada', autor: 'Jefa Local', login: jefa.login });
+
+    await valkey.hset(`usuario:${jefa.login}`, 'rol', 'enfermeria'); // cambia aquí, no en el proveedor
+    expect((await pedir('oidc-jefa', '/api/bitacora')).status).toBe(403);
+    await valkey.hset(`usuario:${jefa.login}`, 'suspendida', 'x');
+    expect((await pedir('oidc-jefa', '/api/sesion')).status).toBe(401);
   });
 });
 

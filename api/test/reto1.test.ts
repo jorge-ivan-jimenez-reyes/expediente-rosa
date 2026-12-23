@@ -1,6 +1,6 @@
 // Reto 1 (definición oficial de EIRA): visitas, campos clínicos, actualizaciones
 // con versión y conflictos, y bitácora. Valkey real en la DB 14 (se limpia).
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { comoRol } from './ayuda';
 
@@ -10,6 +10,7 @@ process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
 const { default: raiz, valkey, cerrar } = await import('../src/index');
 const app = comoRol(raiz, valkey, 'coordinacion', 'coord-2');
 const { llavesBloque } = await import('../src/coincidencias');
+const { hoy } = await import('../src/edad');
 
 const DIA = 24 * 60 * 60 * 1000;
 const paciente = (o: Record<string, unknown>) => ({
@@ -85,7 +86,7 @@ describe('campos clínicos del formato de EIRA', () => {
     await sync([alta(p), est(e4), est(e3), est(e1)]);
 
     const exp = await get(`/api/pacientes/${p.id}`);
-    expect(exp).toMatchObject({ entidadNacimiento: 'Puebla', idEira: 'EIRA-00123' });
+    expect(exp).toMatchObject({ entidadNacimiento: 'Puebla', idExterno: 'EIRA-00123' });
     expect(exp.estudios.find((e: any) => e.id === e4.id)).toMatchObject({ clasificacion: 'BI-RADS 4', conducta: 'referencia' });
 
     const seg = await get('/api/seguimiento?comunidad=ahuacatlan');
@@ -111,10 +112,65 @@ describe('campos clínicos del formato de EIRA', () => {
     const rc = await sync([alta(c)]);
     const conA = rc.posiblesDuplicados.find((d: any) => d.con === a.id);
     expect(conA.razones).not.toContain('distinta entidad de nacimiento');
-    const cola = await get('/api/duplicados');
+    const { pares: cola } = await get('/api/duplicados');
     const par = cola.find((d: any) => [d.a.id, d.b.id].sort().join() === [a.id, b.id].sort().join());
     expect(par.puntaje).toBeCloseTo(0.9, 3);
     expect(par.razones).toContain('distinta entidad de nacimiento');
+  });
+});
+
+describe('edad con fecha', () => {
+  const v1 = async (eventos: object[]) => ((await (await post('/api/sync', { protocolo: 1, dispositivo: 'tel', eventos })).json()) as any).resultados;
+
+  it('si el teléfono no manda edadEn, es el día del alta; en una corrección, el de hoy', async () => {
+    const p = paciente({ nombre: 'Amalia', apellidoPaterno: 'Fechada', edad: 50, comunidad: 'Edades', creada: '2025-01-01T03:00:00Z' });
+    await sync([alta(p)]);
+    expect(await get(`/api/pacientes/${p.id}`)).toMatchObject({ edad: 50, edadEn: '2024-12-31' }); // en México todavía era 31
+    await sync([act({ pacienteId: p.id, campos: { edad: 53 }, versionBase: 1, autor: 'enf' })]);
+    expect(await get(`/api/pacientes/${p.id}`)).toMatchObject({ edad: 53, edadEn: hoy() });
+  });
+
+  it('la que manda el teléfono se respeta, y sin edad no se guarda sola', async () => {
+    const p = paciente({ nombre: 'Berta', apellidoPaterno: 'Fechada', edad: 50, edadEn: '2024-05-05', comunidad: 'Edades' }), q = paciente({ nombre: 'Carla', apellidoPaterno: 'Fechada', edadEn: '2024-05-05', comunidad: 'Edades' });
+    expect(await v1([alta(p), alta(q)])).toMatchObject([{ estado: 'aplicado' }, { estado: 'aplicado' }]);
+    expect(await get(`/api/pacientes/${p.id}`)).toMatchObject({ edad: 50, edadEn: '2024-05-05' });
+    expect(await get(`/api/pacientes/${q.id}`)).not.toHaveProperty('edadEn');
+    expect(await v1([act({ pacienteId: p.id, campos: { edadEn: '2026-01-01' }, versionBase: 1, autor: 'enf' })])).toMatchObject([{ estado: 'rechazado', motivo: 'dato-invalido:actualizacion.campos.edadEn' }]);
+  });
+
+  it('dos años después la misma señora se reconoce, al buscarla y al darla de alta', async () => {
+    const anio = new Date().getUTCFullYear();
+    const persona = { nombre: 'Dalia', apellidoPaterno: 'Zurita', apellidoMaterno: 'Fechada', comunidad: 'Edades' };
+    const antes = paciente({ ...persona, edad: 47, creada: `${anio}-02-01T12:00:00Z` });
+    await sync([alta(antes)]);
+    try {
+      vi.setSystemTime(new Date(`${anio + 2}-03-01T12:00:00Z`));
+      const { resultados } = await get(`/api/buscar?${new URLSearchParams({ ...persona, edad: '49' })}`);
+      expect(resultados.find((r: any) => r.paciente.id === antes.id)).toMatchObject({ puntaje: 1, posible: true });
+      const despues = paciente({ ...persona, edad: 49, creada: `${anio + 2}-03-01T12:00:00Z` });
+      expect((await sync([alta(despues)])).posiblesDuplicados).toMatchObject([{ con: antes.id, puntaje: 1 }]);
+    } finally { if (process.env.RELOJ) vi.setSystemTime(new Date(process.env.RELOJ)); else vi.useRealTimers(); }
+  });
+});
+
+describe('idEira pasó a idExterno', () => {
+  it('la app instalada lo sigue mandando con el nombre de antes, y recibe así sus conflictos', async () => {
+    const p = paciente({ nombre: 'Eva', apellidoPaterno: 'Externa', idEira: 'X-1', comunidad: 'Externas' });
+    await sync([alta(p)]);
+    const ficha = await get(`/api/pacientes/${p.id}`);
+    expect(ficha.idExterno).toBe('X-1');
+    expect(ficha).not.toHaveProperty('idEira');
+    const r = await sync([act({ pacienteId: p.id, campos: { idEira: 'X-2' }, versionBase: 7, autor: 'enf' })]);
+    expect(r.conflictos).toEqual([{ pacienteId: p.id, campos: ['idEira'] }]);
+    const cf = (await get('/api/conflictos')).find((x: any) => x.pacienteId === p.id);
+    expect(cf.campos).toEqual([{ campo: 'idExterno', propuesto: 'X-2', actual: 'X-1', alRecibir: 'X-1' }]);
+    expect((await post(`/api/conflictos/${cf.id}/resolver`, { decision: 'aceptar' })).status).toBe(200);
+    expect(await get(`/api/pacientes/${p.id}`)).toMatchObject({ idExterno: 'X-2' });
+  });
+
+  it('con protocolo 1 el nombre de antes se rechaza', async () => {
+    const r = await (await post('/api/sync', { protocolo: 1, dispositivo: 'tel', eventos: [act({ pacienteId: 'cualquiera', campos: { idEira: 'X' }, versionBase: 1, autor: 'e' })] })).json() as any;
+    expect(r.resultados[0]).toMatchObject({ estado: 'rechazado', motivo: 'campo-desconocido:idEira' });
   });
 });
 
@@ -125,7 +181,7 @@ describe('actualizaciones con versión y conflictos', () => {
     const r = await sync([act({ pacienteId: p.id, campos: { apellidoMaterno: 'Durán', idEira: 'EIRA-9' }, versionBase: 1, autor: 'enfermeria-3' })]);
     expect(r).toMatchObject({ aplicados: 1, conflictos: [] });
     const exp = await get(`/api/pacientes/${p.id}`);
-    expect(exp).toMatchObject({ version: 2, apellidoMaterno: 'Durán', idEira: 'EIRA-9', nombre: 'Ofelia', edad: 39 });
+    expect(exp).toMatchObject({ version: 2, apellidoMaterno: 'Durán', idExterno: 'EIRA-9', nombre: 'Ofelia', edad: 39 });
     // los índices siguen el cambio: ya está en el bloque del apellido materno nuevo
     // (se revisa el set directo: valkey-search solo indexa la DB 0 y esta prueba usa la 14)
     const bloqueAm = llavesBloque({ ...p, apellidoMaterno: 'Durán' }).find((b) => b.startsWith('am:'))!;
@@ -156,6 +212,8 @@ describe('actualizaciones con versión y conflictos', () => {
     expect(cf.campos).toEqual([
       { campo: 'edad', propuesto: 47, actual: 46, alRecibir: 46 },
       { campo: 'municipio', propuesto: 'Zihuateutla', actual: null, alRecibir: null },
+      // La edad va con su fecha. La app no la mandó: es la del día en que llegó.
+      { campo: 'edadEn', propuesto: hoy(), actual: hoy(), alRecibir: hoy() },
     ]);
     expect((await get('/api/estadisticas')).conflictosPendientes).toBeGreaterThanOrEqual(1);
 
@@ -187,6 +245,38 @@ describe('actualizaciones con versión y conflictos', () => {
   });
 });
 
+describe('conflictos cifrados', () => {
+  it('lo propuesto se guarda cifrado; con otra llave no tumba la lista ni se puede aceptar a ciegas', async () => {
+    const { reiniciarLlave } = await import('../src/cifrado');
+    const p = paciente({ nombre: 'Delia', apellidoPaterno: 'Nava', edad: 44, comunidad: 'Pantepec' }), e = estudio(p.id, { nota: 'primera' });
+    await sync([alta(p), est(e), est({ ...e, resultado: 'anormal', nota: 'masa espiculada' }), alta({ ...p, apellidoPaterno: 'Navarrete' })]);
+    const mios = async () => (await get('/api/conflictos')).filter((x: any) => x.pacienteId === p.id);
+    const cf = (await mios()).find((x: any) => x.tipo === 'estudio');
+    expect(cf).toMatchObject({ propuesto: { nota: 'masa espiculada' }, actual: { nota: 'primera' } });
+    for (const k of await valkey.keys('conflicto:*')) expect(JSON.stringify(await valkey.hgetall(k))).not.toMatch(/espiculada|anormal|Navarrete/);
+
+    const buena = process.env.CLAVE_DATOS;
+    process.env.CLAVE_DATOS = randomBytes(32).toString('base64'); reiniciarLlave();
+    try {
+      expect((await mios()).map((x: any) => [x.campos, x.propuesto])).toEqual([[[], null], [[], null]]);
+      for (const x of await mios()) expect((await post(`/api/conflictos/${x.id}/resolver`, { decision: 'aceptar' })).status).toBe(503);
+    } finally { process.env.CLAVE_DATOS = buena; reiniciarLlave(); }
+    expect(await mios()).toHaveLength(2);
+    expect((await post(`/api/conflictos/${cf.id}/resolver`, { decision: 'aceptar' })).status).toBe(200);
+    expect((await get(`/api/pacientes/${p.id}`)).estudios.map((x: any) => x.nota)).toEqual(['primera', 'masa espiculada']);
+  });
+
+  it('un conflicto guardado antes de este cambio se lee y se acepta igual', async () => {
+    const p = paciente({ nombre: 'Sara', apellidoPaterno: 'Luna', edad: 44, comunidad: 'Pantepec' }), id = randomUUID();
+    await sync([alta(p)]);
+    await valkey.hset(`conflicto:${id}`, { id, pacienteId: p.id, autor: 'enf', dispositivo: 'tel', versionBase: '3', versionActual: '1', motivo: 'version-distinta', propuesto: '{"edad":45}', actual: '{"edad":44}', creado: '2026-12-01T00:00:00.000Z' });
+    await valkey.zadd('conflictos', 1, id);
+    expect((await get('/api/conflictos'))[0]).toMatchObject({ id, tipo: 'correccion', versionBase: 3, campos: [{ campo: 'edad', propuesto: 45, actual: 44, alRecibir: 44 }] });
+    expect(await (await post(`/api/conflictos/${id}/resolver`, { decision: 'aceptar' })).json()).toEqual({ ok: true, version: 2 });
+    expect(await get(`/api/pacientes/${p.id}`)).toMatchObject({ edad: 45 });
+  });
+});
+
 describe('bitácora', () => {
   it('registra quién, qué, cuándo y de qué paciente, sin datos clínicos', async () => {
     const p = paciente({ nombre: 'Cecilia', apellidoPaterno: 'Arce', edad: 41, comunidad: 'Chignahuapan', creadaPor: 'enf-9' });
@@ -203,7 +293,7 @@ describe('bitácora', () => {
     expect(b.every((x: any) => x.pacienteId === p.id && x.autor && !Number.isNaN(Date.parse(x.cuando)))).toBe(true);
     expect(b.find((x: any) => x.tipo === 'alta')).toMatchObject({ autor: 'enf-9', dispositivo: 'iphone-bit' });
     expect(b.find((x: any) => x.tipo === 'estudio')).toMatchObject({ autor: 'med-4', estudioId: e.id, visitaId: v.id });
-    expect(b.find((x: any) => x.tipo === 'actualizacion')).toMatchObject({ campos: ['idEira'], version: 2 });
+    expect(b.find((x: any) => x.tipo === 'actualizacion')).toMatchObject({ campos: ['idExterno'], version: 2 });
     expect(b.find((x: any) => x.tipo === 'conflicto')).toMatchObject({ autor: 'enf-10', campos: ['edad'], conflictoId: cf.id });
     expect(b.find((x: any) => x.tipo === 'conflicto-rechazar')).toMatchObject({ autor: 'coord-2' });
     expect(b.find((x: any) => x.tipo === 'seguimiento-atendido')).toMatchObject({ autor: 'med-4', estudioId: e.id });

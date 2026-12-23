@@ -50,6 +50,10 @@
                     "minimum": 0,
                     "maximum": 120
                   },
+                  "edadEn": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+                  },
                   "comunidad": {
                     "type": "string",
                     "minLength": 1
@@ -67,6 +71,10 @@
                     "type": "string"
                   },
                   "entidadNacimiento": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "idExterno": {
                     "type": "string",
                     "minLength": 1
                   },
@@ -283,6 +291,10 @@
                         "minimum": 0,
                         "maximum": 120
                       },
+                      "edadEn": {
+                        "type": "string",
+                        "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+                      },
                       "comunidad": {
                         "type": "string",
                         "minLength": 1
@@ -291,6 +303,10 @@
                         "type": "string"
                       },
                       "entidadNacimiento": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "idExterno": {
                         "type": "string",
                         "minLength": 1
                       },
@@ -327,6 +343,11 @@
                       },
                       {
                         "required": [
+                          "edadEn"
+                        ]
+                      },
+                      {
+                        "required": [
                           "comunidad"
                         ]
                       },
@@ -342,10 +363,20 @@
                       },
                       {
                         "required": [
+                          "idExterno"
+                        ]
+                      },
+                      {
+                        "required": [
                           "idEira"
                         ]
                       }
-                    ]
+                    ],
+                    "dependentRequired": {
+                      "edadEn": [
+                        "edad"
+                      ]
+                    }
                   },
                   "versionBase": {
                     "type": "integer",

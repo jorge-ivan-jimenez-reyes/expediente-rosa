@@ -3,11 +3,12 @@
 // temporal, que solo existe en las pruebas que lo escriben.
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { armar, interpretar, revisar, usarModelo, LIMITE_CONTEXTO, type Fuente } from '../src/asistente';
 import { comoRol } from './ayuda';
+import { fuenteBanco, malas, MALAS_SUELTAS, PREGUNTAS as BANCO } from './banco-asistente';
 
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_ASISTENTE ?? 'redis://localhost:6379/10';
 const TMP = mkdtempSync(join(tmpdir(), 'asistente-'));
@@ -19,7 +20,7 @@ delete process.env.ASISTENTE_MODELO;
 // Un binario que sí existe, deja marca al correr y contesta lo que se le diga.
 function binarioFalso(respuesta: string) {
   writeFileSync(join(TMP, 'salida.json'), JSON.stringify({ respuesta }));
-  writeFileSync(BIN, `#!/bin/sh\ncat > /dev/null\ntouch '${MARCA}'\ncat '${join(TMP, 'salida.json')}'\n`, { mode: 0o755 });
+  writeFileSync(BIN, `#!/bin/sh\ncat > '${MARCA}'\ncat '${join(TMP, 'salida.json')}'\n`, { mode: 0o755 });
 }
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -336,6 +337,22 @@ describe('revisar lo que redacta el modelo', () => {
   });
 });
 
+describe('banco de casos', () => {
+  const f = fuenteBanco();
+  it.each(BANCO)('«$q»', ({ q, intencion, dice, calla }) => {
+    const a = armar(q, f);
+    expect(a.datos.intencion).toBe(intencion);
+    for (const x of dice) expect(a.sinModelo).toContain(x);
+    for (const x of calla ?? []) expect(a.sinModelo).not.toContain(x);
+    expect(revisar(a.sinModelo, a.sinModelo)).toEqual({ ok: true });
+  });
+  it('ninguna salida mala del modelo pasa', () => {
+    const casos = BANCO.flatMap(({ q }) => { const c = armar(q, f).sinModelo; return malas(c, f).map((m) => ({ ...m, calculada: c })); });
+    expect(casos.length).toBeGreaterThan(3000);
+    expect([...casos, ...MALAS_SUELTAS].filter((m) => revisar(m.texto, m.calculada).ok).map((m) => m.texto)).toEqual([]);
+  });
+});
+
 describe('activar el modelo', () => {
   it.each([undefined, '', '0', 'false', 'true', ' 1'])('ASISTENTE_MODELO=%j lo deja apagado, también al precalentar', async (valor) => {
     vi.stubEnv('ASISTENTE_MODELO', valor);
@@ -395,7 +412,7 @@ describe('POST /api/asistente', async () => {
     vi.stubEnv('ASISTENTE_MODELO', '1');
     binarioFalso('Hay 1 paciente con BI-RADS 4: T-001.');
     const d = await (await preguntar({ pregunta: PREGUNTA, autor: 'Ana (coordinación)' })).json() as any;
-    expect(existsSync(MARCA)).toBe(true);
+    expect(JSON.parse(readFileSync(MARCA, 'utf8')).organizacion).toBe('Fundación Ejemplo'); // el binario no trae escrita ninguna
     expect(Object.keys(d).sort()).toEqual(['datosUsados', 'motor', 'ms', 'respuesta']);
     expect(d).toMatchObject({ motor: 'apple', respuesta: 'Hay 1 paciente con BI-RADS 4: T-001.', ms: expect.any(Number) });
   });

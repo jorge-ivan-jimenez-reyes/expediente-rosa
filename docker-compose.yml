@@ -15,6 +15,7 @@ services:
       PORT: "8787"
       CLAVE_DATOS: ${CLAVE_DATOS:-}
       NODE_ENV: ${NODE_ENV:-development}
+      ORGANIZACION: ${ORGANIZACION:-}
       PROXY_CONFIANZA: ${PROXY_CONFIANZA:-}
     # Es una demo con contraseñas públicas: por defecto solo responde en esta máquina.
     # Para probar con un teléfono en la misma red: API_BIND=0.0.0.0 docker compose up -d

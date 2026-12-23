@@ -96,6 +96,7 @@ afterAll(async () => { await valkey.flushdb(); await cerrar(); });
 describe('enfermería', () => {
   it('ninguna ruta que puede abrir le manda datos clínicos', async () => {
     const { ana, pap, masto } = await sembrar();
+    expect((await coord.request('/api/duplicados/resolver', json({ a: ana.id, b: 'otra-ficha', decision: 'separar' }))).status).toBe(200);
     // Una por ruta que enfermería puede abrir: la petición y qué tiene que traer para que la prueba valga.
     const abiertas: Record<string, { ruta: string; init?: RequestInit; trae: (d: any) => unknown }> = {
       'GET /api/organizacion': { ruta: '/api/organizacion', trae: (d) => d.nombre },
@@ -105,6 +106,7 @@ describe('enfermería', () => {
       'POST /api/sync': { ruta: '/api/sync', init: json({ dispositivo: 'tel-1', eventos: [est(estudio(ana.id, AFIRMA)), alta(paciente())] }), trae: (d) => d.aplicados === 2 && d.posiblesDuplicados.length },
       'GET /api/pacientes': { ruta: '/api/pacientes?comunidad=Zozocolco', trae: (d) => d.some((p: any) => p.estudios.length === 4 && p.visitas.length === 1) },
       'GET /api/pacientes/:id': { ruta: `/api/pacientes/${ana.id}`, trae: (d) => d.estudios.length === 4 && d.visitas[0].motivo },
+      'GET /api/decisiones': { ruta: '/api/decisiones', trae: (d) => d.epoca && d.decisiones.length === 1 },
       'GET /api/seguimiento': { ruta: '/api/seguimiento', trae: (d) => d.length === 2 },
       'GET /api/jornada/:comunidad': { ruta: '/api/jornada/Zozocolco', trae: (d) => d.estudios === 4 },
       'GET /api/jornada/:comunidad/en-vivo': { ruta: '', trae: (d) => d.length === 2 },
@@ -290,6 +292,24 @@ describe('lo que afirma un teléfono', () => {
     }
   });
 
+  it('un conflicto de estudio no le cuenta nada a enfermería, y al aceptarlo valen las reglas de quien lo subió', async () => {
+    const p = paciente(), e = estudio(p.id), otro = { ...e, ...AFIRMA };
+    await sync(medico, alta(p), est(e));
+    const r = await enfermera.request('/api/sync', json({ protocolo: 1, dispositivo: 'tel', eventos: [est(otro)] }));
+    const { resultados } = await r.json() as any;
+    expect(resultados).toEqual([{ llave: expect.any(String), estado: 'conflicto', conflictoId: expect.any(String) }]);
+    const id = resultados[0].conflictoId;
+    for (const como of [enfermera, medico, patologa]) {
+      expect((await como.request('/api/conflictos')).status).toBe(403);
+      expect((await como.request(`/api/conflictos/${id}/resolver`, json({ decision: 'aceptar' }))).status).toBe(403);
+    }
+    expect((await coord.request(`/api/conflictos/${id}/resolver`, json({ decision: 'aceptar' }))).status).toBe(200);
+    // El resultado de un papanicolaou lo sigue poniendo patología.
+    expect(await unEstudio(coord, p.id, id)).toMatchObject({ resultado: 'pendiente', etapa: 'en-laboratorio', declarado: { resultado: AFIRMA.resultado } });
+    expect(JSON.stringify(await valkey.xrange('eventos', '-', '+'))).not.toMatch(/anormal|HSIL|declarado/);
+    expect(await enfermera.request(`/api/pacientes/${p.id}`).then((x) => x.text())).not.toMatch(/anormal|HSIL|fichaOriginal/);
+  });
+
   it('reenviar el lote, también desde otra cuenta, no duplica ni cambia nada', async () => {
     const p = paciente(), lote = [alta(p), est(estudio(p.id, AFIRMA)), est(estudio(p.id, { tipo: 'mastografia', resultado: 'normal', etapa: 'avisado' }))];
     expect(await sync(enfermera, ...lote)).toMatchObject({ aplicados: 3 });
@@ -299,6 +319,6 @@ describe('lo que afirma un teléfono', () => {
       expect(await sync(como, ...lote)).toMatchObject({ aplicados: 0, repetidos: 3 });
       expect(await sync(como, ...lote.map((ev) => ({ ...ev, llave: randomUUID() })))).toMatchObject({ aplicados: 0, repetidos: 3 });
     }
-    expect(await foto()).toEqual(antes); // ni un «reenvio-distinto»
+    expect(await foto()).toEqual(antes); // ni un conflicto
   });
 });

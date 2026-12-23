@@ -18,6 +18,8 @@ Estrategia contenida: neutros del sistema + un solo acento rosa. Los colores de 
 | `superficie` | secondarySystemGroupedBackground | igual | Tarjetas | sistema |
 | `campo` | tertiarySystemGroupedBackground | igual | Campos de texto, lienzo de firma | sistema |
 
+En el panel, `colores` de la organización reemplaza `rosa`, `rosaRelleno` y `rosaSuave`. La API no arranca si no hay 4.5:1 entre los dos colores, y del primario sobre su tono suave. El logo, la mascota, el arranque y los colores de estado no cambian.
+
 ## Tipografía (SF, Dynamic Type, 5 estilos)
 
 | Token | Estilo | Uso |

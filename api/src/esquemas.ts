@@ -1,7 +1,9 @@
-// Lo que manda un teléfono a POST /api/sync. De aquí sale contrato/sync.schema.json (`pnpm contrato`).
+// Lo que manda un teléfono a POST /api/sync. De aquí salen contrato/sync.schema.json (la app instalada)
+// y contrato/sync-v1.schema.json (protocolo 1), con `pnpm contrato`.
 // JSON Schema no sabe de `refine`: donde hay uno, `meta` lo dice para los clientes que no son TypeScript.
 import { z } from 'zod';
 
+const fechaDia = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/);
 // Datos mínimos: lo justo para reconocer a la paciente y seguir sus estudios.
 export const Paciente = z.object({
   id: z.string().min(8),
@@ -11,15 +13,20 @@ export const Paciente = z.object({
   apellidoMaterno: z.string().optional(),
   nacimiento: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   edad: z.number().int().min(0).max(120).optional(),
+  edadEn: fechaDia.optional(), // el día en que tenía esa edad; si falta, lo pone el servidor
   comunidad: z.string().min(1),
   municipio: z.string().optional(),
   consentimiento: z.string(), // fecha ISO en que la paciente aceptó
   creadaPor: z.string(),
   creada: z.string(),
-  // Reto 1 (formato oficial de EIRA): opcionales.
   entidadNacimiento: z.string().min(1).optional(),
-  idEira: z.string().min(1).optional(),
+  idExterno: z.string().min(1).optional(), // cómo la identifica la organización
 });
+// Así se llamaba `idExterno`, y así lo manda la app ya instalada, que no usa `protocolo`.
+const NombreAnterior = { idEira: Paciente.shape.idExterno };
+/** Lo que mandó la app instalada, con el nombre de hoy. */
+export const conNombreDeHoy = <T extends { idEira?: string; idExterno?: string }>({ idEira, ...resto }: T) =>
+  (idEira === undefined || resto.idExterno !== undefined ? resto : { ...resto, idExterno: idEira }) as Omit<T, 'idEira'>;
 export const Estudio = z.object({
   id: z.string(),
   pacienteId: z.string(),
@@ -49,13 +56,35 @@ export const Visita = z.object({
   estado: z.string().min(1).max(60).optional(),
   jornada: z.string().min(1).max(120).optional(),
 });
+const coordenada = z.number().min(0).max(1);
+const Punto = z.tuple([coordenada, coordenada]).meta({ minItems: 2, maxItems: 2 });
+export const Firma = z.strictObject({
+  metodo: z.enum(['dedo', 'lapiz', 'mouse']),
+  trazos: z.array(z.array(Punto)).min(1).max(200)
+    .refine((ts) => ts.some((t) => t.length >= 2), 'ningún trazo tiene dos puntos')
+    .refine((ts) => ts.reduce((n, t) => n + t.length, 0) <= 5000, 'más de 5,000 puntos')
+    .meta({ contains: { type: 'array', minItems: 2 }, description: 'Hasta 5,000 puntos entre todos los trazos' }),
+});
+export const Consentimiento = z.strictObject({
+  id: z.string().min(1),
+  pacienteId: z.string().min(1),
+  version: z.string().min(1).max(60),
+  huellaTexto: z.string().regex(/^[0-9a-f]{64}$/), // SHA-256 de los párrafos que vio, unidos con un salto de línea
+  aceptado: fechaISO,
+  registradoPor: z.string(),
+  firma: Firma,
+});
 // Campos de la paciente que se pueden corregir después del alta (no id, folio ni consentimiento).
 const Editables = Paciente.pick({
-  nombre: true, apellidoPaterno: true, apellidoMaterno: true, nacimiento: true, edad: true,
-  comunidad: true, municipio: true, entidadNacimiento: true, idEira: true,
+  nombre: true, apellidoPaterno: true, apellidoMaterno: true, nacimiento: true, edad: true, edadEn: true,
+  comunidad: true, municipio: true, entidadNacimiento: true, idExterno: true,
 }).partial();
-export const CamposEditables = Editables.refine((o) => Object.values(o).some((v) => v !== undefined), 'campos vacío')
-  .meta({ anyOf: Object.keys(Editables.shape).map((campo) => ({ required: [campo] })) });
+// `edadEn` sola le cambiaría la fecha a una edad que nadie volvió a preguntar.
+const conAlgunCampo = <T extends z.ZodObject>(campos: T) => campos
+  .refine((o) => Object.values(o).some((v) => v !== undefined), 'campos vacío')
+  .refine((o) => o.edadEn === undefined || o.edad !== undefined, { path: ['edadEn'], error: 'edadEn va con edad' })
+  .meta({ anyOf: Object.keys(campos.shape).map((campo) => ({ required: [campo] })), dependentRequired: { edadEn: ['edad'] } });
+export const CamposEditables = conAlgunCampo(Editables);
 export const Actualizacion = z.object({
   pacienteId: z.string(),
   campos: CamposEditables,
@@ -63,10 +92,10 @@ export const Actualizacion = z.object({
   autor: z.string(),
 });
 export const Evento = z.discriminatedUnion('tipo', [
-  z.object({ llave: z.string(), tipo: z.literal('alta'), paciente: Paciente }),
+  z.object({ llave: z.string(), tipo: z.literal('alta'), paciente: Paciente.extend(NombreAnterior) }),
   z.object({ llave: z.string(), tipo: z.literal('estudio'), estudio: Estudio }),
   z.object({ llave: z.string(), tipo: z.literal('visita'), visita: Visita }),
-  z.object({ llave: z.string(), tipo: z.literal('actualizacion'), actualizacion: Actualizacion }),
+  z.object({ llave: z.string(), tipo: z.literal('actualizacion'), actualizacion: Actualizacion.extend({ campos: conAlgunCampo(Editables.extend(NombreAnterior)) }) }),
 ]);
 export const Sync = z.object({ dispositivo: z.string(), eventos: z.array(Evento).max(500) });
 
@@ -77,11 +106,14 @@ export const EventoV1 = z.discriminatedUnion('tipo', [
   z.strictObject({ llave: z.string().min(1), tipo: z.literal('alta'), paciente: Paciente.strict() }),
   z.strictObject({ llave: z.string().min(1), tipo: z.literal('estudio'), estudio: Estudio.strict() }),
   z.strictObject({ llave: z.string().min(1), tipo: z.literal('visita'), visita: Visita.strict() }),
+  z.strictObject({ llave: z.string().min(1), tipo: z.literal('consentimiento'), consentimiento: Consentimiento }),
   z.strictObject({
     llave: z.string().min(1), tipo: z.literal('actualizacion'),
-    actualizacion: Actualizacion.extend({ campos: Editables.strict().refine((o) => Object.values(o).some((v) => v !== undefined), 'campos vacío') }).strict(),
+    actualizacion: Actualizacion.extend({ campos: conAlgunCampo(Editables.strict()) }).strict(),
   }),
 ]);
+/** El lote como lo tiene que mandar un cliente: de aquí sale contrato/sync-v1.schema.json. */
+export const LoteV1 = SyncV1.extend({ eventos: z.array(EventoV1).max(500) });
 /** Qué estuvo mal, sin el valor: puede ser un dato de la paciente. */
 export function motivoDe(error: z.ZodError): string {
   const [i] = error.issues;

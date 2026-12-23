@@ -3,7 +3,7 @@ import SwiftData
 @testable import ExpedienteRosa
 
 /// Carril A. La prueba con servidor escribe en él, así que solo corre si se dice en cuál:
-/// `TEST_RUNNER_API_PRUEBAS=http://localhost:8787/api TEST_RUNNER_CLAVE_PRUEBAS=… xcodebuild test …`.
+/// `TEST_RUNNER_API_PRUEBAS=http://localhost:8787/api xcodebuild test …`. La contraseña es la de la demo, o la de `TEST_RUNNER_CLAVE_PRUEBAS`.
 @MainActor
 final class SyncTests: XCTestCase {
     let caida = ClienteAPI(base: URL(string: "http://127.0.0.1:1/api")!, espera: 3)
@@ -11,7 +11,7 @@ final class SyncTests: XCTestCase {
 
     /// La API local pide sesión: entra con la cuenta de la demo (`pnpm usuario demo`).
     private func entrarAlReal() async throws {
-        let e = try await real.entrar(usuario: "coordinacion", contrasena: ProcessInfo.processInfo.environment["CLAVE_PRUEBAS"] ?? "")
+        let e = try await real.entrar(usuario: "coordinacion", contrasena: ProcessInfo.processInfo.environment["CLAVE_PRUEBAS"] ?? "demo-rosa-2026")
         let token = e.token
         real.token = { token }
     }

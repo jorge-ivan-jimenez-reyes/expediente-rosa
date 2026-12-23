@@ -14,6 +14,7 @@ describe('bitácora del panel: nombres de los datos corregidos', () => {
     for (const tipo of ['actualizacion', 'conflicto']) expect(texto(tipo, [campo])).not.toMatch(/\p{Ll}\p{Lu}|undefined/u);
   });
   it('dice entidad de nacimiento y folio de la organización', () => {
-    expect(texto('actualizacion', ['entidadNacimiento', 'idEira'])).toBe('corrigió entidad de nacimiento y folio de la organización');
+    // `idEira` sigue en las entradas de antes: la bitácora no se reescribe.
+    for (const campo of ['idExterno', 'idEira']) expect(texto('actualizacion', ['entidadNacimiento', campo])).toBe('corrigió entidad de nacimiento y folio de la organización');
   });
 });
