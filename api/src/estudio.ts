@@ -43,5 +43,11 @@ export function ajustarEstudio(rol: Rol, e: TEstudio): TEstudioGuardado {
   }
   // Avisar solo se hace en POST /estudios/:id/avisado, y un papanicolaou sin resultado no está interpretado.
   const sinSustento = e.etapa === 'avisado' || (pap && e.etapa === 'interpretado' && e.resultado === 'pendiente');
-  return sinSustento ? { ...e, etapa: etapaDe({ ...e, etapa: undefined }), declarado: { etapa: e.etapa } } : conEtapa(e);
+  if (!sinSustento) return conEtapa(e);
+  // Patología reemplaza estos campos al interpretar: la copia conserva lo que decía el teléfono.
+  const { clasificacion, conducta, nota } = e, esperaPatologo = pap && e.resultado === 'pendiente';
+  return {
+    ...e, etapa: etapaDe({ ...e, etapa: undefined }),
+    declarado: { etapa: e.etapa, ...(esperaPatologo ? { ...(clasificacion ? { clasificacion } : {}), ...(conducta ? { conducta } : {}), ...(nota ? { nota } : {}) } : {}) },
+  };
 }

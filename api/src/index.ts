@@ -15,7 +15,7 @@ import { ajustarEstudio, conEtapa, etapaDe, type TEstudio, type TEstudioGuardado
 import { estaPendiente, vista } from './vista';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
 import { cifrar, descifrar, sePuedeDescifrar, cifradoActivo, huellaDe } from './cifrado';
-import { guardarVector, camposVector, hayModuloSearch, crearIndice, knn, llaveVector } from './busqueda';
+import { guardarVector, camposVector, hayModuloSearch, crearIndice, indiceListo, knn, llaveVector } from './busqueda';
 import { existsSync } from 'node:fs';
 import { armar, revisar, llamarModelo, type Fuente, type BitacoraA } from './asistente';
 import { entrar, salir, cuentaDeToken, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
@@ -752,6 +752,13 @@ const obtenerMotor = () => (motor ??= (async () => {
   await crearIndice(valkey);
   return 'valkey-search' as const;
 })());
+// Mientras el índice se llena se busca por bloques: un «no hay nadie» falso termina en otra alta de la misma señora.
+let indiceLleno = false;
+async function motorParaBuscar() {
+  const m = await obtenerMotor();
+  if (m === 'valkey-search' && !indiceLleno) indiceLleno = await indiceListo(valkey);
+  return m === 'valkey-search' && !indiceLleno ? 'bloques' as const : m;
+}
 
 const Buscar = z.object({
   nombre: z.string().min(1), apellidoPaterno: z.string().min(1), apellidoMaterno: z.string().optional(),
@@ -762,7 +769,7 @@ app.get('/buscar', solo(...BRIGADA), async (c) => {
   const q = Buscar.safeParse(c.req.query());
   if (!q.success) return c.json({ error: q.error.issues }, 400);
   const { k, ...datos } = q.data;
-  const m = await obtenerMotor();
+  const m = await motorParaBuscar();
   const distancias = new Map<string, number>();
   if (m === 'valkey-search') for (const r of await knn(valkey, datos, k * 3)) distancias.set(r.id, r.distancia);
   else for (const b of llavesBloque(datos)) for (const id of await valkey.smembers(K.bloque(b))) distancias.set(id, NaN);

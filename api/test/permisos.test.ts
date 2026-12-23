@@ -5,8 +5,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { comoRol } from './ayuda';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // scrypt es lento a propósito y el CI tiene pocos núcleos
-const URL_PRUEBA = process.env.VALKEY_URL_TEST_PERMISOS ?? new URL('/5', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
-if (!/^rediss?:\/\/[^/?#]+\/5$/.test(URL_PRUEBA)) throw new Error('estas pruebas limpian la base: la URL debe terminar en /5'); // nunca borrar la DB de la demo
+const URL_PRUEBA = process.env.VALKEY_URL_TEST_PERMISOS ?? new URL('/1', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
+if (!/^rediss?:\/\/[^/?#]+\/1$/.test(URL_PRUEBA)) throw new Error('estas pruebas limpian la base: la URL debe terminar en /1'); // nunca borrar la DB de la demo
 process.env.VALKEY_URL = URL_PRUEBA;
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
 
@@ -17,8 +17,8 @@ type Cliente = typeof enfermera;
 
 const hoy = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' }).format(new Date());
 const paciente = (o: Record<string, unknown> = {}) => ({
-  id: randomUUID(), folio: 'F-' + randomUUID().slice(0, 4), nombre: 'Ana', apellidoPaterno: 'Robles', apellidoMaterno: 'Díaz', nacimiento: '1980-01-01', comunidad: 'Tuxpan',
-  municipio: 'Tuxpan, Jalisco', consentimiento: '2026-11-21T10:00:00Z', creadaPor: 'enf-1', creada: '2026-11-21T10:00:00Z', ...o,
+  id: randomUUID(), folio: 'F-' + randomUUID().slice(0, 4), nombre: 'Ana', apellidoPaterno: 'Robles', apellidoMaterno: 'Díaz', nacimiento: '1980-01-01', comunidad: 'Zozocolco',
+  municipio: 'Zozocolco, Jalisco', consentimiento: '2026-11-21T10:00:00Z', creadaPor: 'enf-1', creada: '2026-11-21T10:00:00Z', ...o,
 });
 const estudio = (pacienteId: string, o: Record<string, unknown> = {}) => ({ id: randomUUID(), pacienteId, tipo: 'papanicolaou', fecha: '2026-11-21', resultado: 'pendiente', registradoPor: 'med-1', ...o });
 const alta = (p: object) => ({ llave: randomUUID(), tipo: 'alta', paciente: p });
@@ -39,6 +39,7 @@ async function get(como: Cliente, ruta: string) {
 }
 const unEstudio = async (como: Cliente, pid: string, id: string) => (await get(como, `/api/pacientes/${pid}`)).estudios.find((e: any) => e.id === id);
 
+// PUBLISH no distingue bases: esta comunidad solo se usa en este archivo, para no oír a otra prueba.
 /** Abre el tablero en vivo, hace algo y devuelve todo lo recibido hasta el aviso de un estudio. */
 async function enVivo(como: Cliente, comunidad: string, accion: () => Promise<unknown>) {
   const ctrl = new AbortController();
@@ -73,13 +74,13 @@ const AFIRMA = { resultado: 'anormal', clasificacion: 'Bethesda: HSIL', conducta
 
 /** Una paciente con papanicolaou interpretado, mastografía BI-RADS 4 y papanicolaou con `declarado`. */
 async function sembrar() {
-  const ana = paciente(), visita = { id: randomUUID(), pacienteId: ana.id, fecha: '2026-11-21', comunidad: 'Tuxpan', motivo: 'jornada de tamizaje', registradaPor: 'enf-1' };
+  const ana = paciente(), visita = { id: randomUUID(), pacienteId: ana.id, fecha: '2026-11-21', comunidad: 'Zozocolco', motivo: 'jornada de tamizaje', registradaPor: 'enf-1' };
   const pap = estudio(ana.id), declarado = estudio(ana.id, { ...AFIRMA, registradoPor: 'Dr. Firmante' });
   const masto = estudio(ana.id, { tipo: 'mastografia', resultado: 'anormal', clasificacion: 'BI-RADS 4', conducta: 'referencia', nota: 'nota-sembrada de la masto' });
   await sync(medico, alta(ana), { llave: randomUUID(), tipo: 'visita', visita }, est(pap), est(masto));
   await sync(enfermera, est(declarado));
   expect((await patologa.request(`/api/estudios/${pap.id}/interpretacion`, json({ resultado: 'anormal', clasificacion: 'HSIL', nota: 'nota-sembrada de patología' }))).status).toBe(200);
-  expect((await coord.request('/api/jornadas', json({ comunidad: 'Tuxpan', estado: 'Jalisco', fecha: hoy, nota: 'Salida 6:00' }))).status).toBe(201);
+  expect((await coord.request('/api/jornadas', json({ comunidad: 'Zozocolco', estado: 'Jalisco', fecha: hoy, nota: 'Salida 6:00' }))).status).toBe(201);
   return { ana, pap, masto, declarado };
 }
 
@@ -87,7 +88,8 @@ async function sembrar() {
 beforeAll(async () => { await valkey.flushdb(); });
 beforeEach(async () => {
   const llaves = (await valkey.keys('*')).filter((k) => !/^(usuario|sesion):/.test(k));
-  if (llaves.length) await valkey.del(...llaves);
+  // En transacción: con valkey-search 1.0.3 un DEL suelto de una llave indexada no contesta nunca.
+  if (llaves.length) await valkey.multi().del(...llaves).exec();
 });
 afterAll(async () => { await valkey.flushdb(); await cerrar(); });
 
@@ -100,10 +102,10 @@ describe('enfermería', () => {
       'POST /api/sesion': { ruta: '/api/sesion', init: json({ usuario: 'enfermeria-prueba', contrasena: 'contrasena-de-prueba' }), trae: (d) => d.cuenta.rol === 'enfermeria' },
       'GET /api/sesion': { ruta: '/api/sesion', trae: (d) => d.rol === 'enfermeria' },
       'POST /api/sync': { ruta: '/api/sync', init: json({ dispositivo: 'tel-1', eventos: [est(estudio(ana.id, AFIRMA)), alta(paciente())] }), trae: (d) => d.aplicados === 2 && d.posiblesDuplicados.length },
-      'GET /api/pacientes': { ruta: '/api/pacientes?comunidad=Tuxpan', trae: (d) => d.some((p: any) => p.estudios.length === 4 && p.visitas.length === 1) },
+      'GET /api/pacientes': { ruta: '/api/pacientes?comunidad=Zozocolco', trae: (d) => d.some((p: any) => p.estudios.length === 4 && p.visitas.length === 1) },
       'GET /api/pacientes/:id': { ruta: `/api/pacientes/${ana.id}`, trae: (d) => d.estudios.length === 4 && d.visitas[0].motivo },
       'GET /api/seguimiento': { ruta: '/api/seguimiento', trae: (d) => d.length === 2 },
-      'GET /api/jornada/:comunidad': { ruta: '/api/jornada/Tuxpan', trae: (d) => d.estudios === 4 },
+      'GET /api/jornada/:comunidad': { ruta: '/api/jornada/Zozocolco', trae: (d) => d.estudios === 4 },
       'GET /api/jornada/:comunidad/en-vivo': { ruta: '', trae: (d) => d.length === 2 },
       'GET /api/buscar': { ruta: '/api/buscar?nombre=Ana&apellidoPaterno=Robles&apellidoMaterno=Diaz', trae: (d) => d.resultados.some((r: any) => r.paciente.id === ana.id) },
       'GET /api/jornadas': { ruta: '/api/jornadas', trae: (d) => d[0].nota === 'Salida 6:00' && d[0].estudiosPendientes },
@@ -119,7 +121,7 @@ describe('enfermería', () => {
     for (const [firma, { ruta, init, trae }] of Object.entries(abiertas)) {
       let datos: unknown;
       if (firma.endsWith('/en-vivo')) {
-        ({ datos } = await enVivo(enfermera, 'Tuxpan', () => sync(coord, est(estudio(ana.id, { tipo: 'ultrasonido', resultado: 'anormal' })))));
+        ({ datos } = await enVivo(enfermera, 'Zozocolco', () => sync(coord, est(estudio(ana.id, { tipo: 'ultrasonido', resultado: 'anormal' })))));
       } else {
         const r = await enfermera.request(ruta, init);
         expect(r.status, firma).toBe(200);
@@ -139,10 +141,10 @@ describe('enfermería', () => {
     const [a, b, c, d] = [e('mastografia', 'anormal', '2026-11-01'), e('mastografia', 'normal', '2026-11-02'), e('ultrasonido', 'anormal', '2026-11-03'), e('ultrasonido', 'normal', '2026-10-31')];
     const lejos = e('mastografia', 'normal', '2026-11-05', otra.id);
     await sync(medico, alta(p), alta(otra), ...[a, b, c, d, lejos, estudio(p.id)].map(est));
-    const lista = await get(enfermera, '/api/seguimiento?comunidad=tuxpan');
+    const lista = await get(enfermera, '/api/seguimiento?comunidad=zozocolco');
     expect(lista.map((f: any) => f.estudioId)).toEqual([d.id, a.id, b.id, c.id]); // por fecha, no por resultado
     for (const f of lista) expect(Object.keys(f)).toEqual(['estudioId', 'tipo', 'fecha', 'etapa', 'paciente']);
-    expect(lista[0].paciente).toEqual({ id: p.id, folio: p.folio, nombre: 'Ana', apellidoPaterno: 'Robles', apellidoMaterno: 'Díaz', comunidad: 'Tuxpan' });
+    expect(lista[0].paciente).toEqual({ id: p.id, folio: p.folio, nombre: 'Ana', apellidoPaterno: 'Robles', apellidoMaterno: 'Díaz', comunidad: 'Zozocolco' });
     expect(await get(enfermera, '/api/seguimiento')).toHaveLength(5);
 
     const r = await enfermera.request(`/api/estudios/${a.id}/avisado`, json());
@@ -150,7 +152,7 @@ describe('enfermería', () => {
     const { estudio: avisado } = await r.json() as any;
     expect(avisado).toMatchObject({ id: a.id, etapa: 'avisado', avisadoPor: 'Prueba enfermeria' });
     sinDatosClinicos(avisado, 'avisado');
-    expect((await get(enfermera, '/api/seguimiento?comunidad=tuxpan')).map((f: any) => f.estudioId)).toEqual([d.id, b.id, c.id]);
+    expect((await get(enfermera, '/api/seguimiento?comunidad=zozocolco')).map((f: any) => f.estudioId)).toEqual([d.id, b.id, c.id]);
     // Para médico y coordinación no cambia: solo anormales, con motivo y plazo.
     for (const como of [medico, coord]) {
       const suya = await get(como, '/api/seguimiento');
@@ -163,9 +165,9 @@ describe('enfermería', () => {
     const p = paciente();
     await sync(coord, alta(p));
     const anormal = () => sync(coord, est(estudio(p.id, { tipo: 'mastografia', resultado: 'anormal' })));
-    const suyo = await enVivo(coord, 'Tuxpan', anormal);
+    const suyo = await enVivo(coord, 'Zozocolco', anormal);
     expect(suyo.datos).toMatchObject([{ anormales: 0 }, { resultado: 'anormal', conteo: { anormales: 1 } }]);
-    const { recibido, datos } = await enVivo(enfermera, 'Tuxpan', anormal);
+    const { recibido, datos } = await enVivo(enfermera, 'Zozocolco', anormal);
     expect(datos).toMatchObject([{ estudios: 1 }, { tipo: 'estudio', pacienteId: p.id, estudio: 'mastografia', conteo: { estudios: 2 } }]);
     expect(recibido).not.toMatch(/resultado|anormal/);
   });
@@ -199,7 +201,7 @@ describe('las demás cuentas', () => {
   it('patología recibe solo la identificación, la edad y los papanicolaous', async () => {
     const { ana, pap, declarado } = await sembrar();
     const edad = Number(hoy.slice(0, 4)) - 1980; // nació un 1 de enero
-    const quien = { id: ana.id, folio: ana.folio, nombre: 'Ana', apellidoPaterno: 'Robles', apellidoMaterno: 'Díaz', edad, comunidad: 'Tuxpan' };
+    const quien = { id: ana.id, folio: ana.folio, nombre: 'Ana', apellidoPaterno: 'Robles', apellidoMaterno: 'Díaz', edad, comunidad: 'Zozocolco' };
     const { estudios, ...ficha } = await get(patologa, `/api/pacientes/${ana.id}`);
     expect(ficha).toEqual(quien);
     expect(estudios.map((e: any) => e.id)).toEqual([pap.id, declarado.id]);
@@ -219,7 +221,7 @@ describe('lo que afirma un teléfono', () => {
     for (const como of [medico, coord]) expect(await unEstudio(como, p.id, e.id)).toEqual({ ...muestra, resultado: 'pendiente', etapa: 'en-laboratorio', declarado });
     expect((await get(patologa, '/api/patologia')).map((m: any) => m.estudio.id)).toEqual([e.id]);
     expect(await get(coord, '/api/seguimiento')).toEqual([]);
-    expect(await get(coord, '/api/jornada/Tuxpan')).toMatchObject({ estudios: 1, anormales: 0 });
+    expect(await get(coord, '/api/jornada/Zozocolco')).toMatchObject({ estudios: 1, anormales: 0 });
 
     // Cifrada en Valkey, en claro por la API.
     const guardado = (await valkey.lrange(`paciente:${p.id}:estudios`, 0, -1)).join();
@@ -261,6 +263,13 @@ describe('lo que afirma un teléfono', () => {
     expect((await get(coord, '/api/seguimiento')).map((f: any) => f.estudioId)).toEqual([papel.id]);
   });
 
+  it('lo que un médico mandó como interpretado sin resultado no se pierde cuando patología lo interpreta', async () => {
+    const p = paciente(), e = estudio(p.id, { etapa: 'interpretado', clasificacion: 'Bethesda: HSIL', conducta: 'referencia', nota: 'nota del teléfono' });
+    await sync(medico, alta(p), est(e));
+    expect((await patologa.request(`/api/estudios/${e.id}/interpretacion`, json({ resultado: 'normal', clasificacion: 'Negativa', nota: 'nota de patología' }))).status).toBe(200);
+    expect(await unEstudio(coord, p.id, e.id)).toMatchObject({ resultado: 'normal', clasificacion: 'Negativa', nota: 'nota de patología', declarado: { etapa: 'interpretado', clasificacion: 'Bethesda: HSIL', conducta: 'referencia', nota: 'nota del teléfono' } });
+  });
+
   it('una mastografía con resultado desde una cuenta de enfermería se conserva y entra a seguimiento', async () => {
     const p = paciente(), masto = estudio(p.id, { tipo: 'mastografia', resultado: 'anormal', clasificacion: 'BI-RADS 4', nota: 'nota-sembrada' });
     await sync(enfermera, alta(p), est(masto));
@@ -273,7 +282,7 @@ describe('lo que afirma un teléfono', () => {
   it('reenviar el lote, también desde otra cuenta, no duplica ni cambia nada', async () => {
     const p = paciente(), lote = [alta(p), est(estudio(p.id, AFIRMA)), est(estudio(p.id, { tipo: 'mastografia', resultado: 'normal', etapa: 'avisado' }))];
     expect(await sync(enfermera, ...lote)).toMatchObject({ aplicados: 3 });
-    const foto = async () => [await valkey.lrange(`paciente:${p.id}:estudios`, 0, -1), await valkey.hgetall('huellas'), await valkey.xrange('eventos', '-', '+'), await get(coord, '/api/jornada/Tuxpan')];
+    const foto = async () => [await valkey.lrange(`paciente:${p.id}:estudios`, 0, -1), await valkey.hgetall('huellas'), await valkey.xrange('eventos', '-', '+'), await get(coord, '/api/jornada/Zozocolco')];
     const antes = await foto();
     for (const como of [enfermera, medico, coord]) {
       expect(await sync(como, ...lote)).toMatchObject({ aplicados: 0, repetidos: 3 });
