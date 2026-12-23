@@ -313,9 +313,9 @@ describe('cruces con lo que está llegando', () => {
   });
 
   it('interpretar un estudio mientras se une no pierde el resultado, gane quien gane', async () => {
-    const interpretar = async () => expect((await post(`/api/estudios/${pap.id}/interpretacion`, { resultado: 'anormal' }, patologa)).status).toBe(200);
+    const interpretar = async (de: string) => { const r = await post(`/api/estudios/${pap.id}/interpretacion`, { pacienteId: de, resultado: 'anormal' }, patologa); return [r.status, (await r.json() as any).motivo]; };
     await montar();
-    alLeer(b, interpretar);
+    alLeer(b, async () => expect(await interpretar(b.id)).toEqual([200, undefined]));
     expect(await unir(a, b)).toBe(200);
     const revisar = async () => {
       expect((await ficha(a)).estudios.filter((e: any) => e.id === pap.id)).toMatchObject([{ etapa: 'interpretado', resultado: 'anormal', nota: pap.nota }]);
@@ -326,8 +326,12 @@ describe('cruces con lo que está llegando', () => {
     restaurar();
     await montar();
     const cruzo = antesDe(evalDe('interpretacion'), () => unir(a, b));
-    await interpretar();
+    // Firmaba viendo la ficha de b: se le pide ver a quién quedó antes de firmar.
+    expect(await interpretar(b.id)).toEqual([409, 'cambio']);
     expect(cruzo()).toBe(true);
+    expect((await ficha(a)).estudios.find((e: any) => e.id === pap.id)).toMatchObject({ etapa: 'en-laboratorio' });
+    expect((await get('/api/patologia')).map((x: any) => [x.estudio.id, x.paciente.id])).toEqual([[pap.id, a.id]]);
+    expect(await interpretar(a.id)).toEqual([200, undefined]);
     await revisar();
   });
 });

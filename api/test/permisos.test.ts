@@ -79,7 +79,7 @@ async function sembrar() {
   const masto = estudio(ana.id, { tipo: 'mastografia', resultado: 'anormal', clasificacion: 'BI-RADS 4', conducta: 'referencia', nota: 'nota-sembrada de la masto' });
   await sync(medico, alta(ana), { llave: randomUUID(), tipo: 'visita', visita }, est(pap), est(masto));
   await sync(enfermera, est(declarado));
-  expect((await patologa.request(`/api/estudios/${pap.id}/interpretacion`, json({ resultado: 'anormal', clasificacion: 'HSIL', nota: 'nota-sembrada de patología' }))).status).toBe(200);
+  expect((await patologa.request(`/api/estudios/${pap.id}/interpretacion`, json({ pacienteId: pap.pacienteId, resultado: 'anormal', clasificacion: 'HSIL', nota: 'nota-sembrada de patología' }))).status).toBe(200);
   expect((await coord.request('/api/jornadas', json({ comunidad: 'Zozocolco', estado: 'Jalisco', fecha: hoy, nota: 'Salida 6:00' }))).status).toBe(201);
   return { ana, pap, masto, declarado };
 }
@@ -236,7 +236,7 @@ describe('lo que afirma un teléfono', () => {
     expect(entrada).toMatchObject({ autor: 'Dr. Firmante', sincronizo: 'enfermeria-prueba', estudioId: e.id });
     expect(JSON.stringify(await valkey.xrange('eventos', '-', '+'))).not.toMatch(/anormal|HSIL|referencia|nota-sembrada|declarado/);
 
-    expect((await patologa.request(`/api/estudios/${e.id}/interpretacion`, json({ resultado: 'normal', clasificacion: 'Negativa', nota: 'la del patólogo' }))).status).toBe(200);
+    expect((await patologa.request(`/api/estudios/${e.id}/interpretacion`, json({ pacienteId: e.pacienteId, resultado: 'normal', clasificacion: 'Negativa', nota: 'la del patólogo' }))).status).toBe(200);
     expect(await unEstudio(coord, p.id, e.id)).toMatchObject({ resultado: 'normal', clasificacion: 'Negativa', nota: 'la del patólogo', etapa: 'interpretado', declarado });
     expect((await enfermera.request(`/api/estudios/${e.id}/avisado`, json({ pacienteId: e.pacienteId }))).status).toBe(200);
     expect((await coord.request('/api/duplicados/resolver', json({ a: otra.id, b: p.id, decision: 'unir' }))).status).toBe(200);
@@ -272,7 +272,7 @@ describe('lo que afirma un teléfono', () => {
     await sync(enfermera, alta(p), est(hsil), est(sano));
     const incompletos = async (como: Cliente) => (await get(como, '/api/seguimiento/incompletos')).map((f: any) => [f.estudioId, f.motivo]);
     for (const como of [medico, coord]) expect(await incompletos(como)).toEqual([[hsil.id, 'por-confirmar']]);
-    expect((await patologa.request(`/api/estudios/${hsil.id}/interpretacion`, json({ resultado: 'anormal', clasificacion: 'HSIL' }))).status).toBe(200);
+    expect((await patologa.request(`/api/estudios/${hsil.id}/interpretacion`, json({ pacienteId: hsil.pacienteId, resultado: 'anormal', clasificacion: 'HSIL' }))).status).toBe(200);
     expect(await incompletos(coord)).toEqual([]);
     expect((await get(coord, '/api/seguimiento')).map((f: any) => f.estudioId)).toEqual([hsil.id]);
   });
@@ -280,7 +280,7 @@ describe('lo que afirma un teléfono', () => {
   it('lo que un médico mandó como interpretado sin resultado no se pierde cuando patología lo interpreta', async () => {
     const p = paciente(), e = estudio(p.id, { etapa: 'interpretado', clasificacion: 'Bethesda: HSIL', conducta: 'referencia', nota: 'nota del teléfono' });
     await sync(medico, alta(p), est(e));
-    expect((await patologa.request(`/api/estudios/${e.id}/interpretacion`, json({ resultado: 'normal', clasificacion: 'Negativa', nota: 'nota de patología' }))).status).toBe(200);
+    expect((await patologa.request(`/api/estudios/${e.id}/interpretacion`, json({ pacienteId: e.pacienteId, resultado: 'normal', clasificacion: 'Negativa', nota: 'nota de patología' }))).status).toBe(200);
     expect(await unEstudio(coord, p.id, e.id)).toMatchObject({ resultado: 'normal', clasificacion: 'Negativa', nota: 'nota de patología', declarado: { etapa: 'interpretado', clasificacion: 'Bethesda: HSIL', conducta: 'referencia', nota: 'nota del teléfono' } });
   });
 
@@ -338,7 +338,7 @@ describe('revisión independiente', () => {
   it('la nota de quien tomó la muestra se conserva cuando patología escribe la suya', async () => {
     const p = paciente(), e = estudio(p.id, { nota: 'sangrado al tomar la muestra' });
     await sync(enfermera, alta(p), est(e));
-    expect((await patologa.request(`/api/estudios/${e.id}/interpretacion`, json({ resultado: 'normal', nota: 'sin hallazgos' }))).status).toBe(200);
+    expect((await patologa.request(`/api/estudios/${e.id}/interpretacion`, json({ pacienteId: e.pacienteId, resultado: 'normal', nota: 'sin hallazgos' }))).status).toBe(200);
     expect(await unEstudio(medico, p.id, e.id)).toMatchObject({ nota: 'sin hallazgos', declarado: { nota: 'sangrado al tomar la muestra' } });
   });
 
@@ -356,7 +356,7 @@ describe('revisión independiente', () => {
   it('interpretar como normal no dice que no hay seguimiento si el que ya tenía sigue abierto', async () => {
     const p = paciente(), e = estudio(p.id, { etapa: 'interpretado', clasificacion: 'Bethesda: HSIL' });
     await sync(medico, alta(p), est(e));
-    const r = await (await patologa.request(`/api/estudios/${e.id}/interpretacion`, json({ resultado: 'normal' }))).json() as any;
+    const r = await (await patologa.request(`/api/estudios/${e.id}/interpretacion`, json({ pacienteId: e.pacienteId, resultado: 'normal' }))).json() as any;
     expect((await get(coord, '/api/seguimiento')).some((x: any) => x.estudioId === e.id)).toBe(r.seguimiento);
   });
 
@@ -364,7 +364,7 @@ describe('revisión independiente', () => {
     const p = paciente(), e = estudio(p.id);
     await sync(enfermera, alta(p), est(e));
     const yo = (await get(patologa, '/api/sesion')).login;
-    const con = (cuenta: string) => patologa.request(`/api/estudios/${e.id}/interpretacion`, { ...json({ resultado: 'normal' }), headers: { 'content-type': 'application/json', 'x-cuenta': cuenta } });
+    const con = (cuenta: string) => patologa.request(`/api/estudios/${e.id}/interpretacion`, { ...json({ pacienteId: e.pacienteId, resultado: 'normal' }), headers: { 'content-type': 'application/json', 'x-cuenta': cuenta } });
     expect((await con('otra-persona')).status).toBe(401);
     expect((await unEstudio(medico, p.id, e.id)).resultado).toBe('pendiente');
     expect((await con(yo)).status).toBe(200);

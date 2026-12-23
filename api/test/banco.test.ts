@@ -71,9 +71,13 @@ describe('la comparación del contenido clínico', () => {
     ['un resultado', () => estudio('a', { resultado: 'normal' })], ['una clasificación', () => estudio('a', { clasificacion: 'BI-RADS 2' })], ['una nota', () => estudio('a', { nota: 'otra' })],
     ['una visita que ya no está', () => db.del('visita:v-a')], ['la firma', () => db.hset('consentimiento:c-a', 'firma', '[1]')], ['la dueña de un estudio', () => db.hset('estudios:paciente', 'e-a', 'b')],
     ['un seguimiento a nombre de otra', () => db.hset('seguimiento:estudio:e-a', 'pacienteId', 'b')], ['un índice', () => db.srem('pacientes', 'a')], ['un renglón de la bitácora', () => db.xtrim('eventos', 'MAXLEN', 1)],
+    ['una ficha que se unió a otra', () => db.del('paciente:unida')], ['a quién se unió', () => db.hdel('paciente:unida', 'fusionadaEn')], ['que dos son distintas', () => db.srem('distintas:a', 'b')],
   ])('ve que cambió %s', async (_que, danar) => {
     await ficha('a'); await ficha('b');
+    await db.hset('paciente:unida', { id: 'unida', fusionadaEn: 'a' }); await db.xadd('decisiones', '*', 'tipo', 'unir', 'a', 'a', 'b', 'unida');
+    await db.sadd('distintas:a', 'b');
     const antes = await fotoBase(db);
+    await db.sadd('distintas:a', 'c');
     expect(cambiosDeMas(antes, await fotoBase(db, antes))).toEqual([]);
     await db.xadd('eventos', '*', 'tipo', 'alta'); // lo nuevo no cuenta como cambio
     expect(cambiosDeMas(antes, await fotoBase(db, antes))).toEqual([]);

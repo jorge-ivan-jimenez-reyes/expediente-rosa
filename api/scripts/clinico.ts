@@ -96,7 +96,7 @@ export function alUnir(a: string, A: Foto, b: string, B: Foto): [Foto, Foto] {
 // --- La base completa ------------------------------------------------------------
 const sha = (x: unknown) => createHash('sha1').update(JSON.stringify(x)).digest('base64url');
 type Tramo = { hasta: string; cuantos: number; huella: string };
-export type Base = { pacientes: Map<string, string>; conflictos: Map<string, string>; bitacora: Tramo; decisiones: Tramo };
+export type Base = { pacientes: Map<string, string>; distintas: Map<string, string[]>; conflictos: Map<string, string>; bitacora: Tramo; decisiones: Tramo };
 /** Un stream completo, o hasta un renglón: lo de antes de un desastre no puede cambiar ni faltar. */
 async function tramo(db: Valkey, llave: string, hasta?: string): Promise<Tramo> {
   const h = createHash('sha1'); let cuantos = 0, ultimo = '0-0';
@@ -108,13 +108,14 @@ async function tramo(db: Valkey, llave: string, hasta?: string): Promise<Tramo> 
   }
   return { hasta: ultimo, cuantos, huella: h.digest('base64url') };
 }
-/** Una huella por ficha y por conflicto pendiente. `distintas` va aparte: unir a otras dos le puede agregar una. */
+/** Una huella por ficha, también las que se unieron a otra, y por conflicto pendiente. `distintas` va aparte: unir a otras dos le puede agregar una. */
 export async function fotoBase(db: Valkey, hasta?: Base): Promise<Base> {
-  const ids = await db.smembers('pacientes'), pacientes = new Map<string, string>(), conflictos = new Map<string, string>();
-  for (let i = 0; i < ids.length; i += 1000) for (const [id, { distintas: _, ...f }] of await fotos(db, ids.slice(i, i + 1000))) pacientes.set(id, sha(f));
+  const unidas = (await db.xrange('decisiones', '-', '+') as [string, string[]][]).map(([, c]) => Object.fromEntries(Array.from({ length: c.length / 2 }, (_, i) => [c[2 * i], c[2 * i + 1]]))).filter((d) => d.tipo === 'unir').map((d) => d.b);
+  const ids = [...new Set([...await db.smembers('pacientes'), ...unidas])], pacientes = new Map<string, string>(), distintas = new Map<string, string[]>(), conflictos = new Map<string, string>();
+  for (let i = 0; i < ids.length; i += 1000) for (const [id, { distintas: d, ...f }] of await fotos(db, ids.slice(i, i + 1000))) { pacientes.set(id, sha(f)); if (d.length) distintas.set(id, d); }
   const pendientes = await db.zrange('conflictos', 0, -1);
   (await juntas<Reg>(db, pendientes.map((c) => ['hgetall', `conflicto:${c}`]))).forEach((h, i) => conflictos.set(pendientes[i], sha(ordenar(h))));
-  return { pacientes, conflictos, bitacora: await tramo(db, 'eventos', hasta?.bitacora.hasta), decisiones: await tramo(db, 'decisiones', hasta?.decisiones.hasta) };
+  return { pacientes, distintas, conflictos, bitacora: await tramo(db, 'eventos', hasta?.bitacora.hasta), decisiones: await tramo(db, 'decisiones', hasta?.decisiones.hasta) };
 }
 /** Lo que ya estaba y cambió o falta, sin contar lo que la prueba tocó a propósito (`salvo`). */
 export function cambiosDeMas(antes: Base, despues: Base, salvo = new Set<string>()): string[] {
@@ -122,6 +123,10 @@ export function cambiosDeMas(antes: Base, despues: Base, salvo = new Set<string>
   for (const cual of ['pacientes', 'conflictos'] as const) for (const [id, h] of antes[cual]) {
     if (salvo.has(id) || despues[cual].get(id) === h) continue;
     out.push(`${cual}: ${id} ${despues[cual].has(id) ? 'cambió' : 'falta'}`);
+  }
+  for (const [id, d] of antes.distintas) { // agregar sí; que se olvide una, no, ni en las que la prueba tocó
+    const faltan = d.filter((x) => !despues.distintas.get(id)?.includes(x));
+    if (faltan.length) out.push(`distintas: ${id} ya no recuerda a ${faltan}`);
   }
   for (const cual of ['bitacora', 'decisiones'] as const) if (sha(antes[cual]) !== sha(despues[cual])) out.push(`${cual}: tenía ${antes[cual].cuantos} renglones y ahora no son los mismos (${despues[cual].cuantos})`);
   return out;

@@ -272,6 +272,25 @@ describe('arranque', () => {
     }
   });
 
+  it('con estudios viejos sin índice, nadie manda uno con el mismo id hasta que tienen su lugar', async () => {
+    const [a, b] = [paciente({ nombre: 'Eva', apellidoPaterno: 'Ruiz' }), paciente({ nombre: 'Luz', apellidoPaterno: 'Mora' })], e = estudio(a.id);
+    await sync(alta(a), alta(b), est(e));
+    await otro.del('estudios:paciente', 'huellas', 'migracion:patologia-v1'); // como la dejaba la versión anterior
+    let soltar = () => {}, llego = () => {};
+    const pausa = new Promise<void>((r) => { soltar = r; }), migrando = new Promise<void>((r) => { llego = r; });
+    antesDe((c, [k]) => c === 'lrange' && k === `paciente:${a.id}:estudios`, () => { llego(); return pausa; });
+    esperarLlave();
+    const arranque = preparar();
+    await migrando;
+    const ajeno = est({ ...e, pacienteId: b.id, nota: 'de otra paciente' });
+    const enMedio = await post('/api/sync', { protocolo: 1, dispositivo: 'tel-1', eventos: [ajeno] });
+    soltar(); await arranque;
+    expect(enMedio.status).toBe(503);
+    expect((await sync(ajeno)).resultados[0].estado).toBe('conflicto');
+    expect(await otro.hget('estudios:paciente', e.id)).toBe(a.id);
+    expect((await get(`/api/pacientes/${b.id}`)).estudios).toEqual([]);
+  });
+
   it('nadie escribe ni lee expedientes hasta confirmar la llave; /salud sí contesta', async () => {
     const p = paciente({ nombre: 'Eva', apellidoPaterno: 'Ruiz' }), conNota = () => est(estudio(p.id, { nota: 'algo' }));
     try {
@@ -309,6 +328,29 @@ describe('datos rotos', () => {
     expect(await vistas()).toEqual([true, true]);
     if (como === 'del') await otro.del(`consentimiento:${c.id}`); else await otro.hdel(`consentimiento:${c.id}`, 'firma');
     expect(await vistas()).toEqual([false, false]);
+    expect((await get(`/api/pacientes/${p.id}/consentimientos`)).map((x: any) => x.firma)).toEqual(como === 'del' ? [] : [null]);
+    // El teléfono la vuelve a mandar: `repetido` le deja borrar su copia, así que aquí tiene que quedar.
+    const antes = (await sync(con(c))).resultados[0].estado;
+    expect(antes).toBe('repetido');
+    expect(await vistas()).toEqual([true, true]);
+    expect(await get(`/api/pacientes/${p.id}/consentimientos`)).toMatchObject([{ id: c.id, pacienteId: p.id, firma: c.firma, aceptado: c.aceptado }]);
+  });
+
+  it('una firma que chocó con otra no se guarda en su lugar al reenviarla', async () => {
+    const p = paciente({ nombre: 'Eva', apellidoPaterno: 'Ruiz' }), c = consentimiento(p.id), otra = con({ ...c, registradoPor: 'otra persona' });
+    await sync(alta(p), con(c));
+    expect((await sync(otra)).resultados[0].estado).toBe('conflicto');
+    await otro.hdel(`consentimiento:${c.id}`, 'firma');
+    expect((await sync(otra)).resultados[0].estado).toBe('conflicto');
+    expect(await otro.hexists(`consentimiento:${c.id}`, 'firma')).toBe(0);
+  });
+
+  it('ver las firmas mientras se une la ficha no contesta que no hay', async () => {
+    const [a, b] = [paciente({ nombre: 'Eva', apellidoPaterno: 'Ruiz' }), paciente({ nombre: 'Eva', apellidoPaterno: 'Ruis' })], c = consentimiento(b.id);
+    await sync(alta(a), alta(b), con(c));
+    const cruzo = antesDe((n, [k]) => n === 'zrange' && k === `paciente:${b.id}:consentimientos`, () => unir(a, b));
+    expect(await get(`/api/pacientes/${b.id}/consentimientos`)).toMatchObject([{ id: c.id, pacienteId: a.id }]);
+    expect(cruzo()).toBe(1);
   });
 
   it.each(['estudios', 'visitas', 'consentimientos'])('una ficha unida con %s de otro tipo no impide bajar a las demás', async (que) => {

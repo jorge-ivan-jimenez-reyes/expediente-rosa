@@ -394,12 +394,12 @@ export async function correrLlena(o: { url: string; contenedor: string; caidas?:
     }, (x) => x.status !== 200 && x.entraron > 0);
     const reenvio = await directo('POST', '/sync', { dispositivo: 'tel-viejo', eventos: viejo.x.c.eventos });
     if (reenvio.status !== 200 || reenvio.datos.aplicados + reenvio.datos.repetidos !== viejo.x.c.eventos.length || reenvio.datos.repetidos < viejo.x.entraron) problemas.push(`memoria, sin protocolo: el reenvío contestó ${reenvio.status} ${JSON.stringify({ ...reenvio.datos, posiblesDuplicados: undefined }).slice(0, 200)}`);
-    // Preguntar otra vez, ya con el protocolo 1, no escribe nada y dice qué fue de cada evento.
-    const testigo = new Telefono('tel-viejo', directo); testigo.cola.push(...viejo.x.c.eventos); await testigo.sincronizar();
+    // La app instalada ya no vuelve a mandar nada: con ese 200 todo tiene que estar, sin otro envío que lo complete.
+    const confirmados = new Map(viejo.x.c.eventos.map((e): [string, Desenlace] => [e.llave, { estado: 'aplicado' }]));
     informe.memoriaLlena = {
       protocolo1: { estado: uno.x.status, aplicados: uno.x.entraron, rechazados: uno.x.rechazados.length, motivos: [...new Set(uno.x.rechazados.map((d) => d.motivo))], lectura: uno.lectura, intentos: uno.intentos, aLaMitad },
       sinProtocolo: { estado: viejo.x.status, yaHabianEntrado: viejo.x.entraron, de: viejo.x.c.eventos.length, lectura: viejo.lectura },
-      alHaberLugar: anotar('memoria, al haber lugar', await revisar(db, [uno.x.c, viejo.x.c], new Map([...uno.x.t.desenlaces, ...testigo.desenlaces]), `(${finBitacora}`)),
+      alHaberLugar: anotar('memoria, al haber lugar', await revisar(db, [uno.x.c, viejo.x.c], new Map([...uno.x.t.desenlaces, ...confirmados]), `(${finBitacora}`)),
     };
     avisar('memoria llena, lista');
 

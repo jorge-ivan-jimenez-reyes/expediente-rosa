@@ -189,7 +189,7 @@
     limpiar(); limpiar = () => {};
     const { ruta, q } = rutaActual();
     const vista = $('#vista');
-    if (usuario === undefined) await leerSesion();
+    if (usuario === undefined && !await leerSesion()) { pintarBarra(null); limpiar = vistaSinServidor(vista); return; }
     if (!usuario) { pintarBarra(null); return vistaEntrada(vista); }
     const permitidas = vistasDe(usuario).map((v) => v.id);
     // Coordinación llega a Patología solo desde un folio del asistente, en solo lectura.
@@ -244,15 +244,28 @@
 
   // ---------- 1. Entrada ----------
   const MSJ_ROL = 'Este panel es para coordinación y patología. Enfermería y medicina usan la app del teléfono.';
+  /** false: no se supo. La sesión puede seguir abierta, así que no se enseña la entrada como si ya no la hubiera. */
   async function leerSesion() {
-    if (DEMO) { usuario = { login: 'demo', rol: 'coordinacion', nombre: 'Coordinación (demo)' }; return; }
+    if (DEMO) { usuario = { login: 'demo', rol: 'coordinacion', nombre: 'Coordinación (demo)' }; return true; }
     try {
       const res = await fetch('/api/sesion');
+      if (!res.ok && res.status !== 401) return false;
       const c = res.ok ? await res.json() : null;
       usuario = PANEL_ROLES.includes(c?.rol) ? c : null;
+      return true;
     } catch {
-      usuario = null; // la pantalla de entrada dice si no hay conexión
+      return false;
     }
+  }
+  function vistaSinServidor(vista) {
+    document.title = 'Sin servidor · Expediente Rosa';
+    vista.replaceChildren(h('section', { class: 'panel' },
+      h('h1', {}, 'El servidor no contesta'),
+      h('p', { role: 'status' }, 'Puede estar arrancando. Se vuelve a intentar solo cada 5 segundos.'),
+      h('p', {}, 'Si ya habías entrado, tu sesión sigue abierta: no dejes este equipo solo.'),
+      h('button', { class: 'boton secundario', type: 'button', onclick: mostrar }, 'Reintentar')));
+    const otraVez = setTimeout(mostrar, 5000);
+    return () => clearTimeout(otraVez);
   }
 
   async function entrarCon(login, contrasena) {
@@ -683,11 +696,15 @@
           boton.setAttribute('aria-busy', 'true'); boton.textContent = 'Guardando…';
           errorEl.hidden = true;
           const anormal = clasificacion !== 'Negativa';
-          const cuerpo = { resultado: anormal ? 'anormal' : 'normal', clasificacion };
+          const cuerpo = { pacienteId: m.paciente.id, resultado: anormal ? 'anormal' : 'normal', clasificacion };
           if (nota.value.trim()) cuerpo.nota = nota.value.trim();
           const r = await pedir(`/api/estudios/${encodeURIComponent(m.estudio.id)}/interpretacion`, { metodo: 'POST', cuerpo });
           guardando = false;
           boton.removeAttribute('aria-busy'); boton.textContent = 'Guardar interpretación';
+          if (r.datos?.motivo === 'cambio') { // se unió a otra ficha: hay que ver de quién es antes de firmar
+            avisar(`${m.paciente.folio} cambió y no se guardó.`, { tipo: 'pendiente', detalle: 'La ficha se unió a otra. Revisa de quién es antes de firmar.' });
+            return mostrar();
+          }
           if (r.ok || r.status === 409) {
             if (r.status === 409) avisar(`${m.paciente.folio} ya estaba interpretada.`, { tipo: 'pendiente', detalle: 'Alguien más la guardó antes. Sale de la lista.' });
             else if (anormal) avisar(`${m.paciente.folio} guardada como anormal (${clasificacion}).`, { tipo: 'anormal', detalle: 'Entró a seguimiento: coordinación la ve para avisarle.' });
