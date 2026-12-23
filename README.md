@@ -143,7 +143,7 @@ Para desplegarlo hay dos caminos. El primero es una Mac en la oficina de coordin
 
 ## Credenciales
 
-Ninguna. No hay llaves de terceros porque la IA corre en el teléfono y, para el asistente, en la Mac de la API. Las variables de la API están en `.env.example` y los valores por defecto sirven para correrlo en local: `VALKEY_URL` (`redis://localhost:6379`) y `PORT` (`8787`).
+Las cuentas de la demo usan la contraseña pública `demo-eira-2026`; para una cuenta real, `pnpm usuario` en `api/` explica cómo crearla. No hay llaves de terceros porque la IA corre en el teléfono y, para el asistente, en la Mac de la API. Las variables de la API están en `.env.example` y los valores por defecto sirven para correrlo en local: `VALKEY_URL` (`redis://localhost:6379`) y `PORT` (`8787`).
 
 `CLAVE_DATOS` es opcional: una llave de 32 bytes en base64 que cifra en reposo, con AES-256-GCM, la nota de cada estudio y el consentimiento. Sin ella la API guarda en claro y lo avisa en el log. Para probar el cifrado, genera la llave una sola vez en `.env`, que Compose lee solo y Git ignora:
 

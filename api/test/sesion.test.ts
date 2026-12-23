@@ -346,12 +346,6 @@ describe('contraseñas', () => {
   const COSTO = { N: 2 ** 15, r: 8, p: 3 }; // OWASP Password Storage Cheat Sheet
   const costos = () => vi.mocked(scrypt).mock.calls.map((a) => a[3] as unknown as object);
   const hashDe = (login: string) => valkey.hget(`usuario:${login}`, 'hash');
-  /** Como guardaba los hashes la primera versión: costo por defecto de Node, sin parámetros. */
-  async function hashViejo(login: string) {
-    const sal = randomBytes(16);
-    await valkey.hset(`usuario:${login}`, 'hash', `scrypt$${sal.toString('base64')}$${scryptSync(CLAVE, sal, 64).toString('base64')}`);
-    await valkey.hdel(`usuario:${login}`, 'generacion');
-  }
 
   it('hace el mismo scrypt si la cuenta existe y si no', async () => {
     const { login } = await cuenta('enfermeria');
@@ -374,37 +368,5 @@ describe('contraseñas', () => {
   it('el hash guarda sus parámetros', async () => {
     const { login } = await cuenta('enfermeria');
     expect(await hashDe(login)).toMatch(/^scrypt\$32768\$8\$3\$[^$]+\$[^$]+$/);
-  });
-
-  it('un hash viejo sirve y se actualiza al entrar; con contraseña mala no cambia', async () => {
-    const { login } = await cuenta('enfermeria');
-    await hashViejo(login);
-    const viejo = await hashDe(login);
-    expect((await entrarDesde('203.0.113.21', login, 'mal')).status).toBe(401);
-    expect(await hashDe(login)).toBe(viejo);
-    const dos = await Promise.all([1, 2].map(() => entrarDesde('203.0.113.21', login, CLAVE)));
-    expect(dos.map((r) => r.status)).toEqual([200, 200]);
-    for (const r of dos) expect((await raiz.request('/api/sesion', conToken((await r.json() as { token: string }).token))).status).toBe(200);
-    expect(await hashDe(login)).toMatch(/^scrypt\$32768\$8\$3\$/);
-    expect((await entrarDesde('203.0.113.21', login, CLAVE)).status).toBe(200);
-  });
-
-  it('actualizar el hash viejo no pisa un cambio de contraseña simultáneo', async () => {
-    const { login } = await cuenta('enfermeria');
-    await hashViejo(login);
-    // Deja pasar la verificación y detiene el segundo scrypt, el que calcula el hash nuevo.
-    const real = vi.mocked(scrypt).getMockImplementation()! as (...a: unknown[]) => void;
-    let seguir!: () => void;
-    const rehash = new Promise<void>((llego) => {
-      vi.mocked(scrypt).mockImplementationOnce(real as never)
-        .mockImplementationOnce(((...a: unknown[]) => { seguir = () => real(...a); llego(); }) as never);
-    });
-    const enCurso = entrarDesde('203.0.113.22', login, CLAVE);
-    await rehash;
-    await crearUsuario(valkey, { login, rol: 'enfermeria', nombre: 'X', contrasena: 'otra-contrasena-larga' });
-    seguir();
-    expect((await enCurso).status).toBe(401);
-    expect((await entrarDesde('203.0.113.22', login, CLAVE)).status).toBe(401);
-    expect((await entrarDesde('203.0.113.22', login, 'otra-contrasena-larga')).status).toBe(200);
   });
 });

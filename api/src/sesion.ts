@@ -1,4 +1,4 @@
-// Cuentas y sesiones (etapa 1 de docs/produccion.md, mientras llega Cognito).
+// Cuentas y sesiones, en el mismo Valkey que los expedientes.
 //
 // - Una cuenta por persona: `usuario:<login>` con nombre, rol y la contraseña con scrypt.
 // - Al entrar se emite un token opaco de 32 bytes. En Valkey solo vive su sha256
@@ -38,13 +38,11 @@ const nuevaGeneracion = () => randomBytes(16).toString('hex');
 // Contraseñas: `scrypt$N$r$p$sal$hash`. El costo es una de las opciones de OWASP (Password Storage
 // Cheat Sheet) y la que menos memoria pide a un servidor chico: 32 MB por cálculo, 4 a la vez.
 const COSTO = [2 ** 15, 8, 3] as const;
-const COSTO_VIEJO = [2 ** 14, 8, 1] as const; // `scrypt$sal$hash`, la primera versión
 const scrypt = promisify<string, Buffer, number, ScryptOptions, Buffer>(scryptCb);
 // 128·N·r es lo que ocupa; el tope por defecto de Node (32 MB) queda justo por debajo de lo necesario.
 const derivar = (contrasena: string, sal: Buffer, largo: number, [N, r, p]: readonly number[]) =>
   scrypt(contrasena, sal, largo, { N, r, p, maxmem: 2 * 128 * N * r });
 const armarHash = (sal: Buffer, hash: Buffer) => ['scrypt', ...COSTO, sal.toString('base64'), hash.toString('base64')].join('$');
-const costoActual = (guardado: string) => guardado.startsWith(`scrypt$${COSTO.join('$')}$`);
 /** Contra este se compara cuando la cuenta no existe, para que responder tarde lo mismo. */
 const HASH_FICTICIO = armarHash(randomBytes(16), randomBytes(64));
 
@@ -54,11 +52,10 @@ async function hashear(contrasena: string): Promise<string> {
 }
 
 async function coincide(contrasena: string, guardado: string): Promise<boolean> {
-  const partes = guardado.split('$');
-  const [sal, hash] = partes.slice(-2).map((x) => Buffer.from(x, 'base64'));
-  if (partes[0] !== 'scrypt' || !sal?.length || !hash?.length) return false;
-  const costo = partes.length === 6 ? partes.slice(1, 4).map(Number) : COSTO_VIEJO;
-  return timingSafeEqual(hash, await derivar(contrasena, sal, hash.length, costo));
+  const [alg, N, r, p, sal, hash] = guardado.split('$');
+  if (alg !== 'scrypt' || !sal || !hash) return false;
+  const esperado = Buffer.from(hash, 'base64');
+  return timingSafeEqual(esperado, await derivar(contrasena, Buffer.from(sal, 'base64'), esperado.length, [N, r, p].map(Number)));
 }
 
 /** Alta o cambio de contraseña. En los dos casos los tokens anteriores dejan de valer. */
@@ -150,13 +147,6 @@ async function apartarIntento(valkey: Valkey, login: string, origen: string) {
 }
 
 // --- Entrar -------------------------------------------------------------------
-// Lee hash y generación juntos; a una cuenta de antes de las generaciones le pone la suya.
-const SCRIPT_CREDENCIALES = `
-if redis.call('EXISTS', KEYS[1]) == 1 then redis.call('HSETNX', KEYS[1], 'generacion', ARGV[1]) end
-return redis.call('HMGET', KEYS[1], 'hash', 'generacion')`;
-// Solo si nadie cambió la cuenta mientras tanto: nunca revive una contraseña anterior.
-const SCRIPT_ACTUALIZAR_HASH = "if redis.call('HGET', KEYS[1], 'generacion') == ARGV[1] then redis.call('HSET', KEYS[1], 'hash', ARGV[2]) end";
-
 export type ResultadoEntrar = { ok: true; token: string; cuenta: Cuenta } | { ok: false; motivo: 'no-coincide' | 'demasiados-intentos' };
 
 export async function entrar(valkey: Valkey, usuario: string, contrasena: string, origen: string): Promise<ResultadoEntrar> {
@@ -173,10 +163,9 @@ export async function entrar(valkey: Valkey, usuario: string, contrasena: string
 }
 
 async function abrirSesion(valkey: Valkey, login: string, contrasena: string) {
-  const [hash, generacion] = await valkey.eval(SCRIPT_CREDENCIALES, 1, K.usuario(login), nuevaGeneracion()) as (string | null)[];
+  const [hash, generacion] = await valkey.hmget(K.usuario(login), 'hash', 'generacion'); // juntos, en un solo paso
   const bien = await coincide(contrasena, hash ?? HASH_FICTICIO);
   if (!bien || !hash || !generacion) return null;
-  if (!costoActual(hash)) await valkey.eval(SCRIPT_ACTUALIZAR_HASH, 1, K.usuario(login), generacion, await hashear(contrasena));
   const token = randomBytes(32).toString('base64url');
   // La sesión lleva la generación leída junto con el hash. Si la cuenta cambió mientras se
   // verificaba, ya no coincide y cuentaDeToken la rechaza, ahora o en cualquier petición futura.
