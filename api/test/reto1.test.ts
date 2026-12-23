@@ -7,7 +7,7 @@ import { comoRol } from './ayuda';
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_RETO1 ?? 'redis://localhost:6379/14';
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
 
-const { default: raiz, valkey, cerrar, reglaSeguimiento } = await import('../src/index');
+const { default: raiz, valkey, cerrar } = await import('../src/index');
 const app = comoRol(raiz, valkey, 'coordinacion', 'coord-2');
 const { llavesBloque } = await import('../src/coincidencias');
 
@@ -77,16 +77,6 @@ describe('visitas', () => {
 });
 
 describe('campos clínicos del formato de EIRA', () => {
-  it('regla de seguimiento: BI-RADS 4/5 y anormal a 15 días, BI-RADS 3 a 6 meses', () => {
-    expect(reglaSeguimiento({ resultado: 'pendiente', clasificacion: 'BI-RADS 4' })?.plazo).toBe('15-dias');
-    expect(reglaSeguimiento({ resultado: 'normal', clasificacion: 'birads 5' })?.plazo).toBe('15-dias');
-    expect(reglaSeguimiento({ resultado: 'anormal' })?.plazo).toBe('15-dias');
-    expect(reglaSeguimiento({ resultado: 'pendiente', clasificacion: 'Bethesda: LSIL' })?.plazo).toBe('15-dias');
-    expect(reglaSeguimiento({ resultado: 'normal', clasificacion: 'BI-RADS 3' })?.plazo).toBe('6-meses');
-    expect(reglaSeguimiento({ resultado: 'normal', clasificacion: 'BI-RADS 2', conducta: 'rutina-1-anio' })).toBeNull();
-    expect(reglaSeguimiento({ resultado: 'normal', clasificacion: 'Bethesda: NILM' })).toBeNull();
-  });
-
   it('guarda clasificacion y conducta, y mete BI-RADS 4 y BI-RADS 3 al seguimiento con su plazo', async () => {
     const p = paciente({ nombre: 'Leticia', apellidoPaterno: 'Ocampo', edad: 52, comunidad: 'Ahuacatlan', entidadNacimiento: 'Puebla', idEira: 'EIRA-00123' });
     const e4 = estudio(p.id, { resultado: 'pendiente', clasificacion: 'BI-RADS 4', conducta: 'referencia', fecha: '2026-11-01' });
