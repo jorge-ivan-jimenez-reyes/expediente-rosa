@@ -1023,7 +1023,7 @@ describe('segunda revisión independiente', () => {
     expect([r.status, ((await r.json()) as any).motivo]).toEqual([409, 'cambio']);
     const [ahora] = await seguimiento();
     expect(ahora.estudioId).toBe(e.id);
-    expect((await atender(e.id, { pacienteId: p.id, fechaLimite: ahora.fechaLimite, resultado: ahora.resultado })).status).toBe(200);
+    expect((await atender(e.id, { pacienteId: p.id, fechaLimite: ahora.fechaLimite, resultado: ahora.resultado, interpretadoEn: ahora.interpretadoEn })).status).toBe(200);
     // Un renglón al que una caída vieja le dejó solo la fecha también se ve.
     await otro.zadd('seguimiento', 1, e.id);
     expect(await seguimiento()).toMatchObject([{ estudioId: e.id, paciente: { id: p.id } }]);
@@ -1229,6 +1229,21 @@ describe('segunda revisión independiente', () => {
     expect(de).toEqual({ [e1.id]: ids[0], [e2.id]: ids[1] });
   });
 
+  it('aceptar otra visita no se lleva los estudios de otro día que ya estaban en la primera', async () => {
+    const a = rosa(), b = ana(), v = visita(a.id), el = (dia: string) => `2026-11-${dia}T16:00:00Z`, e = estudio(b.id, { visitaId: v.id, fecha: el('10') });
+    await v1(alta(a), alta(b), vis(v), est(e));
+    const ids = [];
+    for (const dia of ['01', '11']) {
+      await v1(vis(visita(b.id, { id: v.id, fecha: el(dia) })));
+      const [cf] = await get('/api/conflictos');
+      expect((await post(coord, `/api/conflictos/${cf.id}/resolver`, await aceptar(coord, cf.id))).status).toBe(200);
+      ids.push(cf.id);
+    }
+    const ficha = await get(`/api/pacientes/${b.id}`);
+    expect(ficha.estudios[0].visitaId).toBe(ids[0]);
+    expect(Object.keys(ficha.visitas[1])).not.toContain('noSon');
+  });
+
   it('avisar exige decir a quién: si la ficha se unió, hay que volver a mirar', async () => {
     const a = rosa(), b = ana(), e = estudio(b.id, { resultado: 'anormal' });
     await v1(alta(a), alta(b), est(e));
@@ -1248,6 +1263,15 @@ describe('segunda revisión independiente', () => {
     expect((await post(patologa, `/api/estudios/${e.id}/interpretacion`, { resultado: 'normal', nota: 'revisar en un año' })).status).toBe(200);
     expect((await post(coord, `/api/seguimiento/${e.id}/atendido`, { pacienteId: p.id, fechaLimite, resultado })).status).toBe(409);
     expect(await seguimiento()).toMatchObject([{ estudioId: e.id, resultado: 'normal' }]);
+    expect((await atender(e.id)).status).toBe(200);
+  });
+
+  it('tampoco si patología confirmó el mismo resultado', async () => {
+    const p = rosa(), e = estudio(p.id, { tipo: 'papanicolaou', resultado: 'normal', etapa: 'en-laboratorio', conducta: 'referencia' });
+    await v1(alta(p), est(e));
+    const [{ fechaLimite, resultado }] = await seguimiento(), visto = { pacienteId: p.id, fechaLimite, resultado };
+    expect((await post(patologa, `/api/estudios/${e.id}/interpretacion`, { resultado: 'normal', clasificacion: 'Negativa', nota: 'nueva' })).status).toBe(200);
+    expect((await post(coord, `/api/seguimiento/${e.id}/atendido`, visto)).status).toBe(409);
     expect((await atender(e.id)).status).toBe(200);
   });
 

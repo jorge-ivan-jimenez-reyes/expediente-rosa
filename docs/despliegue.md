@@ -31,7 +31,7 @@ docker compose -f compose.prod.yml --profile tls up -d --build --wait
 
 Antes del último comando, copia `panel/organizaciones/ejemplo.json` a `/etc/expediente-rosa/mia.json` y llénalo (ver «La organización»).
 
-La API no arranca si `CLAVE_DATOS` no abre lo que ya está guardado: es una llave distinta, y seguir mezclaría datos que nadie podría leer juntos. Si la base ya venía mezclada, arranca solo con la llave que abre más datos y dice en el log cuántos no se abren.
+La API no arranca si `CLAVE_DATOS` no abre lo que ya está guardado: es una llave distinta, y seguir mezclaría datos que nadie podría leer juntos. Si la base ya venía mezclada, arranca con la llave que abre al menos la mitad de los datos y dice en el log cuántos no se abren. Con tres o más llaves puede que ninguna llegue: no arranca, no cambia nada y hay que separar los datos a mano.
 
 Guarda `CLAVE_DATOS` también fuera del servidor, y no junto a los respaldos. Sin ella no se pueden leer las notas ni los consentimientos, tampoco los de un respaldo.
 

@@ -1042,7 +1042,7 @@
         onclick: async () => {
           boton.disabled = true; boton.setAttribute('aria-busy', 'true'); boton.textContent = 'Guardando…';
           const id = encodeURIComponent(f.estudioId);
-          const res = await pedir(f.avisadoEn ? `/api/seguimiento/${id}/atendido` : `/api/estudios/${id}/avisado`, { metodo: 'POST', cuerpo: { pacienteId: f.paciente.id, ...(f.avisadoEn ? { fechaLimite: f.fechaLimite, resultado: f.resultado } : {}) } });
+          const res = await pedir(f.avisadoEn ? `/api/seguimiento/${id}/atendido` : `/api/estudios/${id}/avisado`, { metodo: 'POST', cuerpo: { pacienteId: f.paciente.id, ...(f.avisadoEn ? { fechaLimite: f.fechaLimite, resultado: f.resultado, interpretadoEn: f.interpretadoEn } : {}) } });
           if (res.ok && !f.avisadoEn) {
             f.avisadoEn = res.datos?.estudio?.avisadoEn || new Date().toISOString();
             avisar(`${nombreCompleto(f.paciente)} marcada como avisada.`, { tipo: 'normal', detalle: 'Sigue en la lista hasta que la marques como atendida.' });

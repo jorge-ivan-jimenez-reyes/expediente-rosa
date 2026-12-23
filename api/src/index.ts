@@ -128,7 +128,9 @@ const leerEstudio = (s: string) => conNotas(conEtapa(JSON.parse(s) as TEstudioGu
 const leerEstudios = async (id: string) => (await valkey.lrange(K.estudios(id), 0, -1)).map(leerEstudio);
 
 /** `visitaOriginal`: el id que le puso el teléfono, si al llegar ya era el de otra y coordinación la aceptó con uno nuevo. */
-type VisitaGuardada = TVisita & { visitaOriginal?: string; fichaOriginal?: string };
+type VisitaGuardada = TVisita & { visitaOriginal?: string; fichaOriginal?: string; /** Estudios que ya eran de otra visita cuando se aceptó esta. */ noSon?: string };
+const suyas = (e: TEstudioGuardado, visitas: VisitaGuardada[]) => visitas.filter((v) =>
+  (v.id === e.visitaId || v.visitaOriginal === e.visitaId) && v.fichaOriginal === e.fichaOriginal && !v.noSon?.split(',').includes(e.id));
 /**
  * Los estudios de esa visita siguen nombrándola con el id del teléfono, también los que llegan después.
  * El mismo id puede ser de varias: manda la de la ficha donde se capturó el estudio y, entre esas, la de fecha más cercana.
@@ -137,13 +139,13 @@ function enlazar<E extends TEstudioGuardado>(estudios: E[], visitas: VisitaGuard
   if (!visitas.some((v) => v.visitaOriginal)) return estudios;
   return estudios.map((e) => {
     const lejos = (v: TVisita) => Math.abs(fechaMs(v.fecha) - fechaMs(e.fecha));
-    const [suya] = visitas.filter((v) => (v.id === e.visitaId || v.visitaOriginal === e.visitaId) && v.fichaOriginal === e.fichaOriginal).sort((a, b) => lejos(a) - lejos(b));
+    const [suya] = suyas(e, visitas).sort((a, b) => lejos(a) - lejos(b));
     return suya ? { ...e, visitaId: suya.id } : e;
   });
 }
 async function leerHistorial(pacienteId: string) {
   const visitas = await leerVisitas(pacienteId);
-  return { estudios: enlazar(await leerEstudios(pacienteId), visitas), visitas: visitas.map(({ visitaOriginal: _, ...v }) => v) };
+  return { estudios: enlazar(await leerEstudios(pacienteId), visitas), visitas: visitas.map(({ visitaOriginal: _, noSon: __, ...v }) => v) };
 }
 async function leerVisitas(pacienteId: string): Promise<VisitaGuardada[]> {
   const ids = await valkey.zrange(K.visitas(pacienteId), 0, -1);
@@ -1270,7 +1272,7 @@ app.get('/seguimiento', solo(...BRIGADA), async (c) => {
     if (comunidad && claveComunidad(p.comunidad) !== claveComunidad(comunidad)) continue;
     out.push(ver(c, 'seguimiento', {
       estudioId, tipo: info.tipo ?? estudio?.tipo, fecha: info.fecha ?? estudio?.fecha, motivo: info.motivo ?? (estudio && decidirSeguimiento(estudio)?.motivo) ?? 'resultado anormal',
-      fechaLimite: new Date(limite).toISOString(), resultado: estudio?.resultado,
+      fechaLimite: new Date(limite).toISOString(), resultado: estudio?.resultado, interpretadoEn: estudio?.interpretadoEn,
       vencido: limite < ahora,
       diasRestantes: Math.ceil((limite - ahora) / DIA_MS),
       paciente: identificar(p),
@@ -1331,15 +1333,15 @@ revisar(5, #ARGV)
 correr(5, #ARGV)
 return 'aplicado'`;
 app.post('/seguimiento/:estudioId/atendido', solo('medico', 'coordinacion'), async (c) => {
-  // Lo que se vio en la lista: de quién era, con qué plazo y qué resultado. Sin resultado, si el estudio ya no está.
-  const body = z.object({ pacienteId: z.string().min(1), fechaLimite: z.string().min(1), resultado: Estudio.shape.resultado.optional() }).safeParse(await c.req.json().catch(() => null));
+  // Lo que se vio en la lista: de quién era, con qué plazo, qué resultado y cuándo lo interpretó patología. Los dos últimos, si la lista los traía.
+  const body = z.object({ pacienteId: z.string().min(1), fechaLimite: z.string().min(1), resultado: Estudio.shape.resultado.optional(), interpretadoEn: z.string().optional() }).safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: body.error.issues }, 400);
   const id = c.req.param('estudioId'), visto = body.data;
   const { estado } = await hastaQueQuede(async () => {
     const limite = await valkey.zscore(K.seguimiento, id);
     if (limite == null) return { estado: 'no-esta' as const };
     const anotada = await valkey.hget(K.segEstudio(id), 'pacienteId') ?? '', u = await ubicarEstudio(id), pacienteId = anotada || u?.pacienteId;
-    if (visto.pacienteId !== pacienteId || Date.parse(visto.fechaLimite) !== Number(limite) || visto.resultado !== u?.e.resultado) return CAMBIO;
+    if (visto.pacienteId !== pacienteId || Date.parse(visto.fechaLimite) !== Number(limite) || visto.resultado !== u?.e.resultado || visto.interpretadoEn !== u?.e.interpretadoEn) return CAMBIO;
     return { estado: (await valkey.eval(SCRIPT_ATENDER, 3, K.seguimiento, K.segEstudio(id), K.estudios(u?.pacienteId ?? ''), id, limite, anotada, u?.crudo ?? '', ...aplanar([
       ['zrem', K.seguimiento, id], ['del', K.segEstudio(id)],
       comandoBitacora({ tipo: 'seguimiento-atendido', pacienteId, estudioId: id, ...firma(c) }),
@@ -1509,7 +1511,7 @@ export class LlaveDistinta extends Error {}
 async function comprobarLlave() {
   const conocido = await valkey.get(K.testigo), { total, cerrados } = conocido ? { total: 1, cerrados: sePuedeDescifrar(conocido) ? 0 : 1 } : await contarCifrados();
   if (cerrados > total - cerrados) throw new LlaveDistinta(`CLAVE_DATOS no es la que cifró esta base: no abre ${cerrados} de ${total} datos. No se cambió nada: arranca con la llave de antes.`);
-  // Ya venía mezclada: con ninguna llave se abre completa, y no arrancar dejaría a todos sin nada. Se queda la que abre más.
+  // Ya venía mezclada: con ninguna llave se abre completa, y no arrancar dejaría a todos sin nada. Se queda la que abre al menos la mitad.
   if (cerrados) console.error(`[cifrado] ${cerrados} de ${total} datos cifrados no se abren con esta CLAVE_DATOS: se guardaron con otra. Se verán como ilegibles.`);
   const testigo = cifrar('CLAVE_DATOS');
   if (testigo === 'CLAVE_DATOS') return; // sin llave no hay nada que recordar
@@ -1619,6 +1621,12 @@ app.get('/conflictos', solo(...COORD), async (c) => {
 // Aceptar escribe en el expediente: hay que decir qué ficha se vio, tal como vino en GET /conflictos.
 const Visto = z.object({ pacienteId: z.string().min(1), version: z.number().int().min(0) });
 const ResolverConflicto = z.discriminatedUnion('decision', [z.object({ decision: z.literal('aceptar'), visto: Visto }), z.object({ decision: z.literal('rechazar') })]);
+/** Lo que ya estaba en otra visita se queda ahí, salvo que sea del mismo día que la que se acepta. */
+async function comoOtraVisita(v: TVisita, recibida: string) {
+  const viva = await fichaViva(recibida), visitas = await leerVisitas(viva.id), origen = viva.id === recibida ? undefined : recibida;
+  const noSon = (await leerEstudios(viva.id)).filter((e) => e.visitaId === v.id && e.fichaOriginal === origen && diaDe(e.fecha) !== diaDe(v.fecha) && suyas(e, visitas).length);
+  return { visitaOriginal: v.id, ...(noSon.length ? { noSon: noSon.map((e) => e.id).join(',') } : {}) };
+}
 app.post('/conflictos/:id/resolver', solo(...COORD), async (c) => {
   const body = ResolverConflicto.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: body.error.issues }, 400);
@@ -1645,7 +1653,7 @@ app.post('/conflictos/:id/resolver', solo(...COORD), async (c) => {
     if (agregar && !(await valkey.hexists(K.paciente(recibida), 'id'))) return c.json({ error: 'la paciente no existe' }, 409);
     // El registro nuevo toma el id del conflicto, salvo que un teléfono ya lo haya usado para otra cosa.
     const nuevo = agregar && (await REGISTROS[h.tipo as TEvento['tipo']]!.leer(id)) ? randomUUID() : id;
-    r = agregar ? await agregar({ ...propuesto, id: nuevo, ...(h.tipo === 'visita' ? { visitaOriginal: propuesto.id } : {}) }, { dispositivo: h.dispositivo, llave: `conflicto:${id}`, sincronizo: h.sincronizo }, h.rol as Rol, cierre)
+    r = agregar ? await agregar({ ...propuesto, id: nuevo, ...(h.tipo === 'visita' ? await comoOtraVisita(propuesto as TVisita, recibida) : {}) }, { dispositivo: h.dispositivo, llave: `conflicto:${id}`, sincronizo: h.sincronizo }, h.rol as Rol, cierre)
       : nuevos.length ? await forzarCampos(recibida, Object.fromEntries(nuevos.map((k) => [k, propuesto[k]])) as TCampos, cierre)
         : await cerrarSinCambios(cierre, decision, recibida);
   }

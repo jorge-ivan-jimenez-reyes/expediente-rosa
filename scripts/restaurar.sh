@@ -70,7 +70,7 @@ cli eval "local t=redis.call('GET','migracion:llave') if t then return 'muestra 
   local n=0 local vistas={} local b='[%w+/]' local forma='enc:v1:'..b:rep(16)..':'..b:rep(22)..'==:'..b..'*=*'
   for _,tipo in ipairs({'hash','list'}) do local c='0' repeat local r=redis.call('SCAN',c,'COUNT',1000,'TYPE',tipo) c=r[1]
   for _,k in ipairs(r[2]) do for _,x in ipairs(tipo=='hash' and redis.call('HVALS',k) or redis.call('LRANGE',k,0,-1)) do
-  local m=x:match(forma) if m and #m<20000 then n=n+1 vistas[n]='muestra '..m if n==200 then return vistas end end end end until c=='0' end return vistas" 0
+  for m in x:gmatch(forma) do if #m<20000 then n=n+1 vistas[n]='muestra '..m if n==200 then return vistas end end end end end until c=='0' end return vistas" 0
 cli shutdown nosave
 wait
 rm dump.rdb log
@@ -84,7 +84,7 @@ SUSPENDIDAS=$(sed -n 's/^cerrado \([0-9]*\)$/\1/p' <<<"$REVISION")
 # Una máquina nueva nace con otra CLAVE_DATOS. Con ella, la API mostraría las notas como
 # ilegibles y guardaría las nuevas con la llave equivocada.
 if [[ -n "$MUESTRA" ]]; then
-  # Una base vieja puede mezclar llaves: hasta 200 muestras, y manda la que abre más (como al arrancar la API).
+  # Una base vieja puede mezclar llaves: hasta 200 muestras, y tiene que abrir al menos la mitad, como al arrancar la API.
   dc run --rm --no-deps -T --entrypoint node api --input-type=module -e '
     import { createDecipheriv } from "node:crypto";
     import { readFileSync } from "node:fs";
