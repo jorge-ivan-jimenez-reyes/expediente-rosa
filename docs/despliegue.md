@@ -73,7 +73,7 @@ Roles: `enfermeria`, `medico`, `coordinacion`, `patologia`. La contraseña se mu
 
 ## Respaldos
 
-`scripts/respaldar.sh` copia toda la base con la API corriendo. El archivo es consistente: tiene todo lo confirmado antes de empezar y nada a medias. Se cifra con [age](https://age-encryption.org) antes de tocar el disco, y junto queda su `.sha256`.
+`scripts/respaldar.sh` copia toda la base con la API corriendo. Es la foto de un instante: tiene todo lo confirmado antes de empezar y no parte ninguna transacción. Se cifra con [age](https://age-encryption.org) antes de tocar el disco, y junto queda su `.sha256`.
 
 El servidor solo tiene la llave pública, así que puede hacer respaldos pero no abrirlos. Quien robe el servidor o el bucket no obtiene los respaldos viejos. Lo que el cifrado no prueba es quién hizo el archivo, así que restaura solo los que salieron de tu bucket o de tu servidor.
 
@@ -90,7 +90,10 @@ En AWS corre solo a las 3 de la mañana, y si pasan 26 horas sin un respaldo en 
 0 3 * * * /ruta/a/expediente-rosa/scripts/respaldar.sh
 ```
 
-@@MEDIDAS@@
+Lo que se puede perder y cuánto se tarda en volver, medido en una laptop con `scripts/probar-respaldo.sh`:
+
+- **RPO: un día**, lo que pasa entre un respaldo y el siguiente. La foto se tomó en menos de 2 segundos, con 5,000 y con 200,000 llaves. Para perder menos, respalda más seguido.
+- **RTO: unos 25 segundos** desde `restaurar.sh` hasta que la API responde, con 200,000 llaves y un archivo de 14 MB. A eso súmale crear la máquina, que instaló y construyó todo en 3.5 minutos en un contenedor de Amazon Linux, y lo que tarde una persona en juntar las llaves y mover el DNS. Falta medirlo en AWS.
 
 ## Restaurar
 
@@ -107,7 +110,7 @@ Necesitas el respaldo con su `.sha256`, `respaldos-rosa.key` y la `CLAVE_DATOS` 
 
    Revisa la huella, descifra y carga el respaldo en un Valkey aparte. También comprueba que `CLAVE_DATOS` sea la correcta. Si algo falla, la base sigue como estaba y la API no se detiene. Si la base ya tiene datos se niega; con `--reemplazar` los aparta en el mismo volumen, sin borrarlos.
 5. **Comprobar.** Entra al panel, abre un expediente y lee una nota.
-6. **Cuentas.** Vuelven como estaban ese día, con todo y sesiones. Repite las bajas posteriores y corre `cerrar-sesiones` en las cuentas que lo necesiten.
+6. **Cuentas.** Vuelven como estaban ese día, con todo y sesiones abiertas. Repite las bajas posteriores y corre `cerrar-sesiones` en las cuentas que lo necesiten.
 7. **DNS.** Si la máquina es nueva, apunta el dominio a su IP.
 8. **Limpiar.** La base apartada son expedientes. Cuando ya no haga falta: `docker compose -f compose.prod.yml exec valkey sh -c 'rm -r /data/anterior-*'`.
 

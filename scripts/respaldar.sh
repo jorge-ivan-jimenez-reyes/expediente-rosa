@@ -26,7 +26,7 @@ NOMBRE="expediente-rosa-$(date -u +%Y%m%dT%H%M%SZ).rdb.age"
 PARCIAL="$CARPETA/.$NOMBRE.parcial"
 trap 'rm -f "$PARCIAL"' EXIT
 dc exec -T valkey sh -c 'REDISCLI_AUTH=$(cat /run/valkey/respaldo) exec valkey-cli --user respaldo --rdb -' </dev/null \
-  | dc run --rm -T age -r "$LLAVE" > "$PARCIAL" || falla "no se pudo cifrar la copia"
+  | dc run --rm -T age -r "$LLAVE" > "$PARCIAL" || falla "no se pudo copiar o cifrar la base"
 
 cd "$CARPETA"
 echo "$(openssl dgst -sha256 -r < "$PARCIAL" | cut -d' ' -f1)  $NOMBRE" > "$NOMBRE.sha256"

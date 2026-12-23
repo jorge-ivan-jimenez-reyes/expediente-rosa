@@ -4,8 +4,7 @@
 # Carga y revisa el respaldo en un Valkey aparte antes de detener nada. Si algo no cuadra, la
 # base queda como estaba. Con --reemplazar, la base anterior se aparta; no se borra.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-source scripts/respaldo-comun.sh
+source "$(dirname "$0")/respaldo-comun.sh"
 en_datos() { dc run --rm --no-deps -T --entrypoint sh valkey "$@"; }
 # "db0 123" por base, sin contar lo que vence solo (sesiones, intentos).
 cuentas() { tr -d '\r' | sed -n 's/^\(db[0-9]*\):keys=\([0-9]*\),expires=\([0-9]*\).*/\1 \2 \3/p' | awk '{print $1, $2 - $3}'; }
@@ -17,10 +16,11 @@ while (( $# )); do
     --reemplazar) REEMPLAZAR=1 ;;
     *) RESPALDO=$1 ;;
   esac
-  shift
+  shift || true
 done
 [[ -f "$LLAVE" && -f "$RESPALDO" ]] || falla "uso: scripts/restaurar.sh --llave ARCHIVO [--reemplazar] RESPALDO.rdb.age"
-LLAVE=$(cd "$(dirname "$LLAVE")" && pwd)/$(basename "$LLAVE")
+LLAVE=$(realpath "$LLAVE"); RESPALDO=$(realpath "$RESPALDO")
+cd "$(dirname "$0")/.."
 
 [[ -f "$RESPALDO.sha256" ]] || falla "falta $RESPALDO.sha256"
 [[ "$(cut -d' ' -f1 "$RESPALDO.sha256")" == "$(openssl dgst -sha256 -r < "$RESPALDO" | cut -d' ' -f1)" ]] || falla "$RESPALDO no coincide con su .sha256: está dañado o incompleto"
@@ -65,7 +65,7 @@ if [[ -n "$MUESTRA" ]]; then
     import { createDecipheriv } from "node:crypto";
     const [iv, tag, datos] = process.env.MUESTRA.slice(7).split(":").map((x) => Buffer.from(x, "base64"));
     const d = createDecipheriv("aes-256-gcm", Buffer.from(process.env.CLAVE_DATOS, "base64"), iv).setAuthTag(tag);
-    d.update(datos); d.final();' </dev/null 2>/dev/null || falla "la CLAVE_DATOS no es la de este respaldo. Pon en .env la que se guardó fuera del servidor"
+    d.update(datos); d.final();' </dev/null || falla "la CLAVE_DATOS no es la de este respaldo. Pon en .env la que se guardó fuera del servidor"
 else
   echo "Aviso: el respaldo no trae campos cifrados; no se pudo comprobar CLAVE_DATOS" >&2
 fi

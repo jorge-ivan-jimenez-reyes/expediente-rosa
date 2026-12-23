@@ -126,7 +126,7 @@ rechaza() { local que=$1 porque=$2; shift 2
   if "$@"; then falla "aceptó: $que"; fi
   grep -q "$porque" "$T/salida" || falla "$que: falló por otra razón"
   [[ "$(estado)" == "$ESTADO" ]] && ok "$que" || falla "$que: cambió la base o reinició algo"; }
-M="$T/malos"; mkdir "$M"; TAMANO=$(wc -c < "$BUENO")
+M="$T/malos"; mkdir "$M"; TAMANO=$(wc -c < "$BUENO" | tr -d " ")
 rechaza "base con datos, sin --reemplazar" "ya tiene datos" restaurar "$BUENO"
 cp "$BUENO" "$M/sin-huella"
 rechaza "sin su .sha256" "falta .*sha256" restaurar --reemplazar "$M/sin-huella"
@@ -157,7 +157,7 @@ igual "conserva los 2 más recientes, con sus huellas" "$(ls "$RESPALDO_DIR" | w
 igual "suben el respaldo y su huella" "$(ls "$T/s3")" "$(cd "$RESPALDO_DIR" && ls "$(basename "$(ultimo)")"*)"
 printf '#!/bin/sh\nexit 1\n' > "$T/bin/aws"
 if PATH="$T/bin:$PATH" RESPALDO_S3=s3://cubeta/respaldos/ respaldar || ! grep -q "no subió" "$T/salida"; then falla "calló que la copia no subió"; else ok "si la copia no sube, termina en error"; fi
-if RESPALDO_LLAVE_PUBLICA=$(publica "$T/llave" | cut -c1-40) respaldar || ! grep -q "no se pudo cifrar" "$T/salida"; then falla "respaldó con una llave inválida"; else ok "con una llave inválida termina en error"; fi
+if RESPALDO_LLAVE_PUBLICA=$(publica "$T/llave" | cut -c1-40) respaldar || ! grep -q "no se pudo copiar o cifrar" "$T/salida"; then falla "respaldó con una llave inválida"; else ok "con una llave inválida termina en error"; fi
 [[ -z "$(ls -A "$RESPALDO_DIR" | grep parcial)" ]] && ok "no deja archivos a medias" || falla "dejó un archivo a medias"
 
 echo "Medido con $(cut -d' ' -f1 <<<"$ORIGINAL") llaves y $TAMANO bytes cifrados:"

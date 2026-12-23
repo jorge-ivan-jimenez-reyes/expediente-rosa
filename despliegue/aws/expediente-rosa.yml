@@ -182,7 +182,7 @@ Resources:
           SUMAS
           chmod +x $P/*
           # Sin esto, Valkey puede no lograr copiar la base cuando la memoria va justa.
-          echo vm.overcommit_memory=1 > /etc/sysctl.d/90-valkey.conf; sysctl --system >/dev/null
+          mkdir -p /etc/sysctl.d; echo vm.overcommit_memory=1 > /etc/sysctl.d/90-valkey.conf; sysctl --system >/dev/null
           systemctl enable --now docker
 
           git clone ${Repositorio} /opt/expediente-rosa
