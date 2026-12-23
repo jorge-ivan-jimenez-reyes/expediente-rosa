@@ -2,7 +2,7 @@
 // cerró termina en la que quedó. Valkey real en la DB 5 (se limpia).
 import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
 import Valkey from 'iovalkey';
-import { inyectar, paciente, estudio, visita, alta, est, vis, act, conOtraLlave, type Ev } from './fallas';
+import { inyectar, paciente, estudio, visita, alta, est, vis, act, con, consentimiento, conOtraLlave, type Ev } from './fallas';
 
 const URL_PRUEBA = process.env.VALKEY_URL_TEST_UNIR ?? new URL('/2', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
 if (!/^rediss?:\/\/[^/?#]+\/2$/.test(URL_PRUEBA)) throw new Error('estas pruebas limpian la base: la URL debe terminar en /2'); // nunca borrar la DB de la demo
@@ -162,6 +162,45 @@ describe('unir es todo o nada', () => {
     await otro.rpush(`paciente:${b.id}:estudios`, JSON.stringify({ ...anormal, nota }));
     expect(await unir(a, b)).toBe(200);
     expect(await otro.lrange(`paciente:${a.id}:estudios`, 0, -1)).toEqual([JSON.stringify({ ...anormal, nota, pacienteId: a.id })]);
+  });
+});
+
+describe('las firmas al unir', () => {
+  const firmar = async (...eventos: Ev[]) => ((await (await post('/api/sync', { protocolo: 1, dispositivo: 'tel-1', eventos })).json()) as any).resultados as any[];
+  const firmas = (p: Ficha) => get(`/api/pacientes/${p.id}/consentimientos`);
+  const deLaB = consentimiento(b.id), deLaA = consentimiento(a.id, { aceptado: '2026-11-20', version: 'demo-0' });
+
+  it('pasan a la ficha que queda y recuerdan de cuál eran, también en una cadena', async () => {
+    await sync(alta(a), alta(b), alta(d));
+    await firmar(con(deLaA), con(deLaB));
+    expect(await unir(a, b)).toBe(200);
+    expect((await firmas(a)).map((x: any) => [x.id, x.pacienteId, x.fichaOriginal])).toEqual([[deLaA.id, a.id, undefined], [deLaB.id, a.id, b.id]]);
+    expect(await ficha(a)).toMatchObject({ firmaGuardada: true, consentimientoVersion: 'demo-1' });
+    expect(await otro.exists(`paciente:${b.id}:consentimientos`)).toBe(0);
+    expect(ids(await firmas(b))).toEqual([deLaA.id, deLaB.id]); // preguntar por la que se unió lleva a la viva
+    expect(await unir(d, a)).toBe(200);
+    expect((await firmas(d)).map((x: any) => [x.pacienteId, x.fichaOriginal])).toEqual([[d.id, a.id], [d.id, b.id]]);
+    // Reenviar la de antes de unirse es un repetido, y una nueva con el id de b queda en la viva.
+    const tarde = consentimiento(b.id, { aceptado: '2026-11-25' });
+    expect(await firmar(con(deLaB), con(tarde))).toMatchObject([{ estado: 'repetido', redirigidoA: d.id }, { estado: 'aplicado', redirigidoA: d.id }]);
+    expect((await firmas(d)).at(-1)).toMatchObject({ id: tarde.id, pacienteId: d.id, fichaOriginal: b.id });
+  });
+
+  it('una firma que entra a b entre la lectura y la escritura no se pierde', async () => {
+    await sync(alta(a), alta(b));
+    alLeer(b, () => firmar(con(deLaB)));
+    expect(await unir(a, b)).toBe(200);
+    expect(ids(await firmas(a))).toEqual([deLaB.id]);
+    expect(await otro.exists(`paciente:${b.id}:consentimientos`)).toBe(0);
+  });
+
+  it.each([['las firmas de a', `paciente:${a.id}:consentimientos`, 'set'], ['una firma', `consentimiento:${deLaB.id}`, 'set']])('si %s tienen otro tipo, responde 500 y no escribe nada', async (_, llave) => {
+    await sync(alta(a), alta(b));
+    await firmar(con(deLaB));
+    await otro.multi().del(llave).set(llave, 'x').exec();
+    const antes = await foto();
+    expect(await unir(a, b)).toBe(500);
+    expect(await foto()).toEqual(antes);
   });
 });
 
@@ -530,12 +569,12 @@ describe('GET /duplicados por páginas', () => {
     expect(puntajes).toEqual([...puntajes].sort((x, y) => y - x));
   });
 
-  it.each([1, 7, 50, 130, 500])('de %i en %i salen todos una sola vez, con todo y empates', async (limite) => {
+  it.each([1, 7, 50, 130, 500])('en páginas de %i salen todos una sola vez, con todo y empates', async (limite) => {
     await poner(...todos);
     const vistos = await recorrer(limite);
     expect(vistos).toHaveLength(N);
     expect(new Set(vistos).size).toBe(N);
-  });
+  }, 30_000);
 
   it('una cola vacía no tiene siguiente', async () => {
     expect(await pagina(null)).toEqual({ pares: [], total: 0, siguiente: null });

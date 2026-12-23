@@ -1,4 +1,5 @@
-// Lo que manda un teléfono a POST /api/sync. De aquí sale contrato/sync.schema.json (`pnpm contrato`).
+// Lo que manda un teléfono a POST /api/sync. De aquí salen contrato/sync.schema.json (la app instalada)
+// y contrato/sync-v1.schema.json (protocolo 1), con `pnpm contrato`.
 // JSON Schema no sabe de `refine`: donde hay uno, `meta` lo dice para los clientes que no son TypeScript.
 import { z } from 'zod';
 
@@ -55,6 +56,24 @@ export const Visita = z.object({
   estado: z.string().min(1).max(60).optional(),
   jornada: z.string().min(1).max(120).optional(),
 });
+const coordenada = z.number().min(0).max(1);
+const Punto = z.tuple([coordenada, coordenada]).meta({ minItems: 2, maxItems: 2 });
+export const Firma = z.strictObject({
+  metodo: z.enum(['dedo', 'lapiz', 'mouse']),
+  trazos: z.array(z.array(Punto)).min(1).max(200)
+    .refine((ts) => ts.some((t) => t.length >= 2), 'ningún trazo tiene dos puntos')
+    .refine((ts) => ts.reduce((n, t) => n + t.length, 0) <= 5000, 'más de 5,000 puntos')
+    .meta({ contains: { type: 'array', minItems: 2 }, description: 'Hasta 5,000 puntos entre todos los trazos' }),
+});
+export const Consentimiento = z.strictObject({
+  id: z.string().min(1),
+  pacienteId: z.string().min(1),
+  version: z.string().min(1).max(60),
+  huellaTexto: z.string().regex(/^[0-9a-f]{64}$/), // SHA-256 de los párrafos que vio, unidos con un salto de línea
+  aceptado: fechaISO,
+  registradoPor: z.string(),
+  firma: Firma,
+});
 // Campos de la paciente que se pueden corregir después del alta (no id, folio ni consentimiento).
 const Editables = Paciente.pick({
   nombre: true, apellidoPaterno: true, apellidoMaterno: true, nacimiento: true, edad: true, edadEn: true,
@@ -87,11 +106,14 @@ export const EventoV1 = z.discriminatedUnion('tipo', [
   z.strictObject({ llave: z.string().min(1), tipo: z.literal('alta'), paciente: Paciente.strict() }),
   z.strictObject({ llave: z.string().min(1), tipo: z.literal('estudio'), estudio: Estudio.strict() }),
   z.strictObject({ llave: z.string().min(1), tipo: z.literal('visita'), visita: Visita.strict() }),
+  z.strictObject({ llave: z.string().min(1), tipo: z.literal('consentimiento'), consentimiento: Consentimiento }),
   z.strictObject({
     llave: z.string().min(1), tipo: z.literal('actualizacion'),
     actualizacion: Actualizacion.extend({ campos: conAlgunCampo(Editables.strict()) }).strict(),
   }),
 ]);
+/** El lote como lo tiene que mandar un cliente: de aquí sale contrato/sync-v1.schema.json. */
+export const LoteV1 = SyncV1.extend({ eventos: z.array(EventoV1).max(500) });
 /** Qué estuvo mal, sin el valor: puede ser un dato de la paciente. */
 export function motivoDe(error: z.ZodError): string {
   const [i] = error.issues;

@@ -17,6 +17,10 @@ export const alta = (p: object): Ev => ({ llave: randomUUID(), tipo: 'alta', pac
 export const est = (e: object): Ev => ({ llave: randomUUID(), tipo: 'estudio', estudio: e });
 export const vis = (v: object): Ev => ({ llave: randomUUID(), tipo: 'visita', visita: v });
 export const act = (pacienteId: string, campos: object, versionBase = 1, autor = 'enf-1'): Ev => ({ llave: randomUUID(), tipo: 'actualizacion', actualizacion: { pacienteId, campos, versionBase, autor } });
+export const consentimiento = (pacienteId: string, o: Record<string, unknown> = {}) => ({
+  id: randomUUID(), pacienteId, version: 'demo-1', huellaTexto: 'a'.repeat(64), aceptado: '2026-11-21T10:05:00-06:00', registradoPor: 'enf-1', firma: { metodo: 'dedo', trazos: [[[0.1, 0.2], [0.5, 0.6]]] }, ...o,
+});
+export const con = (c: object): Ev => ({ llave: randomUUID(), tipo: 'consentimiento', consentimiento: c });
 export const conOtraLlave = (ev: Ev): Ev => ({ ...ev, llave: randomUUID() });
 
 const ESCRIBE = new Set(['set', 'hset', 'hsetnx', 'hincrby', 'sadd', 'srem', 'zadd', 'zrem', 'rpush', 'xadd', 'expire', 'publish', 'multi', 'eval', 'evalsha']);

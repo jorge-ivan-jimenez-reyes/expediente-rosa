@@ -17,7 +17,7 @@ const PERMITIDO: Record<Rol, Permitido> = {
   medico: COMPLETO,
   coordinacion: COMPLETO,
   enfermeria: {
-    paciente: [...IDENTIFICACION, 'nacimiento', 'edadEn', 'municipio', 'entidadNacimiento', 'idExterno', 'consentimiento', 'creadaPor', 'creada', 'version', 'fusionadaEn', 'estudios', 'visitas'],
+    paciente: [...IDENTIFICACION, 'nacimiento', 'edadEn', 'municipio', 'entidadNacimiento', 'idExterno', 'consentimiento', 'consentimientoVersion', 'firmaGuardada', 'creadaPor', 'creada', 'version', 'fusionadaEn', 'estudios', 'visitas'],
     visita: ['id', 'pacienteId', 'fecha', 'comunidad', 'motivo', 'registradaPor', 'estado', 'jornada'],
     estudio: MUESTRA,
     // Ni motivo ni plazos: un límite de 15 días ya dice que salió anormal.

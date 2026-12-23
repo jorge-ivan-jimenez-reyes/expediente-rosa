@@ -13,14 +13,14 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { etag } from 'hono/etag';
 import { secureHeaders } from 'hono/secure-headers';
 import { problemasDeConfig } from './config';
-import { conNombreDeHoy, EventoV1, motivoDe, PROTOCOLO, Sync, SyncV1, type Actualizacion, type CamposEditables, type Evento, type Paciente, type Visita } from './esquemas';
+import { conNombreDeHoy, EventoV1, motivoDe, PROTOCOLO, Sync, SyncV1, type Actualizacion, type CamposEditables, type Consentimiento, type Evento, type Paciente, type Visita } from './esquemas';
 import { conEdadFechada, diaDe, edadMostrada, hoy } from './edad';
 import { ajustarEstudio, conEtapa, etapaDe, type TEstudio, type TEstudioGuardado, type TEtapa } from './estudio';
 import { estaPendiente, vista } from './vista';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
 import { deCursor, paginaDuplicados } from './duplicados';
 import { clave, claveComunidad } from './texto';
-import { leerOrganizacion } from './organizacion';
+import { esTextoDe, leerOrganizacion } from './organizacion';
 import { decidirSeguimiento, estaIncompleto, type Seguimiento } from './reglas';
 import { cifrar, descifrar, sePuedeDescifrar, cifradoActivo, huellaDe } from './cifrado';
 import { guardarVector, camposVector, hayModuloSearch, crearIndice, indiceListo, knn, llaveVector } from './busqueda';
@@ -41,6 +41,7 @@ export const valkey = new Valkey(process.env.VALKEY_URL ?? 'redis://localhost:63
 type TEvento = z.infer<typeof EventoV1>;
 type TPaciente = z.infer<typeof Paciente>;
 type TVisita = z.infer<typeof Visita>;
+type TConsentimiento = z.infer<typeof Consentimiento>;
 type TActualizacion = z.infer<typeof Actualizacion>;
 type TCampos = z.infer<typeof CamposEditables>;
 export { etapaDe };
@@ -71,6 +72,9 @@ const K = {
   // Reto 1: visitas (hash por id + sorted set por paciente, score = fecha) y conflictos.
   visita: (id: string) => `visita:${id}`,
   visitas: (pacienteId: string) => `paciente:${pacienteId}:visitas`,
+  // Lo que firmó cada paciente (hash por id + sorted set por paciente, score = cuándo aceptó).
+  consentimiento: (id: string) => `consentimiento:${id}`,
+  consentimientos: (pacienteId: string) => `paciente:${pacienteId}:consentimientos`,
   conflicto: (id: string) => `conflicto:${id}`,
   conflictos: 'conflictos',
   // Brigada: papanicolaous esperando al patólogo (score = fecha de toma, epoch ms)
@@ -124,6 +128,25 @@ async function leerVisitas(pacienteId: string): Promise<TVisita[]> {
   for (const id of ids) p.hgetall(K.visita(id));
   const filas = (await p.exec()) ?? [];
   return filas.map(([, h]) => h as Record<string, string>).filter((h) => h?.id) as unknown as TVisita[];
+}
+
+// Versión, huella y firma van cifradas: la huella dice qué texto es igual que la versión.
+type ConsentimientoGuardado = Omit<TConsentimiento, 'firma'> & { firma: TConsentimiento['firma'] | null; textoDesconocido?: boolean; fichaOriginal?: string; sincronizo?: string };
+async function leerConsentimientos(pacienteId: string): Promise<ConsentimientoGuardado[]> {
+  const p = valkey.pipeline();
+  for (const id of await valkey.zrange(K.consentimientos(pacienteId), 0, -1)) p.hgetall(K.consentimiento(id));
+  return (sinErrores(await p.exec()) as Record<string, string>[]).map(({ textoDesconocido, ...h }) => ({
+    ...h, version: descifrar(h.version), huellaTexto: descifrar(h.huellaTexto),
+    // null = está guardada, pero no con la CLAVE_DATOS de ahora.
+    firma: sePuedeDescifrar(h.firma) ? JSON.parse(descifrar(h.firma)) : null,
+    ...(textoDesconocido ? { textoDesconocido: true } : {}),
+  }) as ConsentimientoGuardado);
+}
+/** Lo que se dice en la ficha: que hay firma y de qué versión es la última. La firma no sale de aquí. */
+async function resumenConsentimiento(pacienteId: string) {
+  const [ultimo] = await valkey.zrevrange(K.consentimientos(pacienteId), 0, 0);
+  const version = ultimo ? await valkey.hget(K.consentimiento(ultimo), 'version') : null;
+  return { ...(version ? { consentimientoVersion: descifrar(version) } : {}), firmaGuardada: !!ultimo };
 }
 
 // --- Bitácora (stream `eventos`) -------------------------------------------
@@ -494,6 +517,28 @@ const aplicarVisita = (recibida: TVisita, origen: Origen) => hastaQueQuede(async
   });
 });
 
+// --- Consentimientos: qué texto aceptó, cuándo y con qué firma ------------------
+const aplicarConsentimiento = (recibido: TConsentimiento, origen: Origen) => hastaQueQuede(async () => {
+  const viva = await fichaViva(recibido.pacienteId);
+  const { version, huellaTexto, firma, ...datos } = recibido;
+  const quien = { ...deQuien(viva, recibido.pacienteId), autor: recibido.registradoPor, consentimientoId: recibido.id };
+  const guardado: Record<string, string> = {
+    ...datos, pacienteId: viva.id, sincronizo: origen.sincronizo,
+    version: cifrar(version), huellaTexto: cifrar(huellaTexto), firma: cifrar(JSON.stringify(firma)),
+    // No se rechaza: la paciente sí firmó. Alguien tiene que ver qué texto fue.
+    ...(esTextoDe(ORGANIZACION, version, huellaTexto) ? {} : { textoDesconocido: '1' }),
+    ...(viva.id === recibido.pacienteId ? {} : { fichaOriginal: recibido.pacienteId }),
+  };
+  return aplicarUnidad({
+    tipo: 'consentimiento', id: recibido.id, origen, contenido: recibido, existe: [K.consentimiento(recibido.id), 'id'], destino: viva, rastro: quien,
+    comandos: [
+      ['zadd', K.consentimientos(viva.id), Date.parse(recibido.aceptado), recibido.id],
+      ['hset', K.consentimiento(recibido.id), ...Object.entries(guardado).flat()],
+      comandoBitacora({ ...origen, tipo: 'consentimiento', ...quien }),
+    ],
+  });
+});
+
 // --- Actualizaciones con versión (Reto 1) -----------------------------------
 // Compara y aplica en Valkey de un golpe: si alguien más ya cambió a la paciente
 // (versionBase ≠ version actual) no se toca nada. Si la ficha se unió a otra, versionBase habla
@@ -597,7 +642,8 @@ local function iguales(x, y)
 end
 if version(KEYS[2]) ~= leido.version
   or not iguales(redis.call('LRANGE', KEYS[3], 0, -1), leido.estudios)
-  or not iguales(redis.call('ZRANGE', KEYS[4], 0, -1, 'WITHSCORES'), leido.visitas) then return 'releer' end
+  or not iguales(redis.call('ZRANGE', KEYS[4], 0, -1, 'WITHSCORES'), leido.visitas)
+  or not iguales(redis.call('ZRANGE', KEYS[9], 0, -1, 'WITHSCORES'), leido.firmas) then return 'releer' end
 
 local pares, distintas = {}, {}
 for _, par in ipairs(redis.call('ZRANGE', KEYS[5], 0, -1)) do
@@ -634,6 +680,7 @@ correr(7, #ARGV)
 return 'unida'`;
 async function unir(a: string, b: string, autor: CamposBitacora) {
   const { estado } = await hastaQueQuede(async () => {
+    const firmas = await valkey.zrange(K.consentimientos(b), 0, -1, 'WITHSCORES');
     const [ficha, crudos, visitas] = await Promise.all([
       leerPaciente(b) as Promise<ConVersion | null>, valkey.lrange(K.estudios(b), 0, -1), valkey.zrange(K.visitas(b), 0, -1, 'WITHSCORES'),
     ]);
@@ -643,6 +690,9 @@ async function unir(a: string, b: string, autor: CamposBitacora) {
     const comandos: Comando[] = [
       ...estudios.flatMap((e): Comando[] => [['rpush', K.estudios(a), JSON.stringify({ ...e, pacienteId: a })], ['hset', K.estudioPaciente, e.id, a]]),
       ...chunk2(visitas).flatMap(([id, puntaje]): Comando[] => [['zadd', K.visitas(a), puntaje, id], ['hset', K.visita(id), 'pacienteId', a]]),
+      // La firma es de quien la dio: se queda anotada la primera ficha, por si la unión se deshace.
+      ...chunk2(firmas).flatMap(([id, puntaje]): Comando[] => [['zadd', K.consentimientos(a), puntaje, id], ['hsetnx', K.consentimiento(id), 'fichaOriginal', b], ['hset', K.consentimiento(id), 'pacienteId', a]]),
+      ['del', K.consentimientos(b)],
       ['del', K.estudios(b)], ['del', K.visitas(b)], ['del', llaveVector(b)],
       ['srem', K.todas, b], ['srem', K.comunidad(ficha.comunidad), b],
       ...llavesBloque(ficha).map((x): Comando => ['srem', K.bloque(x), b]),
@@ -650,10 +700,10 @@ async function unir(a: string, b: string, autor: CamposBitacora) {
       ['sadd', K.porBuscar, a],
       comandoBitacora({ tipo: 'duplicado-unir', pacienteId: a, otraPacienteId: b, ...autor }),
     ];
-    const leido = { version: ficha.version, estudios: crudos, ids: estudios.map((e) => e.id), visitas };
+    const leido = { version: ficha.version, estudios: crudos, ids: estudios.map((e) => e.id), visitas, firmas };
     return {
       estado: (await valkey.eval(
-        SCRIPT_UNIR, 8, K.paciente(a), K.paciente(b), K.estudios(b), K.visitas(b), K.duplicados, K.distintas(b), K.distintas(a), K.seguimiento,
+        SCRIPT_UNIR, 9, K.paciente(a), K.paciente(b), K.estudios(b), K.visitas(b), K.duplicados, K.distintas(b), K.distintas(a), K.seguimiento, K.consentimientos(b),
         a, b, JSON.stringify(leido), K.distintas(''), K.segEstudio(''), K.par(a, b), ...aplanar(comandos),
       )) as 'unida' | 'repetida' | 'no-existe' | 'ya-unida' | 'distintas' | 'releer',
     };
@@ -710,7 +760,8 @@ app.use('*', async (c, next) => {
 });
 
 // Tope de cada cuerpo. Va después de pedir sesión: a quien no ha entrado solo se le lee POST /sesion.
-// /sync lleva hasta 500 eventos y el más grande, un estudio con nota de 500 caracteres, pesa unos 2 KB.
+// /sync lleva hasta 500 eventos. Un estudio con nota de 500 caracteres pesa unos 2 KB y una firma de 5,000
+// puntos, hasta 240 KB: caben 500 estudios u 8 firmas de ese tamaño. Quien se pase recibe 413 y parte el lote.
 const tope = (maxSize: number) => bodyLimit({ maxSize, onError: (c) => c.json({ error: 'Lo que mandaste es demasiado grande.' }, 413) });
 const TOPE_SYNC = tope(500 * 4096), TOPE = tope(16 * 1024);
 app.use('*', (c, next) => (c.req.path === '/api/sync' ? TOPE_SYNC : TOPE)(c, next));
@@ -772,6 +823,7 @@ async function aplicarEvento(ev: TEvento, base: Origen, rol: Rol): Promise<Aplic
   }
   if (ev.tipo === 'estudio') return { ...(await aplicarEstudio(ev.estudio, base, rol)), marca: {}, parecidas: [] };
   if (ev.tipo === 'visita') return { estado: (await aplicarVisita(ev.visita, base)).estado, marca: {}, parecidas: [] };
+  if (ev.tipo === 'consentimiento') return { estado: (await aplicarConsentimiento(ev.consentimiento, base)).estado, marca: {}, parecidas: [] };
   const { estado, marca } = await aplicarActualizacion(ev.actualizacion, base);
   return { estado, marca, parecidas: [] };
 }
@@ -781,7 +833,7 @@ function alDia(ev: z.infer<typeof Evento>): TEvento {
   if (ev.tipo === 'actualizacion') return { ...ev, actualizacion: { ...ev.actualizacion, campos: conNombreDeHoy(ev.actualizacion.campos) } };
   return ev;
 }
-const pacienteDe = (ev: TEvento) => (ev.tipo === 'estudio' ? ev.estudio : ev.tipo === 'visita' ? ev.visita : ev.tipo === 'actualizacion' ? ev.actualizacion : null)?.pacienteId;
+const pacienteDe = (ev: TEvento) => (ev.tipo === 'estudio' ? ev.estudio : ev.tipo === 'visita' ? ev.visita : ev.tipo === 'consentimiento' ? ev.consentimiento : ev.tipo === 'actualizacion' ? ev.actualizacion : null)?.pacienteId;
 
 type Resultado = { llave: string | null } & (
   | { estado: 'aplicado' | 'repetido'; redirigidoA?: string }
@@ -848,7 +900,7 @@ app.get('/pacientes', solo(...BRIGADA), etag(), async (c) => {
   for (const id of ids) {
     const p = await leerPaciente(id);
     if (!p || (p as Record<string, unknown>).fusionadaEn) continue;
-    pacientes.push(ver(c, 'paciente', { ...p, estudios: await leerEstudios(id), visitas: await leerVisitas(id) }));
+    pacientes.push(ver(c, 'paciente', { ...p, ...(await resumenConsentimiento(id)), estudios: await leerEstudios(id), visitas: await leerVisitas(id) }));
   }
   return c.json(pacientes);
 });
@@ -856,7 +908,16 @@ app.get('/pacientes', solo(...BRIGADA), etag(), async (c) => {
 app.get('/pacientes/:id', solo(...TODOS), async (c) => {
   const p = await leerPaciente(c.req.param('id'));
   if (!p) return c.json({ error: 'no existe' }, 404);
-  return c.json(ver(c, 'paciente', { ...p, estudios: await leerEstudios(p.id), visitas: await leerVisitas(p.id) }));
+  return c.json(ver(c, 'paciente', { ...p, ...(await resumenConsentimiento(p.id)), estudios: await leerEstudios(p.id), visitas: await leerVisitas(p.id) }));
+});
+
+// Las firmas, solo para coordinación, y queda anotado que las vio. De una ficha unida, las de la que quedó.
+app.get('/pacientes/:id/consentimientos', solo(...COORD), async (c) => {
+  const id = c.req.param('id');
+  if (!(await valkey.hexists(K.paciente(id), 'id'))) return c.json({ error: 'no existe' }, 404);
+  const viva = await fichaViva(id);
+  await bitacora({ tipo: 'consentimiento-consultado', ...deQuien(viva, id), ...firma(c) });
+  return c.json(await leerConsentimientos(viva.id));
 });
 
 // Cola de revisión para la coordinadora: ella decide, nunca el sistema solo.
@@ -1203,6 +1264,7 @@ app.get('/bitacora', solo(...COORD), async (c) => {
         ...(f.otraPacienteId ?? f.b ? { otraPacienteId: f.otraPacienteId ?? f.b } : {}),
         ...(f.estudioId ?? f.estudio ? { estudioId: f.estudioId ?? f.estudio } : {}),
         ...(f.visitaId ? { visitaId: f.visitaId } : {}),
+        ...(f.consentimientoId ? { consentimientoId: f.consentimientoId } : {}),
         ...(f.conflictoId ? { conflictoId: f.conflictoId } : {}),
         ...(f.campos ? { campos: f.campos.split(',') } : {}),
         ...(f.version ? { version: Number(f.version) } : {}),

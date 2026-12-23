@@ -3,7 +3,7 @@
 import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest';
 import Valkey from 'iovalkey';
 import { huellaDe } from '../src/cifrado';
-import { inyectar, paciente, estudio, visita, alta, est, vis, act, conOtraLlave, type Ev } from './fallas';
+import { inyectar, paciente, estudio, visita, alta, est, vis, act, con, consentimiento, conOtraLlave, type Ev } from './fallas';
 
 const URL_PRUEBA = process.env.VALKEY_URL_TEST_ATOMICO ?? new URL('/7', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
 if (!/^rediss?:\/\/[^/?#]+\/7$/.test(URL_PRUEBA)) throw new Error('estas pruebas limpian la base: la URL debe terminar en /7'); // nunca borrar la DB de la demo
@@ -19,11 +19,14 @@ const otro = new Valkey(URL_PRUEBA); // segunda conexión, sin las fallas inyect
 vi.setSystemTime(new Date(process.env.RELOJ || '2026-12-01T18:00:00Z'));
 vi.spyOn(console, 'error').mockImplementation(() => {}); // los 500 de las caídas inyectadas
 
-const mandar = (eventos: object[]) => coord.request('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dispositivo: 'tel-1', eventos }) });
+// El consentimiento solo existe en el protocolo 1.
+const enV1 = (eventos: object[]) => eventos.some((e) => (e as Ev).tipo === 'consentimiento');
+const mandar = (eventos: object[]) => coord.request('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(enV1(eventos) ? { protocolo: 1 } : {}), dispositivo: 'tel-1', eventos }) });
 async function sync(...eventos: object[]) {
   const r = await mandar(eventos);
   expect(r.status).toBe(200);
   const j = await r.json() as any;
+  if (enV1(eventos)) for (const [cuenta, estado] of [['aplicados', 'aplicado'], ['repetidos', 'repetido']] as const) j[cuenta] = j.resultados.filter((x: any) => x.estado === estado).length;
   expect(j.aplicados + j.repetidos).toBe(eventos.length); // lo que el teléfono exige para borrar su cola
   return j;
 }
@@ -58,6 +61,14 @@ const casos: { nombre: string; antes: Ev[]; ev: Ev; revisar: () => Promise<void>
   {
     nombre: 'visita', antes: [alta(vecina)], ev: vis(visita(vecina.id)),
     revisar: async () => { expect(await otro.zcard(`paciente:${vecina.id}:visitas`)).toBe(1); },
+  },
+  {
+    nombre: 'consentimiento con su firma', antes: [alta(vecina)], ev: con(consentimiento(vecina.id)),
+    revisar: async () => {
+      expect(await otro.zcard(`paciente:${vecina.id}:consentimientos`)).toBe(1);
+      expect(await get(`/api/pacientes/${vecina.id}/consentimientos`)).toMatchObject([{ pacienteId: vecina.id, firma: { metodo: 'dedo' } }]);
+      await otro.xtrim('eventos', 'MAXLEN', 2); // sin la consulta que se acaba de hacer
+    },
   },
   {
     nombre: 'corrección que se aplica', antes: [alta(vecina)], ev: act(vecina.id, { apellidoPaterno: 'Zamora', comunidad: 'Naupan' }),
@@ -172,6 +183,7 @@ describe('id repetido con otro contenido', () => {
     ['alta', () => [alta(vecina), alta({ ...vecina, nombre: 'Otra', comunidad: 'Naupan' })]],
     ['estudio', () => { const e = estudio(vecina.id); return [est(e), est({ ...e, resultado: 'anormal', nota: 'masa espiculada' })]; }],
     ['visita', () => { const v = visita(vecina.id); return [vis(v), vis({ ...v, comunidad: 'Naupan' })]; }],
+    ['consentimiento', () => { const c = consentimiento(vecina.id); return [con(c), con({ ...c, firma: { metodo: 'mouse', trazos: [[[0, 0], [1, 1]]] } })]; }],
   ])('%s: no pisa lo guardado y deja una entrada en la bitácora, sin datos clínicos', async (tipo, hacer) => {
     const [original, distinto] = hacer();
     if (tipo !== 'alta') await sync(alta(vecina));
@@ -327,7 +339,10 @@ describe('fallas que no son caídas', () => {
     await sync(...antes);
     const reparar = await romper[falla](ev.tipo === 'alta' ? 'altas' : 'estudios');
     const rota = await foto();
-    expect((await mandar([ev])).status).toBe(500);
+    const r = await mandar([ev]);
+    // Con protocolo 1 el lote sigue y el que falló lo dice; sin él, se reenvía el lote entero.
+    if (enV1([ev])) expect(((await r.json()) as any).resultados).toMatchObject([{ estado: 'rechazado', motivo: 'error-interno', reintentable: true }]);
+    else expect(r.status).toBe(500);
     expect(await foto()).toEqual(rota);
     await reparar();
     expect(await sync(ev)).toMatchObject({ aplicados: 1 });
@@ -546,7 +561,7 @@ describe('migración a edadEn e idExterno', () => {
       expect(await foto(), `caída en la escritura ${n}`).toEqual(esperado);
     }
     expect(n).toBeGreaterThan(6);
-  });
+  }, 120_000); // arranca la API dos veces por cada escritura
 
   it('una corrección que entra a media migración no se pisa', async () => {
     await montar();

@@ -10,7 +10,7 @@ const completo = {
 };
 const paciente = {
   id: 'p-1', folio: 'F-1', nombre: 'Ana', apellidoPaterno: 'Robles', apellidoMaterno: 'Díaz', nacimiento: '1980-06-15', comunidad: 'Tuxpan', municipio: 'Tuxpan, Jalisco',
-  consentimiento: '2026-11-21', creadaPor: 'enf-1', creada: '2026-11-21', version: 1, campoNuevo: 'x',
+  consentimiento: '2026-11-21', consentimientoVersion: 'demo-1', firmaGuardada: true, creadaPor: 'enf-1', creada: '2026-11-21', version: 1, campoNuevo: 'x',
   estudios: [completo, { ...completo, id: 'e-2', tipo: 'mastografia' }], visitas: [{ id: 'v-1', pacienteId: 'p-1', fecha: '2026-11-21', comunidad: 'Tuxpan', registradaPor: 'enf-1' }],
 };
 
