@@ -114,4 +114,20 @@ describe('el teléfono de la prueba', () => {
     expect(otra.cola.map((e) => e.llave)).toEqual(['2']);
     expect(otra.decisiones).toEqual([{ tipo: 'unir', a: 'nueva', b: 'b' }]);
   });
+  it('si la base es otra no se aplicó nada: vuelve a mandar, primero lo que se había confirmado', async () => {
+    let epoca = 'vieja';
+    const llegaron: string[] = [];
+    const t = new Telefono('t', async (_m, _r, c: any) => {
+      if (c.epoca && c.epoca !== epoca) return { status: 409, datos: { error: '', epoca } };
+      llegaron.push(...c.eventos.map((e: Ev) => e.llave));
+      return { status: 200, datos: { epoca, resultados: c.eventos.map((e: Ev) => ({ llave: e.llave, estado: 'aplicado' })) } };
+    });
+    t.cola.push(ev('1'));
+    await t.subir();
+    epoca = 'nueva'; t.cola.push(ev('2'));
+    expect(await t.subir()).toBeNull();
+    await t.subir();
+    expect(llegaron).toEqual(['1', '1', '2']);
+    expect(t.cola).toEqual([]);
+  });
 });

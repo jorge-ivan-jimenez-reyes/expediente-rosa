@@ -9,6 +9,10 @@
     "dispositivo": {
       "type": "string"
     },
+    "epoca": {
+      "type": "string",
+      "minLength": 1
+    },
     "eventos": {
       "maxItems": 500,
       "type": "array",

@@ -116,7 +116,8 @@ Al unir, cada estudio, visita y consentimiento que se mueve guarda `fichaOrigina
 `epoca` identifica a la base. Nace al azar y cambia al restaurar un respaldo. Viene en `POST /sync` con `protocolo: 1` y en `GET /decisiones`. Un respaldo restaurado no tiene lo que llegó después de hacerse, así que:
 
 - El teléfono conserva 7 días los eventos ya confirmados.
-- Si `epoca` cambia, vuelve a poner esos eventos en la cola, olvida su cursor y sus `ETag`, y baja todo de nuevo. El servidor contesta `repetido` a lo que sí tenía.
+- El teléfono manda en `POST /sync` la `epoca` que conoce. Si la base ya es otra, contesta 409 `{ error, epoca }` y no aplica ningún evento. Es opcional: sin ella se aplica todo, como en un teléfono nuevo.
+- Si `epoca` cambia, vuelve a poner esos eventos en la cola, antes de lo que falta por mandar y en el orden en que se capturaron, olvida su cursor y sus `ETag`, y baja todo de nuevo. El servidor contesta `repetido` a lo que sí tenía.
 - Mientras quede algo en la cola no borra ninguna ficha porque el servidor no la conozca.
 - Al salir de la cuenta los confirmados se borran con lo demás.
 
@@ -164,7 +165,7 @@ Sesión: `POST /sesion` con `{ usuario, contrasena }` → `{ token, cuenta: { lo
 
 | Método y ruta | Devuelve |
 |---|---|
-| `POST /sync` | Con `protocolo: 1`, `{ protocolo, epoca, resultados[], posiblesDuplicados[] }`: ver «Protocolo 1». Sin él, `{ aplicados, repetidos, posiblesDuplicados[], conflictos[] }`, para la app ya instalada |
+| `POST /sync` | Con `protocolo: 1`, `{ protocolo, epoca, resultados[], posiblesDuplicados[] }`, o 409 si la base ya es otra: ver «Protocolo 1» y «Época». Sin él, `{ aplicados, repetidos, posiblesDuplicados[], conflictos[] }`, para la app ya instalada |
 | `GET /pacientes?comunidad=` · `GET /pacientes/:id` | Paciente(s) con `estudios[]` (nota y consentimiento ya descifrados), según el rol. La lista sin `comunidad`, o con puros espacios, responde 400 `{ error }` |
 | `GET /pacientes/:id/consentimientos` | Coordinación. `[{ id, pacienteId, fichaOriginal?, version, huellaTexto, textoDesconocido?, aceptado, registradoPor, sincronizo, firma }]`, del más viejo al más nuevo; de una ficha unida, los de la viva. `firma: null` si no se puede abrir con la `CLAVE_DATOS` actual. 404 si no existe. Valkey: hash `consentimiento:<id>` (`version`, `huellaTexto` y `firma` cifradas) + sorted set `paciente:<id>:consentimientos` (score = `aceptado`) |
 | `GET /duplicados?limite=50&cursor=` · `POST /duplicados/resolver` | `{ pares: [{ llave, puntaje, razones, a, b }], total, siguiente }`, el puntaje más alto primero (`limite` 1–500; 400 si el cursor no sirve) · `{ ok }`. Body `{ a, b, decision: 'unir' \| 'separar' }`; al unir queda `a`. 400 si son la misma, 404 si alguna no existe, 409 si `a` ya se unió a otra o `b` a una distinta, si se quiere unir un par que alguien ya marcó como distinto, o separar uno que ya se unió; con `versiones: { a, b }` (opcional: las `version` que vio quien decide), 409 si alguna cambió desde entonces. El 409 dice por qué en `motivo`: `cambio`, `ya-unida` o `distintas`; repetir la misma decisión responde 200 y no cambia nada. Detalle en «Unir dos fichas» |
@@ -212,7 +213,7 @@ Cola, seguimiento, contadores y tablero salen del estudio ya ajustado. Un reenv�
 
 ### Protocolo 1
 
-`POST /sync` con `{ protocolo: 1, dispositivo, eventos }` valida cada evento aparte y responde uno por uno, en el mismo orden:
+`POST /sync` con `{ protocolo: 1, dispositivo, epoca?, eventos }` valida cada evento aparte y responde uno por uno, en el mismo orden:
 
 - `{ llave, estado: 'aplicado' | 'repetido', porConfirmar? }`: el teléfono lo quita de su cola. `porConfirmar: true`: traía el resultado de un papanicolaou, o una conducta que pide seguimiento, que esta cuenta no puede afirmar; quedó en `declarado` hasta que patología lo lea, y hay que decirlo.
 - `{ llave, estado: 'conflicto', conflictoId }`: también lo quita; decide coordinación. Un reenvío trae el mismo `conflictoId`.

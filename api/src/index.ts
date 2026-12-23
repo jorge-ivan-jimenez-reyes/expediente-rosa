@@ -1226,9 +1226,12 @@ app.post('/sync', solo(...BRIGADA), async (c) => {
     if (cuerpo.protocolo !== PROTOCOLO) return c.json({ error: 'Actualiza la app para poder sincronizar.', minimo: PROTOCOLO, maximo: PROTOCOLO }, 426);
     const lote = SyncV1.safeParse(cuerpo);
     if (!lote.success) return c.json({ error: lote.error.issues }, 400);
-    const { dispositivo, eventos } = lote.data, resultados: Resultado[] = [];
+    const { dispositivo, eventos } = lote.data, resultados: Resultado[] = [], epoca = await leerEpoca();
+    // Se restauró un respaldo: el teléfono tiene que mandar primero lo que esta base perdió. Una corrección hecha
+    // encima de otra que ya no está quedaría en conflicto sin que nadie se hubiera contradicho.
+    if (lote.data.epoca && lote.data.epoca !== epoca) return c.json({ error: 'El servidor se restauró de un respaldo.', epoca }, 409);
     for (const ev of eventos) resultados.push(await aplicarV1(ev, { dispositivo, sincronizo }, rol, posiblesDuplicados));
-    return c.json({ protocolo: PROTOCOLO, epoca: await leerEpoca(), resultados, posiblesDuplicados });
+    return c.json({ protocolo: PROTOCOLO, epoca, resultados, posiblesDuplicados });
   }
   const body = Sync.safeParse(cuerpo);
   if (!body.success) return c.json({ error: body.error.issues }, 400);
