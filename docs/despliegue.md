@@ -173,6 +173,97 @@ Para regresar, haz lo mismo con `git checkout --detach <commit anterior>` y sin 
 
 El CI corre los dos en cada PR.
 
+## Capacidad
+
+Medido el 23-dic-2026 en una máquina de GitHub con 4 núcleos y nada más corriendo, con `pnpm carga:completa` y datos ficticios: 60,000 pacientes, 80,000 estudios, 1,000 pares en la cola, 500 conflictos y 352,000 renglones de bitácora. Valkey y la API corrieron como en producción, cada uno en su contenedor con límite y con el AOF en `always`. Es una sola corrida y no es la máquina de AWS: son cifras para comparar, no una promesa.
+
+**Memoria de Valkey.** Usó 612 MB, unos 10.7 KB por paciente. La mitad son las firmas. **No cabe en los 512 MB de `valkey.conf`.** Al pasar del 75% de `maxmemory` ya hay que hacer algo, así que lo que cuenta es la columna de en medio:
+
+| `maxmemory` | Pacientes al 75% | Con la memoria agotada |
+|---|---|---|
+| 512 MB, hoy | unas 37,500 | unas 50,000 |
+| 1 GB | unas 75,000 | unas 100,000 |
+
+La cuenta es lineal, y la base no lo es: las firmas, los reintentos, los conflictos y la bitácora, que no se recorta, crecen aunque no entren pacientes nuevas. `pnpm carga:memoria` hace la cuenta con la base que tengas.
+
+Propuesta, sin aplicar todavía, porque cambia la máquina y el costo:
+
+| | Hoy | Para 60,000 pacientes | Qué la respalda |
+|---|---|---|---|
+| `maxmemory` | 512 MB | 1 GB | Con 613 MB queda al 60% |
+| `mem_limit` de Valkey | 1 GB | 2 GB | Al reescribir el AOF con 20 teléfonos encima llegó a 902 MB, 1,053 con la caché de disco |
+| `mem_limit` de la API | 512 MB | 512 MB, igual | Lo más que usó fueron 326 MB con 20 teléfonos, y 384 en el peor caso del asistente |
+| Máquina | t4g.small, 2 GB | 4 GB | Los picos de los dos suman más de 1.4 GB, sin contar el sistema ni los respaldos |
+
+Comprimir la firma antes de cifrarla la bajó de unos 4,140 a 1,435 caracteres en una muestra. No está hecho: una versión anterior de la API no podría leerlas, y eso impide regresar.
+
+**Tiempos**, en milisegundos, con la API en 512 MB. Donde hay menos de 20 muestras, el p95 es simplemente la más lenta:
+
+| Ruta | Sola, p50 | Sola, p95 | Con 20 teléfonos, p50 | Con 20 teléfonos, p95 |
+|---|---|---|---|---|
+| Abrir una ficha | 2 | 4 | 592 | 706 |
+| Buscar | 81 | 172 | 1,264 | 1,801 |
+| Buscar «Hernández» | 215 | 417 | 2,522 | 3,207 |
+| Bajar una comunidad de 200 | 28 | 314 | 765 | 1,431 |
+| Bajar una comunidad de 4,000 | 429 | 536 | 5,012 | 7,142 |
+| Seguimiento, médico | 176 | 196 | 3,034 | 3,119 |
+| Seguimiento, enfermería | 1,205 | 1,359 | 21,005 | 24,027 |
+| Estudios incompletos | 1,136 | 1,172 | 24,284 | 31,674 |
+| Unir dos fichas | 82 | 182 | 1,532 | 2,421 |
+| Resumen | 3,228 | 3,271 | 24,063 | 24,519 |
+| Bitácora de una paciente | 3,370 | 3,416 | 34,027 | 37,848 |
+| Asistente | 6,256 | 6,372 | 35,607 | 36,982 |
+
+La meta era un p95 de 300 ms. Sola la cumplen casi todas las rutas de una ficha. Las que recorren a todas las pacientes, no: seguimiento de enfermería sin elegir comunidad, incompletos, resumen, bitácora de una paciente y asistente.
+
+«Con 20 teléfonos» es el peor caso: suben sin parar durante toda la medición. La API aplicó unos 47 eventos por segundo, así que un día de 20 teléfonos con 100 eventos cada uno entra en menos de un minuto. El límite es el procesador de la API, que atiende todo en un solo proceso; lo que más detuvo a Valkey fueron 43 ms. Darle 1 GB en vez de 512 MB no cambió eso.
+
+**Con esa base y los 20 subiendo a la vez, un lote de 200 tardó 83 segundos.** Las apps mandan 100 y esperan 30 segundos, 45 en la web: por la cuenta, varios envíos se cortarían de su lado. El servidor termina el lote de todos modos y al reintentar salen como repetidos, así que nada se pierde ni se duplica, pero tarda más y gasta de más. No está probado con las apps.
+
+Con 2,000 pacientes y los mismos 20 teléfonos, el seguimiento y los incompletos quedaron por debajo de 0.8 segundos.
+
+El primer arranque con la base llena tardó 55 segundos en poner los datos al día; los siguientes, medio segundo.
+
+**Lo que se pierde.** Se comparó el contenido completo de cada ficha antes y después: resultado, clasificación, nota, visitas, firmas, seguimiento, índices, decisión y bitácora.
+
+- **Caídas.** Con la base llena, 82,712 pacientes, diez muertes de la API y diez de Valkey en `always`: nada perdido. Con 2,000 pacientes, cuatro semillas por caso y en cada una seis muertes de la API, seis de Valkey y respuestas cortadas a la mitad:
+
+  | Modo de Valkey | Disco normal | Disco frenado a 2 MB/s y 100 escrituras por segundo |
+  |---|---|---|
+  | `always`, el de producción | nada perdido, 35,500 eventos | nada perdido, 2,900 eventos |
+  | `everysec` | nada perdido, 46,500 eventos | **perdió eventos ya confirmados** en una; las otras tres no terminaron |
+
+  Con `everysec` Valkey contesta antes de escribir si el disco va lento. En una de esas corridas faltaron 229 registros que el teléfono ya daba por guardados, con su bitácora. En las otras tres quedaron de 4 a 7 eventos que nunca entraron; lo más probable es que se perdiera el alta de la que dependían, sin comprobarlo. `always` escribe antes de contestar, a cambio de ir más despacio con un disco lento. **No lo cambies**, y si algún día Valkey corre en un servicio administrado, comprueba que ofrezca lo mismo.
+
+  La misma prueba detectó cinco versiones de la API descompuestas a propósito, así que un resultado limpio sí dice algo.
+- **Memoria agotada a mitad de un lote.** Lo que ya entró se queda. Con `protocolo: 1` la API contesta 200 y dice evento por evento cuáles se aplicaron y cuáles se rechazaron, y el teléfono conserva esos. Sin `protocolo` contesta 500 aunque una parte ya se haya guardado; al reenviar el lote cuenta como repetida. En los dos casos no quedó ningún evento a medias, se pudo seguir leyendo y al haber lugar todo entró una vez.
+- **Respaldo restaurado.** Un teléfono simulado notó solo el cambio de época y volvió a mandar lo de los últimos siete días. **No vuelve** lo que se confirmó hace más de siete días, ni lo que coordinación decidió en el panel después del respaldo, como una unión: esas decisiones no están en ningún teléfono.
+
+**Cuándo ya no basta:** la memoria pasa del 75% de `maxmemory`, un script pasa de 50 ms en `SLOWLOG`, o el resumen tarda más de lo que coordinación acepta esperar.
+
+**Qué no está medido:**
+
+- Un corte de luz. Matar el proceso no es apagar la máquina.
+- Las apps de iPhone y Android recuperándose de un respaldo: se probó con un teléfono simulado que cumple el contrato.
+- La máquina de AWS.
+
+Un solo comando, desde `api/`, repite toda la medición: genera la base, la mide sola y con 20 teléfonos con la API en 512 MB y en 1 GB, la tumba, deja un resumen y borra sus contenedores. Usa un Valkey propio y no descarga imágenes:
+
+```bash
+pnpm carga:completa
+```
+
+Antes de empezar revisa que haya disco, unos 4 GB libres para 60,000 pacientes, y espera a que la máquina se desocupe. Tardó 45 minutos. Con `--pacientes 2000 --memorias 512 --segundos 2 --caidas 4` es el ensayo chico, de unos 3 minutos. Sale con error si algo no cuadra, y `resumen.md` dice qué.
+
+Por partes, en una base vacía. `carga:generar` se niega si la base tiene cualquier cosa, y los demás si no la creó él; las contraseñas y la llave son nuevas en cada corrida:
+
+```bash
+export VALKEY_URL=redis://127.0.0.1:6418
+pnpm carga:generar && pnpm carga:memoria
+pnpm carga:medir --contenedor <el de ese Valkey> --memoria 512
+pnpm caidas --llena --contenedor <el de ese Valkey>
+```
+
 ## Antes de guardar datos reales
 
 - Un simulacro de restauración en la máquina de verdad, con una persona siguiendo estos pasos. La ida y vuelta la prueba un script, no se ha hecho en AWS.

@@ -909,3 +909,21 @@ it('si el conteo de pacientes no se puede leer, contesta error y no una cifra me
   await otro.sadd('pacientes', 'dañada');
   expect((await coord.request('/api/estadisticas')).status).toBe(500);
 });
+
+it('lo que se lee por lotes no pierde ni repite a nadie cuando son más de un lote', async () => {
+  // Apellidos que no se parecen: aquí no se buscan duplicadas.
+  const letras = (i: number) => [...'bdfklmnprt'][i % 10] + [...'aeiou'][Math.floor(i / 10) % 5], apellido = (i: number) => letras(i) + letras(Math.floor(i / 50)) + letras(i * 7);
+  const N = 520, gente = Array.from({ length: N }, (_, i) => paciente({ id: `paciente-${i}`, nombre: apellido(i * 3), apellidoPaterno: apellido(i), comunidad: i % 2 ? 'Tuxpan' : 'Naupan' }));
+  // En las orillas de cada lote (250 y 500), alguien con algo por hacer.
+  const con = [0, 249, 250, 251, 499, 500, 501, N - 1];
+  for (let i = 0; i < N; i += 100) await sync(...gente.slice(i, i + 100).map((p) => alta(p)));
+  await sync(...con.flatMap((i) => [vis(visita(gente[i].id)), est(estudio(gente[i].id, { id: `normal-${i}`, resultado: 'normal' })), est(estudio(gente[i].id, { id: `cero-${i}`, resultado: 'pendiente', clasificacion: 'BI-RADS 0' }))]));
+  const todas = [...await get('/api/pacientes?comunidad=tuxpan'), ...await get('/api/pacientes?comunidad=naupan')];
+  expect(ids(todas).sort()).toEqual(ids(gente).sort());
+  expect(todas.filter((p: any) => p.estudios.length).map((p: any) => [p.id, p.estudios.length, p.visitas.length]).sort()).toEqual(con.map((i) => [`paciente-${i}`, 2, 1]).sort());
+  expect(todas.find((p: any) => p.id === 'paciente-250')).toEqual(await ficha(gente[250]));
+  expect(await get('/api/resumen')).toMatchObject({ personasUnicas: N, visitas: con.length, estudios: { total: 2 * con.length } });
+  expect((await get('/api/seguimiento/incompletos')).map((x: any) => x.estudioId).sort()).toEqual(con.map((i) => `cero-${i}`).sort());
+  const enfermera = comoRol(app, valkey, 'enfermeria');
+  expect((await (await enfermera.request('/api/seguimiento')).json() as any[]).map((x) => x.estudioId).sort()).toEqual(expect.arrayContaining(con.map((i) => `normal-${i}`).sort()));
+}, 120_000);

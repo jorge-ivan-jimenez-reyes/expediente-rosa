@@ -72,11 +72,23 @@ export const llavesBusqueda = (p: DatosPaciente): string[] => (p.apellidoMaterno
   ? [...new Set([...llavesBloque(p), ...llavesBloque({ ...p, apellidoPaterno: p.apellidoMaterno, apellidoMaterno: p.apellidoPaterno })])]
   : llavesBloque(p));
 
+// Los mismos nombres salen miles de veces en una búsqueda: se recuerda cómo suenan. No es estado, siempre da lo mismo.
+const sonidos = new Map<string, string>();
+function comoSuena(texto?: string | null): string {
+  const s = texto ?? '';
+  let x = sonidos.get(s);
+  if (x === undefined) {
+    if (sonidos.size >= 20_000) sonidos.clear();
+    sonidos.set(s, x = normalizar(s).split(' ').map(fonetica).join(' '));
+  }
+  return x;
+}
+
 export interface Resultado { puntaje: number; razones: string[] }
 
 export function comparar(a: DatosPaciente, b: DatosPaciente): Resultado {
   const razones: string[] = [];
-  const f = (s?: string) => normalizar(s ?? '').split(' ').map(fonetica).join(' ');
+  const f = comoSuena;
   const sNombre = jaroWinkler(f(a.nombre), f(b.nombre));
   const sPat = jaroWinkler(f(a.apellidoPaterno), f(b.apellidoPaterno));
   // Si a alguna le falta el apellido materno, no se adivina: se reparte su peso.
