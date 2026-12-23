@@ -11,7 +11,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
-import { cifrar, descifrar, cifradoActivo } from './cifrado';
+import { cifrar, descifrar, sePuedeDescifrar, cifradoActivo } from './cifrado';
 import { guardarVector, hayModuloSearch, crearIndice, knn, llaveVector } from './busqueda';
 import { existsSync } from 'node:fs';
 import { armar, revisar, llamarModelo, type Fuente, type BitacoraA } from './asistente';
@@ -829,16 +829,19 @@ for i, v in ipairs(xs) do
 end
 return 0`;
 
-type Cambio = { error: 'no-existe' | 'conflicto'; etapa?: TEtapa } | { estudio: TEstudioGuardado; antes: TEstudioGuardado };
-async function cambiarEstudio(id: string, fn: (e: TEstudioGuardado) => TEstudioGuardado | { conflicto: TEtapa }): Promise<Cambio> {
+type Cambio = { error: 'no-existe' | 'conflicto' | 'llave'; etapa?: TEtapa } | { estudio: TEstudioGuardado };
+/** `fn` dice qué campos cambian. La nota guardada no se descifra: si no viene otra, se queda byte por byte. */
+async function cambiarEstudio(id: string, fn: (e: TEstudioGuardado) => Partial<TEstudioGuardado> | { conflicto: TEtapa }): Promise<Cambio> {
   for (let intento = 0; intento < 5; intento++) {
     const u = await ubicarEstudio(id);
     if (!u) return { error: 'no-existe' };
-    const antes = leerEstudio(u.crudo);
-    const nuevo = fn(antes);
-    if ('conflicto' in nuevo) return { error: 'conflicto', etapa: nuevo.conflicto };
-    const ok = await valkey.eval(SCRIPT_CAMBIAR_ESTUDIO, 2, K.estudios(u.pacienteId), K.patologia, u.crudo, serializarEstudio(nuevo), id);
-    if (ok === 1) return { estudio: nuevo, antes };
+    const cambios = fn(u.e);
+    if ('conflicto' in cambios) return { error: 'conflicto', etapa: cambios.conflicto };
+    // Una nota nueva reemplaza a la anterior, pero no a una que esta llave no puede abrir.
+    if (cambios.nota && u.e.nota && !sePuedeDescifrar(u.e.nota)) return { error: 'llave' };
+    const nuevo = JSON.stringify({ ...u.e, ...cambios, ...(cambios.nota ? { nota: cifrar(cambios.nota) } : {}) });
+    const ok = await valkey.eval(SCRIPT_CAMBIAR_ESTUDIO, 2, K.estudios(u.pacienteId), K.patologia, u.crudo, nuevo, id);
+    if (ok === 1) return { estudio: leerEstudio(nuevo) };
   }
   return { error: 'conflicto' };
 }
@@ -889,12 +892,12 @@ app.post('/estudios/:id/interpretacion', solo('patologia'), async (c) => {
   const r = await cambiarEstudio(c.req.param('id'), (e) => {
     if (e.etapa === 'interpretado' || e.etapa === 'avisado') return { conflicto: e.etapa };
     return {
-      ...e, resultado, etapa: 'interpretado', interpretadoPor: patologo, interpretadoEn: ahora,
+      resultado, etapa: 'interpretado', interpretadoPor: patologo, interpretadoEn: ahora,
       ...(clasificacion ? { clasificacion } : {}), ...(nota ? { nota } : {}), ...(cedula ? { cedula } : {}),
     };
   });
-  if ('error' in r) return r.error === 'no-existe'
-    ? c.json({ error: 'no existe' }, 404)
+  if ('error' in r) return r.error === 'no-existe' ? c.json({ error: 'no existe' }, 404)
+    : r.error === 'llave' ? c.json({ error: 'Este estudio ya tiene una nota que la CLAVE_DATOS actual no puede abrir. No se guardó nada.' }, 503)
     : c.json({ error: 'ya estaba interpretado', etapa: r.etapa }, 409);
   const e = r.estudio;
   // Anormal o Bethesda distinta de «Negativa» → seguimiento a 15 días desde hoy.
@@ -911,7 +914,7 @@ app.post('/estudios/:id/avisado', solo(...BRIGADA), async (c) => {
   const autor = quien(c);
   const r = await cambiarEstudio(c.req.param('id'), (e) => {
     if (e.etapa !== 'interpretado') return { conflicto: e.etapa ?? etapaDe(e) };
-    return { ...e, etapa: 'avisado', avisadoPor: autor, avisadoEn: new Date().toISOString() };
+    return { etapa: 'avisado', avisadoPor: autor, avisadoEn: new Date().toISOString() };
   });
   if ('error' in r) return r.error === 'no-existe'
     ? c.json({ error: 'no existe' }, 404)
