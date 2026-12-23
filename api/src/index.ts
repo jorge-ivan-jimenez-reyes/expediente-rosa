@@ -707,8 +707,9 @@ const aplicarVisita = (recibida: VisitaGuardada, origen: Origen, cierre?: Cierre
 // --- Consentimientos: qué texto aceptó, cuándo y con qué firma ------------------
 // El teléfono borra su copia a los siete días de un `repetido`: si aquí falta la firma, se guarda la que mandó.
 const SCRIPT_REPONER_FIRMA = `
-if redis.call('HEXISTS', KEYS[1], 'firma') == 1 then return 'esta' end
+if (redis.call('HGET', KEYS[1], 'firma') or '') ~= '' then return 'esta' end
 if redis.call('HEXISTS', KEYS[3], 'fusionadaEn') == 1 then return 'releer' end
+redis.call('HDEL', KEYS[1], 'firma')
 for i = 3, #ARGV, 2 do redis.call('HSETNX', KEYS[1], ARGV[i], ARGV[i + 1]) end
 redis.call('ZADD', KEYS[2], ARGV[1], ARGV[2])
 return 'repuesta'`;
@@ -826,8 +827,9 @@ const aplicarActualizacion = (a: TActualizacion, origen: Origen) => hastaQueQued
   const campos = conEdadFechada(a.campos, hoy()); // en un conflicto, la fecha es la del día en que llegó
   // La edad se compara por el año en que nació: la misma, preguntada otro día, no es otro dato.
   const valor = (p: ConVersion | null, k: string) => (k === 'edad' ? p && anioEstimado({ edad: p.edad, edadEn: p.edadEn }) : (p as Record<string, unknown> | null)?.[k]);
+  const cambioDesdeQueSeVio = !!a.visto && nombres.some((k) => (valor(nombrada, k) || null) !== (valor(a.visto as ConVersion, k) || null));
   const motivo = !antes ? 'paciente-no-existe'
-    : leida !== a.versionBase ? 'version-distinta'
+    : leida !== a.versionBase || cambioDesdeQueSeVio ? 'version-distinta'
       : nombres.some((k) => valor(antes, k) !== valor(nombrada, k)) ? 'ficha-unida' : null;
   const puesta = !!nombrada && leida !== a.versionBase && nombres.every((k) => valor(nombrada, k) === valor(campos as ConVersion, k));
   let marca: Marca = {}, comandos: Comando[];

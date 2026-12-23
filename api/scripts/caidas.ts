@@ -395,7 +395,12 @@ export async function correrLlena(o: { url: string; contenedor: string; caidas?:
     const reenvio = await directo('POST', '/sync', { dispositivo: 'tel-viejo', eventos: viejo.x.c.eventos });
     if (reenvio.status !== 200 || reenvio.datos.aplicados + reenvio.datos.repetidos !== viejo.x.c.eventos.length || reenvio.datos.repetidos < viejo.x.entraron) problemas.push(`memoria, sin protocolo: el reenvío contestó ${reenvio.status} ${JSON.stringify({ ...reenvio.datos, posiblesDuplicados: undefined }).slice(0, 200)}`);
     // La app instalada ya no vuelve a mandar nada: con ese 200 todo tiene que estar, sin otro envío que lo complete.
+    // No dice cuáles chocaron: eso se lee de la bitácora, sin escribir. De lo demás tiene que estar su contenido.
     const confirmados = new Map(viejo.x.c.eventos.map((e): [string, Desenlace] => [e.llave, { estado: 'aplicado' }]));
+    for (const [, c] of await db.xrange('eventos', `(${finBitacora}`, '+') as [string, string[]][]) {
+      const f = Object.fromEntries(Array.from({ length: c.length / 2 }, (_, i) => [c[2 * i], c[2 * i + 1]]));
+      if (f.tipo === 'conflicto' && confirmados.has(f.llave)) confirmados.set(f.llave, { estado: 'conflicto', conflictoId: f.conflictoId });
+    }
     informe.memoriaLlena = {
       protocolo1: { estado: uno.x.status, aplicados: uno.x.entraron, rechazados: uno.x.rechazados.length, motivos: [...new Set(uno.x.rechazados.map((d) => d.motivo))], lectura: uno.lectura, intentos: uno.intentos, aLaMitad },
       sinProtocolo: { estado: viejo.x.status, yaHabianEntrado: viejo.x.entraron, de: viejo.x.c.eventos.length, lectura: viejo.lectura },

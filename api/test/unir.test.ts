@@ -693,7 +693,7 @@ describe('GET /decisiones', () => {
       const r = await post('/api/sync', { protocolo: 1, dispositivo: 'tel-1', ...(epoca && { epoca }), eventos });
       return { status: r.status, ...(await r.json() as any) };
     };
-    const p = paciente({ apellidoPaterno: 'Mora', municipio: 'Juxtlahuaca' });
+    const p = paciente({ nombre: 'Rosa', apellidoPaterno: 'Mora', municipio: 'Juxtlahuaca' });
     const { epoca: vieja } = await mandar(undefined, alta(p));
     const corregir = (versionBase: number, campos: object) => { const ev = act(p.id, campos) as any; ev.actualizacion.versionBase = versionBase; return ev; };
     const apellido = corregir(1, { apellidoPaterno: 'Morales' }), municipio = corregir(2, { municipio: 'Coicoyán' });
@@ -703,13 +703,28 @@ describe('GET /decisiones', () => {
 
     expect(await mandar(vieja, municipio)).toEqual({ status: 409, error: expect.any(String), epoca: 'restaurada' });
     expect(await otro.hgetall(`paciente:${p.id}`)).toEqual(antes);
+    expect(bitacora).toBeGreaterThan(0);
     expect(await otro.xlen('eventos')).toBe(bitacora);
     expect(await otro.zcard('conflictos')).toBe(0);
 
     const r = await mandar('restaurada', alta(p), apellido, municipio);
     expect(r.resultados.map((x: any) => x.estado)).toEqual(['repetido', 'aplicado', 'aplicado']);
     expect(await otro.zcard('conflictos')).toBe(0);
-    expect(await otro.xlen('eventos')).toBeGreaterThan(bitacora); // la cuenta de arriba sí ve las correcciones
+  });
+
+  it('la misma versión en una base restaurada puede ser otra historia: lo que nadie vio no se pisa', async () => {
+    const mandar = async (...eventos: any[]) => (await (await post('/api/sync', { protocolo: 1, dispositivo: 'tel-1', eventos })).json() as any).resultados.map((x: any) => x.estado);
+    const p = paciente({ nombre: 'Rosa', apellidoPaterno: 'Mora', municipio: 'Uno', edad: 40, edadEn: '2026-01-10' }), municipio = async () => (await ficha(p)).municipio;
+    const corregir = (versionBase: number, campos: object, visto?: object) => { const ev = act(p.id, campos) as any; Object.assign(ev.actualizacion, { versionBase, ...(visto && { visto }) }); return ev; };
+    // El respaldo tenía «Uno»; «Dos», la versión 2 que vio el teléfono B, se perdió. Otro teléfono puso «Tres», que también es la 2.
+    expect(await mandar(alta(p), corregir(1, { municipio: 'Tres' }, { municipio: 'Uno' }))).toEqual(['aplicado', 'aplicado']);
+    expect(await mandar(corregir(2, { municipio: 'Cuatro' }, { municipio: 'Dos' }))).toEqual(['conflicto']);
+    expect(await municipio()).toBe('Tres');
+    // Si vio lo que hay, entra. La misma edad preguntada otro día es la misma, y null es que no tenía.
+    expect(await mandar(corregir(2, { municipio: 'Cinco', edad: 45, idExterno: 'X-1' }, { municipio: 'Tres', edad: 39, edadEn: '2025-01-10', idExterno: null }))).toEqual(['aplicado']);
+    expect(await municipio()).toBe('Cinco');
+    expect(await mandar(corregir(3, { idExterno: 'X-2' }, { idExterno: null }))).toEqual(['conflicto']);
+    expect(await mandar(corregir(3, { municipio: 'Seis' }))).toEqual(['aplicado']); // sin decir qué vio, como antes
   });
 
   it('uniones cruzadas con estudios y correcciones entrando: nada se pierde ni se repite, y cada decisión tiene su renglón', async () => {

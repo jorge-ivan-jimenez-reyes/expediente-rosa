@@ -120,6 +120,7 @@ Al unir, cada estudio, visita y consentimiento que se mueve guarda `fichaOrigina
 - Si `epoca` cambia, vuelve a poner esos eventos en la cola, antes de lo que falta por mandar y en el orden en que se capturaron, olvida su cursor y sus `ETag`, y baja todo de nuevo. El servidor contesta `repetido` a lo que sí tenía.
 - Mientras quede algo en la cola no borra ninguna ficha porque el servidor no la conozca.
 - Al salir de la cuenta los confirmados se borran con lo demás.
+- Una corrección lleva `visto`: lo que el teléfono tenía en cada campo que cambia, con `null` si no tenía nada y `edadEn` junto con `edad`. Se guarda al capturarla y no se recalcula. Si en la ficha hay hoy otro valor, es un conflicto `version-distinta` aunque `versionBase` coincida: tras restaurar, la misma versión puede ser otra historia. Es opcional para las apps de antes.
 
 Es un texto opaco. Valkey: llave `epoca`. La API la crea al arrancar si falta y lo lee en cada respuesta; quien restaura un respaldo tiene que poner otro.
 

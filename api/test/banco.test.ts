@@ -74,7 +74,7 @@ describe('la comparación del contenido clínico', () => {
     ['una ficha que se unió a otra', () => db.del('paciente:unida')], ['a quién se unió', () => db.hdel('paciente:unida', 'fusionadaEn')], ['que dos son distintas', () => db.srem('distintas:a', 'b')],
   ])('ve que cambió %s', async (_que, danar) => {
     await ficha('a'); await ficha('b');
-    await db.hset('paciente:unida', { id: 'unida', fusionadaEn: 'a' }); await db.xadd('decisiones', '*', 'tipo', 'unir', 'a', 'a', 'b', 'unida');
+    await ficha('unida'); await db.srem('pacientes', 'unida'); await db.hset('paciente:unida', 'fusionadaEn', 'a'); await db.xadd('decisiones', '*', 'tipo', 'unir', 'a', 'a', 'b', 'unida');
     await db.sadd('distintas:a', 'b');
     const antes = await fotoBase(db);
     await db.sadd('distintas:a', 'c');

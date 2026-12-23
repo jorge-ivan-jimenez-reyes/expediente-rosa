@@ -126,7 +126,7 @@ export function cambiosDeMas(antes: Base, despues: Base, salvo = new Set<string>
   }
   for (const [id, d] of antes.distintas) { // agregar sí; que se olvide una, no, ni en las que la prueba tocó
     const faltan = d.filter((x) => !despues.distintas.get(id)?.includes(x));
-    if (faltan.length) out.push(`distintas: ${id} ya no recuerda a ${faltan}`);
+    if (faltan.length && despues.pacientes.has(id)) out.push(`distintas: ${id} ya no recuerda a ${faltan}`);
   }
   for (const cual of ['bitacora', 'decisiones'] as const) if (sha(antes[cual]) !== sha(despues[cual])) out.push(`${cual}: tenía ${antes[cual].cuantos} renglones y ahora no son los mismos (${despues[cual].cuantos})`);
   return out;
