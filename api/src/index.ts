@@ -1645,7 +1645,7 @@ type Expediente = { p: TPaciente; estudios: TEstudioGuardado[]; visitas: TVisita
 async function* expedientes(ids: string[]) { for (const lote of enLotes(ids)) yield* await cargarLote(lote); }
 /** Solo las que tienen algún estudio que cumple `cual`: de las demás se leen nada más los estudios. */
 async function* conEstudio(ids: string[], cual: (e: TEstudioGuardado) => boolean) {
-  for (const lote of enLotes(ids, 1000)) {
+  for (const lote of enLotes(ids, 500)) {
     const listas = await leerJuntas<string[]>(lote, (id) => ['lrange', K.estudios(id), 0, -1]);
     yield* expedientes(lote.filter((_, i) => listas[i].some((s) => cual(conEtapa(JSON.parse(s) as TEstudioGuardado)))));
   }

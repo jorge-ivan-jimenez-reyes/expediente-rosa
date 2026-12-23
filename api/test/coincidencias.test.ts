@@ -25,6 +25,12 @@ describe('coincidencias: a quién se compara', () => {
     enElAnio(hoy);
     expect(llavesBusqueda(paciente)).toEqual(esperado);
   });
+  it('con más de un año de diferencia nunca llega al umbral: la API no compara esos nombres', () => {
+    enElAnio(2026);
+    const igual = { nombre: 'Guadalupe', apellidoPaterno: 'Hernández', apellidoMaterno: 'Cruz', comunidad: 'Tuxpan' };
+    expect(comparar({ ...igual, nacimiento: '1980-05-05' }, { ...igual, nacimiento: '1982-05-05' }).puntaje).toBeLessThan(UMBRAL_POSIBLE);
+    expect(comparar({ ...igual, nacimiento: '1980-05-05' }, { ...igual, nacimiento: '1981-05-05' }).puntaje).toBeGreaterThanOrEqual(UMBRAL_POSIBLE);
+  });
   it('una pareja que el contrato da por posible siempre llega a compararse, desde cualquiera de las dos', () => {
     for (const { id, hoy, a, b } of casos.comparar.filter((c) => c.posible)) {
       enElAnio(hoy);
