@@ -114,7 +114,8 @@ done
 
 echo "Ida y vuelta"
 # Los contadores de intentos de entrada vencen en minutos: sin quitarlos, la huella cambiaría sola.
-valkey EVAL "for _,k in ipairs(redis.call('SCAN',0,'COUNT',10000000)[2]) do local t=redis.call('TTL',k) if t>=0 and t<3600 then redis.call('DEL',k) end end" 0 >/dev/null
+sin_contadores() { valkey EVAL "for _,k in ipairs(redis.call('SCAN',0,'COUNT',10000000)[2]) do local t=redis.call('TTL',k) if t>=0 and t<3600 then redis.call('DEL',k) end end" 0 >/dev/null; }
+sin_contadores
 CLAVE_BAJA=$(cuenta despedida coordinacion); TOKEN_BAJA=$(token despedida "$CLAVE_BAJA")
 CLAVE_VIEJA=$(cuenta cambia medico); TOKEN_CERRADO=$(token cambia "$CLAVE_VIEJA")
 igual "las tres sesiones sirven antes del respaldo" "$(sirve "$TOKEN")$(sirve "$TOKEN_BAJA")$(sirve "$TOKEN_CERRADO")" 200200200
@@ -143,8 +144,9 @@ igual "no queda ninguna sesión ni aparato conocido" "$(valkey EVAL "local n=0 f
 igual "la lista muestra las tres suspendidas" "$(usuario lista | grep -c SUSPENDIDA)" 3
 usuario reactivar --todas >/dev/null || true
 igual "sin ver la lista no se reactivan todas" "$(usuario lista | grep -c SUSPENDIDA)" 3
-usuario baja despedida >/dev/null; usuario reactivar prueba >/dev/null
-igual "reactivada, entra; las otras no" "$(entra prueba "$CLAVE")$(entra cambia "$CLAVE_VIEJA")$(entra despedida "$CLAVE_BAJA")" 200401401
+CLAVE_ANTES=$CLAVE
+usuario baja despedida >/dev/null; CLAVE=$(usuario reactivar prueba | sed 's/.*vez: //')
+igual "reactivada, entra con la contraseña nueva; con la del respaldo no, ni las otras" "$(entra prueba "$CLAVE")$(entra prueba "$CLAVE_ANTES")$(entra cambia "$CLAVE_VIEJA")$(entra despedida "$CLAVE_BAJA")" 200401401401
 igual "su token de antes sigue sin servir" "$(sirve "$TOKEN")" 401
 usuario reactivar --todas "$(usuario lista | sed -n 's/.*--todas //p')" >/dev/null
 igual "con el código de la lista se reactivan las que quedan" "$(usuario lista | grep -c SUSPENDIDA || true)" 0
@@ -158,11 +160,12 @@ igual "sigue ahí tras reiniciar Valkey" "$(huella)" "$LEIDO"
 
 echo "Un mal respaldo no toca nada"
 estado() { huella; docker inspect --format '{{.State.StartedAt}}' "$(dc ps -q valkey)" "$(dc ps -q api)"; dc exec -T valkey ls -A /data; }
+sin_contadores # los dejaron las entradas rechazadas de arriba
 ESTADO=$(estado)
 rechaza() { local que=$1 porque=$2; shift 2
   if "$@"; then falla "aceptó: $que"; fi
   grep -q "$porque" "$T/salida" || falla "$que: falló por otra razón"
-  [[ "$(estado)" == "$ESTADO" ]] && ok "$que" || falla "$que: cambió la base o reinició algo"; }
+  [[ "$(estado)" == "$ESTADO" ]] && ok "$que" || { diff <(echo "$ESTADO") <(estado) >> "$T/salida"; falla "$que: cambió la base o reinició algo"; }; }
 M="$T/malos"; mkdir "$M"; TAMANO=$(wc -c < "$BUENO" | tr -d " ")
 rechaza "base con datos, sin --reemplazar" "ya tiene datos" restaurar "$BUENO"
 cp "$BUENO" "$M/sin-huella"

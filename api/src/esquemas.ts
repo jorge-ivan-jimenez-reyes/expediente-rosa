@@ -58,12 +58,14 @@ export const Visita = z.object({
 });
 const coordenada = z.number().min(0).max(1);
 const Punto = z.tuple([coordenada, coordenada]).meta({ minItems: 2, maxItems: 2 });
+/** Un trazo avanza 0.02 en algún eje, o fue un toque. Se compara con un poco menos, por el redondeo del cliente. */
+const avanza = (t: number[][]) => [0, 1].some((eje) => { const v = t.map((p) => p[eje]); return Math.max(...v) - Math.min(...v) >= 0.0199; });
 export const Firma = z.strictObject({
   metodo: z.enum(['dedo', 'lapiz', 'mouse']),
   trazos: z.array(z.array(Punto)).min(1).max(200)
-    .refine((ts) => ts.some((t) => t.length >= 2), 'ningún trazo tiene dos puntos')
+    .refine((ts) => ts.some(avanza), 'solo hay toques')
     .refine((ts) => ts.reduce((n, t) => n + t.length, 0) <= 5000, 'más de 5,000 puntos')
-    .meta({ contains: { type: 'array', minItems: 2 }, description: 'Hasta 5,000 puntos entre todos los trazos' }),
+    .meta({ contains: { type: 'array', minItems: 2 }, description: 'Hasta 5,000 puntos entre todos los trazos. Al menos un trazo avanza 0.02 en algún eje: un toque no es una firma' }),
 });
 export const Consentimiento = z.strictObject({
   id: z.string().min(1),
@@ -104,9 +106,11 @@ export const PROTOCOLO = 1;
 export const SyncV1 = z.object({ protocolo: z.literal(PROTOCOLO), dispositivo: z.string(), eventos: z.array(z.unknown()).max(500) });
 // La app instalada los manda como texto libre. Aquí no hay expediente sin fecha en que aceptó ni sin quién lo capturó.
 const PacienteV1 = Paciente.extend({ consentimiento: fechaISO, creada: fechaISO, creadaPor: z.string().min(1) }).strict();
+// El plazo de un resultado anormal se cuenta desde esta fecha.
+const EstudioV1 = Estudio.extend({ fecha: fechaISO }).strict();
 export const EventoV1 = z.discriminatedUnion('tipo', [
   z.strictObject({ llave: z.string().min(1), tipo: z.literal('alta'), paciente: PacienteV1 }),
-  z.strictObject({ llave: z.string().min(1), tipo: z.literal('estudio'), estudio: Estudio.strict() }),
+  z.strictObject({ llave: z.string().min(1), tipo: z.literal('estudio'), estudio: EstudioV1 }),
   z.strictObject({ llave: z.string().min(1), tipo: z.literal('visita'), visita: Visita.strict() }),
   z.strictObject({ llave: z.string().min(1), tipo: z.literal('consentimiento'), consentimiento: Consentimiento }),
   z.strictObject({

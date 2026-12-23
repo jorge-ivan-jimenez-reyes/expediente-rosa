@@ -202,7 +202,7 @@ describe('cuerpos', () => {
     const punto = [1.2345678901234567e-7, 1.2345678901234567e-7];
     const firmado = () => ({ llave: randomUUID(), tipo: 'consentimiento', consentimiento: {
       id: randomUUID(), pacienteId: p, version: 'demo-1', huellaTexto: 'a'.repeat(64), aceptado: '2026-12-01', registradoPor: 'e',
-      firma: { metodo: 'dedo', trazos: Array.from({ length: 200 }, () => Array(25).fill(punto)) } } });
+      firma: { metodo: 'dedo', trazos: [...Array.from({ length: 199 }, () => Array(25).fill(punto)), [...Array(24).fill(punto), [0.5, 0.5]]] } } });
     const mandar = (eventos: object[]) => raiz.request('/api/sync', conToken(token, json({ protocolo: 1, dispositivo: 'ios-1', eventos })));
     expect(JSON.stringify(firmado()).length).toBeLessThan(250_000);
     const ocho = Array.from({ length: 8 }, firmado);
@@ -378,12 +378,13 @@ describe('cuenta suspendida (un respaldo restaurado)', () => {
     expect(await valkey.keys('sesion:*')).toEqual([]);
   });
 
-  it('se reactiva una por una; el token de antes no revive y la contraseña sí sirve', async () => {
+  it('se reactiva una por una; ni el token ni la contraseña del respaldo reviven', async () => {
     const { login, token } = await cuenta('medico'), otra = await cuenta('enfermeria');
     await suspender(login); await suspender(otra.login);
-    await comando('reactivar', login);
+    const nueva = (await comando('reactivar', login)).stdout.match(/\(medico\).*vez: (\S+)/)![1];
     expect((await raiz.request('/api/sesion', conToken(token))).status).toBe(401);
-    expect((await entrar(login, CLAVE)).status).toBe(200);
+    expect((await entrar(login, CLAVE)).status).toBe(401);
+    expect((await entrar(login, nueva)).status).toBe(200);
     expect((await entrar(otra.login, CLAVE)).status).toBe(401);
     await expect(comando('reactivar', login)).rejects.toMatchObject({ code: 1 }); // ya estaba activa
   });
@@ -399,8 +400,9 @@ describe('cuenta suspendida (un respaldo restaurado)', () => {
     await darDeBaja(valkey, b.login); // la lista ya no es la que se vio
     await expect(comando('reactivar', '--todas', codigo)).rejects.toMatchObject({ code: 1 });
     expect((await entrar(a.login, CLAVE)).status).toBe(401);
-    await comando('reactivar', '--todas', (await comando('lista')).stdout.match(/--todas (\w+)/)![1]);
-    expect((await entrar(a.login, CLAVE)).status).toBe(200);
+    const { stdout: hechas } = await comando('reactivar', '--todas', (await comando('lista')).stdout.match(/--todas (\w+)/)![1]);
+    expect((await entrar(a.login, CLAVE)).status).toBe(401);
+    expect((await entrar(a.login, hechas.match(/vez: (\S+)/)![1])).status).toBe(200);
     expect((await entrar(b.login, CLAVE)).status).toBe(401);
   });
 

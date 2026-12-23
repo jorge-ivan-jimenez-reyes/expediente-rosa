@@ -66,7 +66,8 @@ cli config set appendonly yes >/dev/null
 while cli info persistence | grep -qE '^aof_rewrite_(in_progress|scheduled):1'; do sleep 0.2; done
 cli info persistence | grep -q '^aof_last_bgrewrite_status:ok' || { tail -5 log >&2; exit 1; }
 cli info keyspace
-cli eval "local c='0' repeat local r=redis.call('SCAN',c,'COUNT',1000,'TYPE','hash') c=r[1]
+cli eval "local t=redis.call('GET','migracion:llave') if t then return 'muestra '..t end
+  local c='0' repeat local r=redis.call('SCAN',c,'COUNT',1000,'TYPE','hash') c=r[1]
   for _,k in ipairs(r[2]) do for _,x in ipairs(redis.call('HVALS',k)) do if x:sub(1,7)=='enc:v1:' then return 'muestra '..x end end end
   until c=='0' return ''" 0
 cli shutdown nosave

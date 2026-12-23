@@ -10,7 +10,7 @@ const TODO = 'todo';
 type Permitido = Record<Clase, readonly string[] | typeof TODO>;
 
 const IDENTIFICACION = ['id', 'folio', 'nombre', 'apellidoPaterno', 'apellidoMaterno', 'edad', 'comunidad'];
-const MUESTRA = ['id', 'pacienteId', 'tipo', 'fecha', 'registradoPor', 'visitaId', 'etapa', 'avisadoPor', 'avisadoEn'];
+const MUESTRA = ['id', 'pacienteId', 'tipo', 'fecha', 'registradoPor', 'visitaId', 'etapa', 'avisadoPor', 'avisadoEn', 'fichaOriginal'];
 const COMPLETO: Permitido = { paciente: TODO, visita: TODO, estudio: TODO, seguimiento: TODO, conteo: TODO, aviso: TODO };
 
 const PERMITIDO: Record<Rol, Permitido> = {
@@ -18,7 +18,7 @@ const PERMITIDO: Record<Rol, Permitido> = {
   coordinacion: COMPLETO,
   enfermeria: {
     paciente: [...IDENTIFICACION, 'nacimiento', 'edadEn', 'municipio', 'entidadNacimiento', 'idExterno', 'consentimiento', 'consentimientoVersion', 'firmaGuardada', 'creadaPor', 'creada', 'version', 'fusionadaEn', 'estudios', 'visitas'],
-    visita: ['id', 'pacienteId', 'fecha', 'comunidad', 'motivo', 'registradaPor', 'estado', 'jornada'],
+    visita: ['id', 'pacienteId', 'fecha', 'comunidad', 'motivo', 'registradaPor', 'estado', 'jornada', 'fichaOriginal'],
     estudio: MUESTRA,
     // Ni motivo ni plazos: un límite de 15 días ya dice que salió anormal.
     seguimiento: ['estudioId', 'tipo', 'fecha', 'etapa', 'paciente'],

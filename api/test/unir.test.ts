@@ -11,7 +11,7 @@ process.env.VALKEY_URL = URL_PRUEBA;
 delete process.env.CLAVE_DATOS; // en claro: así dos corridas se pueden comparar byte por byte
 
 const { default: app, valkey, cerrar, preparar } = await import('../src/index');
-const { comoRol } = await import('./ayuda');
+const { aceptar, comoRol } = await import('./ayuda');
 const { hayModuloSearch, crearIndice } = await import('../src/busqueda');
 const coord = comoRol(app, valkey, 'coordinacion'), patologa = comoRol(app, valkey, 'patologia');
 const otro = new Valkey(URL_PRUEBA);
@@ -185,7 +185,7 @@ describe('las firmas al unir', () => {
     expect(await unir(d, a)).toBe(200);
     expect((await firmas(d)).map((x: any) => [x.pacienteId, x.fichaOriginal])).toEqual([[d.id, a.id], [d.id, b.id]]);
     // Reenviar la de antes de unirse es un repetido, y una nueva con el id de b queda en la viva.
-    const tarde = consentimiento(b.id, { aceptado: '2026-11-25' });
+    const tarde = consentimiento(b.id, { aceptado: '2026-11-22' });
     expect(await firmar(con(deLaB), con(tarde))).toMatchObject([{ estado: 'repetido', redirigidoA: d.id }, { estado: 'aplicado', redirigidoA: d.id }]);
     expect((await firmas(d)).at(-1)).toMatchObject({ id: tarde.id, pacienteId: d.id, fichaOriginal: b.id });
   });
@@ -432,7 +432,7 @@ describe('correcciones a una ficha unida', () => {
     const pendientes = await get('/api/conflictos'); // con el reloj fijo no hay cuál llegó primero
     const [uno, dos] = ['comunidad', 'edad'].map((campo) => pendientes.find((x: any) => x.campos[0].campo === campo));
     expect([uno, dos]).toMatchObject([1, 2].map(() => ({ pacienteId: a.id, paciente: { id: a.id }, versionActual: 1 })));
-    expect(await (await post(`/api/conflictos/${uno.id}/resolver`, { decision: 'aceptar' })).json()).toEqual({ ok: true, version: 2 });
+    expect(await (await post(`/api/conflictos/${uno.id}/resolver`, await aceptar(coord, uno.id))).json()).toEqual({ ok: true, version: 2 });
     expect(await ficha(a)).toMatchObject({ comunidad: 'Naupan', version: 2 });
     expect(await ficha(b)).toMatchObject({ comunidad: 'Tuxpan', edad: 46 });
     expect(ids(await get('/api/pacientes?comunidad=naupan'))).toEqual([a.id]);
@@ -442,12 +442,14 @@ describe('correcciones a una ficha unida', () => {
     expect((await sync(act(b.id, { comunidad: 'Tuxpan' }, 2))).conflictos).toHaveLength(1);
   });
 
-  it('si la unión termina mientras se acepta un conflicto de b, el cambio queda en a', async () => {
+  it('si la unión termina mientras se acepta un conflicto de b, hay que mirarlo otra vez', async () => {
     await sync(alta(a), alta(b), act(b.id, { edad: 46 }), act(b.id, { edad: 80 }));
     const [cf] = await get('/api/conflictos');
     const cruzo = antesDe((cmd) => cmd.name === 'eval' && cmd.args.map(String).slice(1, 3).join() === `2,paciente:${b.id}`, () => unir(a, b));
-    expect((await post(`/api/conflictos/${cf.id}/resolver`, { decision: 'aceptar' })).status).toBe(200);
+    expect((await post(`/api/conflictos/${cf.id}/resolver`, await aceptar(coord, cf.id))).status).toBe(409); // lo decidió viendo la ficha de b
     expect(cruzo()).toBe(true);
+    expect([(await ficha(a)).edad, (await ficha(b)).edad]).toEqual([(a as any).edad, 46]);
+    expect((await post(`/api/conflictos/${cf.id}/resolver`, await aceptar(coord, cf.id))).status).toBe(200);
     expect([(await ficha(a)).edad, (await ficha(b)).edad]).toEqual([80, 46]);
   });
 });
@@ -480,7 +482,7 @@ describe('una corrección a una ficha unida va campo por campo', () => {
       { campo: 'municipio', propuesto: 'Dos', actual: 'Uno', alRecibir: 'Uno' },
       { campo: 'edadEn', propuesto: hoy(), actual: (await ficha(a)).edadEn ?? null, alRecibir: (await ficha(a)).edadEn ?? null },
     ]);
-    expect((await post(`/api/conflictos/${cf.id}/resolver`, { decision: 'aceptar' })).status).toBe(200);
+    expect((await post(`/api/conflictos/${cf.id}/resolver`, await aceptar(coord, cf.id))).status).toBe(200);
     expect(await ficha(a)).toMatchObject({ municipio: 'Dos', edad: 47 });
   });
 
@@ -532,17 +534,20 @@ describe('de qué ficha venía cada cosa', () => {
     await unir(a, b);
     const [cf] = await get('/api/conflictos');
     expect(cf).toMatchObject({ pacienteId: a.id, paciente: { id: a.id }, actual: { id: e.id, pacienteId: a.id }, propuesto: { nota: 'dos' } });
-    expect((await post(`/api/conflictos/${cf.id}/resolver`, { decision: 'aceptar' })).status).toBe(200);
+    expect((await post(`/api/conflictos/${cf.id}/resolver`, await aceptar(coord, cf.id))).status).toBe(200);
     expect((await ficha(a)).estudios.map((x: any) => [x.id, x.nota, x.fichaOriginal])).toEqual([[e.id, undefined, b.id], [cf.id, 'dos', b.id]]);
   });
 
-  it('la unión termina mientras se acepta un estudio de b: queda en a, una vez', async () => {
+  it('la unión termina mientras se acepta un estudio de b: hay que mirarlo otra vez, y queda en a una vez', async () => {
     const e = estudio(b.id);
     await sync(alta(a), alta(b), est(e), est({ ...e, nota: 'dos' }));
     const [cf] = await get('/api/conflictos');
     const cruzo = antesDe(evalDe('conflicto-aceptar'), () => unir(a, b));
-    expect((await post(`/api/conflictos/${cf.id}/resolver`, { decision: 'aceptar' })).status).toBe(200);
+    const visto = await aceptar(coord, cf.id);
+    expect((await post(`/api/conflictos/${cf.id}/resolver`, visto)).status).toBe(409); // la vio en b
     expect(cruzo()).toBe(true);
+    expect(ids((await ficha(a)).estudios)).toEqual([e.id]);
+    expect((await post(`/api/conflictos/${cf.id}/resolver`, await aceptar(coord, cf.id))).status).toBe(200);
     expect(ids((await ficha(a)).estudios)).toEqual([e.id, cf.id]);
     expect(await otro.exists(`paciente:${b.id}:estudios`)).toBe(0);
   });
