@@ -918,7 +918,7 @@ it('lo que se lee por lotes no pierde ni repite a nadie cuando son más de un lo
   const con = [0, 249, 250, 251, 499, 500, 501, N - 1];
   for (let i = 0; i < N; i += 100) await sync(...gente.slice(i, i + 100).map((p) => alta(p)));
   await sync(...con.flatMap((i) => [vis(visita(gente[i].id)), est(estudio(gente[i].id, { id: `normal-${i}`, resultado: 'normal' })), est(estudio(gente[i].id, { id: `cero-${i}`, resultado: 'pendiente', clasificacion: 'BI-RADS 0' }))]));
-  const todas = await get('/api/pacientes');
+  const todas = [...await get('/api/pacientes?comunidad=tuxpan'), ...await get('/api/pacientes?comunidad=naupan')];
   expect(ids(todas).sort()).toEqual(ids(gente).sort());
   expect(todas.filter((p: any) => p.estudios.length).map((p: any) => [p.id, p.estudios.length, p.visitas.length]).sort()).toEqual(con.map((i) => [`paciente-${i}`, 2, 1]).sort());
   expect(todas.find((p: any) => p.id === 'paciente-250')).toEqual(await ficha(gente[250]));
