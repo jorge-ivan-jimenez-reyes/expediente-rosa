@@ -168,9 +168,10 @@ async function leerVisitas(pacienteId: string): Promise<TVisita[]> {
 
 // --- Bitácora (stream `eventos`) -------------------------------------------
 // Solo quién, qué, cuándo y de quién: nunca resultados, clasificaciones ni notas.
+// No se recorta: cuánto tiempo se guarda es una decisión legal, no un tope de memoria.
 async function bitacora(campos: Record<string, string | number | undefined>) {
   const plano = Object.entries(campos).filter(([, v]) => v !== undefined && v !== '').flatMap(([k, v]) => [k, String(v)]);
-  await valkey.xadd(K.eventos, 'MAXLEN', '~', '10000', '*', ...plano);
+  await valkey.xadd(K.eventos, '*', ...plano);
 }
 
 // --- Tablero en vivo (C2): contar y avisar por pub/sub ----------------------

@@ -1,0 +1,54 @@
+name: API
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pruebas:
+    name: pruebas (${{ matrix.reloj || 'hoy' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # Las otras dos fechas cazan pruebas que dependen del día en que corren.
+        reloj: ['', '2026-11-21T19:00:00Z', '2028-01-01T12:00:00Z']
+    services:
+      valkey:
+        image: valkey/valkey-bundle:8
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+    defaults:
+      run:
+        working-directory: api
+    env:
+      RELOJ: ${{ matrix.reloj }}
+      VALKEY_BUNDLE_URL: redis://localhost:6379/8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: api/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: api/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm tipos
+      - run: pnpm test

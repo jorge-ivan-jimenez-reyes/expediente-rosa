@@ -49,7 +49,7 @@ describe('sync', () => {
 
   it('detecta a la misma señora escrita distinto y la manda a la cola', async () => {
     const a = paciente({ nombre: 'María Guadalupe', apellidoPaterno: 'Hernández', apellidoMaterno: 'Velázquez', nacimiento: '1979-03-02' });
-    const b = paciente({ nombre: 'Ma. Lupe', apellidoPaterno: 'Hdz', apellidoMaterno: 'Belasquez', edad: 47 });
+    const b = paciente({ nombre: 'Ma. Lupe', apellidoPaterno: 'Hdz', apellidoMaterno: 'Belasquez', edad: new Date().getFullYear() - 1979 });
     await sync([alta(a)]);
     const r = await sync([alta(b)]);
     expect(r.posiblesDuplicados).toHaveLength(1);
