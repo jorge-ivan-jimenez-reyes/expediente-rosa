@@ -40,7 +40,8 @@ struct ContentView: View {
                         // Aquí y no en «Salir»: ya no hay pantallas mostrando a las pacientes que se borran,
                         // y si la app se cerró a la mitad se termina al abrirla. Sin token pero con cuenta
                         // (Llavero cerrado) no se borra nada.
-                        .task { if login.isEmpty { borrarSincronizado(sync) } }
+                        // Si salió a media sincronización, espera a que termine: lo que confirme ya se puede borrar.
+                        .task(id: sync.sincronizando) { if login.isEmpty, !sync.sincronizando { borrarSincronizado(sync) } }
                 } else {
                     Pestanas().environment(sync)
                 }

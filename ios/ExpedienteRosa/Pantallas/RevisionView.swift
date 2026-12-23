@@ -216,7 +216,7 @@ struct TarjetaConflicto: View {
     }
 
     private var cambios: String {
-        conflicto.campos.map { "\(CampoPaciente.nombre($0.campo)): \($0.actual?.description ?? "—") pasa a \($0.propuesto?.description ?? "—")." }
+        conflicto.campos.map { "\(CampoPaciente.nombre($0.campo)): \($0.actual?.description ?? "vacío") pasa a \($0.propuesto?.description ?? "vacío")." }
             .joined(separator: "\n")
     }
 
