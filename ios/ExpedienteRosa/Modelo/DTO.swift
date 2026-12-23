@@ -49,6 +49,9 @@ private enum NombreViejo: String, CodingKey {
     }
 }
 
+/// Lo que manda el servidor en lugar de un texto cifrado que no pudo abrir.
+let sinDescifrar = "[no se pudo descifrar: revisa CLAVE_DATOS]"
+
 struct EstudioDTO: Codable, Sendable, Hashable {
     var id: String
     var pacienteId: String
@@ -355,7 +358,7 @@ extension Paciente {
     var dto: PacienteDTO {
         PacienteDTO(id: id, folio: folio, nombre: nombre, apellidoPaterno: apellidoPaterno, apellidoMaterno: apellidoMaterno,
                     nacimiento: nacimiento, edad: edad, comunidad: comunidad, municipio: municipio,
-                    consentimiento: ISO.texto(consentimiento), creadaPor: creadaPor, creada: ISO.texto(creada), estudios: nil,
+                    consentimiento: consentimiento.map(ISO.texto) ?? "", creadaPor: creadaPor, creada: ISO.texto(creada), estudios: nil,
                     entidadNacimiento: entidadNacimiento, idExterno: idExterno, edadEn: edad == nil ? nil : edadEn)
     }
 }

@@ -110,7 +110,7 @@ Para un iPhone físico:
 
 1. En `ios/project.yml` cambia `DEVELOPMENT_TEAM` por tu equipo de firma y vuelve a correr `xcodegen`.
 2. Conecta el iPhone a la misma red Wi-Fi que la Mac, en una red de confianza, y abre la API a esa red con `API_BIND=0.0.0.0 docker compose up -d`. Saca la IP de la Mac con `ipconfig getifaddr en0`. Al terminar, `docker compose up -d` la vuelve a cerrar.
-3. En la app: Jornada → Servidor → escribe `http://<IP de la Mac>:8787/api` → «Usar servidor». También se puede cambiar `API_URL_DISPOSITIVO` en `ios/project.yml` antes de correr `xcodegen`.
+3. En la app: Jornada → Servidor → escribe `http://<IP de la Mac>:8787/api` → «Usar servidor», y vuelve a entrar. Con registros sin mandar no deja cambiar. También se puede cambiar `API_URL_DISPOSITIVO` en `ios/project.yml` antes de correr `xcodegen`.
 4. Para cortar la señal usa modo avión o el mismo «Simular sin señal».
 
 ### Pruebas
@@ -196,6 +196,7 @@ Guarda esa llave: lo que se cifró con ella no se puede leer con otra.
 - **Consentimiento firmado.** La Ley Federal de Protección de Datos Personales en Posesión de los Particulares (DOF, 20 de marzo de 2025) pide consentimiento expreso y por escrito para datos de salud. El texto lo pone cada organización y el teléfono lo guarda para usarlo sin señal; si nunca lo ha bajado, no se puede dar de alta. La paciente firma en la pantalla y sin firma no se guarda. El trazo viaja al servidor con la versión y la huella del texto que leyó; la copia del teléfono se borra a los 7 días de confirmada.
 - **IA en el teléfono y en la Mac.** Leer hojas no manda datos de salud a ningún servicio en la nube. El asistente del panel responde sin modelo; si se activa, usa el de Apple en la misma Mac que la API.
 - **Roles.** Enfermería captura y no ve resultados. Médico ve el historial y agrega estudios. Coordinación revisa duplicados, conflictos, seguimiento y bitácora. Patología ve la identificación de la paciente y sus papanicolaous. El rol sale de la cuenta con la que se entra y el servidor decide qué recibe: al teléfono de enfermería no le llegan resultados, solo qué estudios faltan por avisar. Si una cuenta de enfermería sube un papanicolaou ya con resultado, espera a patología y lo que decía el teléfono queda aparte. El detalle está en [`SPEC.md`](SPEC.md#qué-recibe-cada-rol).
+- **La sesión del iPhone.** El token y la cola son del servidor con que se crearon: con registros sin mandar no se cambia de servidor, y al cambiar se borra lo bajado y se vuelve a entrar. Si el servidor contesta que la sesión ya no vale, la app se tapa hasta entrar con la misma cuenta; lo capturado y lo que se estaba escribiendo siguen ahí. Sin señal funciona igual.
 - **Nunca se fusiona solo.** El servidor propone posibles duplicados; unir dos expedientes lo decide una persona, y la ficha unida queda marcada, no se borra.
 - **Bitácora sin datos clínicos.** Registra quién hizo qué, cuándo, desde qué dispositivo y el folio de la paciente, sin resultados, clasificaciones, notas ni valores de campos. De las consultas al asistente guarda solo quién preguntó, sin la pregunta ni la respuesta.
 - **Cifrado en reposo** de notas y consentimiento con `CLAVE_DATOS`.

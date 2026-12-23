@@ -7,7 +7,8 @@ struct JornadaView: View {
     /// Entidad federativa de la jornada. Va en cada visita nueva junto con «comunidad · mes año».
     @AppStorage("estado") private var entidad = ""
     #if DEBUG
-    @AppStorage("api_url") private var apiURL = Config.apiURL.absoluteString
+    @State private var apiURL = Config.apiURL.absoluteString
+    @State private var errorServidor: String?
     #endif
     @State private var preparadas: Int?
     @State private var error: String?
@@ -236,10 +237,18 @@ struct JornadaView: View {
                         .frame(minHeight: Tema.toque)
                         .background(Tema.campo, in: .rect(cornerRadius: Tema.Radio.campo))
                     Button("Usar servidor") {
-                        if let u = URL(string: apiURL) { sync.api = ClienteAPI(base: u) }
+                        guard let u = URL(string: apiURL.trimmingCharacters(in: .whitespaces)), u.host() != nil else {
+                            errorServidor = "Esa dirección no sirve."; return
+                        }
+                        do {
+                            try sync.cambiarServidor(a: u)
+                            UserDefaults.standard.set(u.absoluteString, forKey: "api_url")
+                            Task { await sync.bajarOrganizacion() }
+                        } catch { errorServidor = error.localizedDescription }
                     }
                     .frame(minHeight: Tema.toque)
                     .tint(Tema.rosa)
+                    if let errorServidor { Text(errorServidor).font(.nota).foregroundStyle(Tema.rojo) }
                 }
                 .padding(.top, Tema.Espacio.s)
             } label: {

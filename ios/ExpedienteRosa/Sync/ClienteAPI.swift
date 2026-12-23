@@ -13,6 +13,9 @@ enum ErrorSync: LocalizedError, Equatable {
     case parInvalido                 // el par de duplicados no trae las dos pacientes
     case sesionVencida               // 401: la sesión venció o la cuenta se dio de baja
     case noEntro(String)             // usuario o contraseña equivocados, demasiados intentos…
+    case otroServidor(String)        // lo que falta mandar es de otro servidor
+    case conPendientes(Int)          // no se cambia de servidor con registros sin mandar
+    case otraCuenta                  // volvió a entrar alguien más, o la misma con otro permiso
     case telefono(String)            // no se pudo leer o guardar en el teléfono
 
     var errorDescription: String? {
@@ -20,7 +23,7 @@ enum ErrorSync: LocalizedError, Equatable {
         case .sinSenal: "Sin señal. Lo capturado queda guardado en el teléfono."
         case .sinServidor(let d): "No se pudo llegar al servidor: \(d)"
         case .rechazado(403, _): "Tu cuenta no tiene permiso para esto."
-        case .rechazado(409, _): "Alguien más ya lo decidió, y vale lo que quedó en el servidor."
+        case .rechazado(409, _): "Algo cambió mientras lo revisabas. Vuelve a verlo como quedó en el servidor."
         case .rechazado(429, _): "El servidor pidió esperar antes de volver a intentar."
         case .rechazado(let c, _) where c >= 500: "El servidor tuvo un problema (\(c))."
         case .rechazado(let c, _): "El servidor no aceptó lo que se mandó (\(c))."
@@ -32,6 +35,9 @@ enum ErrorSync: LocalizedError, Equatable {
         case .parInvalido: "El par de duplicados está incompleto."
         case .sesionVencida: "La sesión ya no vale; vuelve a entrar. Tus registros siguen guardados en el teléfono."
         case .noEntro(let m): m
+        case .otroServidor(let s): "Este teléfono tiene registros sin mandar que son de \(s). No se mandan a otro servidor."
+        case .conPendientes(let n): "\(n == 1 ? "Falta 1 registro" : "Faltan \(n) registros") por mandar a este servidor. Mándalos antes de cambiar."
+        case .otraCuenta: "Esa cuenta no es la que estaba usando el teléfono, o ya tiene otro permiso. Toca «Entrar con otra cuenta»."
         case .telefono(let d): "Falló algo en el teléfono: \(d)"
         }
     }
@@ -42,6 +48,7 @@ enum ErrorSync: LocalizedError, Equatable {
         case .sesionVencida, .noEntro: "Vuelve a entrar para mandarlos."
         case .rechazado(403, _): "Avisa a coordinación para que revise tu cuenta."
         case .rechazado(429, _): "Espera unos minutos y toca «Sincronizar»."
+        case .otroServidor: "Avisa a coordinación. No borres la app: se perdería lo que falta mandar."
         case .appVieja: "Actualiza la app y vuelve a abrirla. No la borres: se perdería lo que falta mandar."
         case .servidorViejo: "Avisa a coordinación para que actualicen el servidor."
         case .telefono: "Libera espacio y toca «Sincronizar». Si sigue igual, avisa a coordinación."
@@ -57,6 +64,8 @@ struct ClienteAPI: Sendable {
     var espera: TimeInterval
     /// Token de la sesión (Llavero). Se lee en cada petición para tomar el más nuevo.
     var token: @Sendable () -> String?
+    /// El servidor contestó 401 a una petición con este token.
+    var alVencer: (@MainActor @Sendable (_ token: String) -> Void)?
 
     /// Con las cookies del sistema, que duran entre arranques: ahí queda la de «dispositivo conocido» que da
     /// el servidor al entrar. Sin caché en disco, porque guardaría expedientes fuera del almacén.
@@ -68,8 +77,8 @@ struct ClienteAPI: Sendable {
     private static let sesionHTTP = nuevaSesionHTTP()
 
     init(base: URL = Config.apiURL, sesion: URLSession = Self.sesionHTTP, espera: TimeInterval = 30,
-         token: @escaping @Sendable () -> String? = { Sesion.token }) {
-        self.base = base; self.sesion = sesion; self.espera = espera; self.token = token
+         token: (@Sendable () -> String?)? = nil) {
+        self.base = base; self.sesion = sesion; self.espera = espera; self.token = token ?? { Sesion.token(de: base) }
     }
 
     // MARK: - Sesión
@@ -155,12 +164,15 @@ struct ClienteAPI: Sendable {
     }
 
     /// POST /api/duplicados/resolver. unir = true pasa los estudios de b a a; false las marca como distintas.
+    /// Van las versiones que se vieron en pantalla: si alguna ficha ya cambió, contesta 409 y se vuelve a revisar.
     func resolver(_ par: ParDuplicado, unir: Bool) async throws {
         guard let (a, b) = Self.ids(de: par) else { throw ErrorSync.parInvalido }
-        struct Cuerpo: Encodable { var a: String; var b: String; var decision: String }
+        struct Versiones: Encodable { var a: Int; var b: Int }
+        struct Cuerpo: Encodable { var a: String; var b: String; var decision: String; var versiones: Versiones? }
         struct Ok: Decodable { var ok: Bool }
+        let vistas = par.a?.version.flatMap { a in par.b?.version.map { Versiones(a: a, b: $0) } }
         _ = try await pedir(Ok.self, ruta: "duplicados/resolver", metodo: "POST",
-                            cuerpo: Cuerpo(a: a, b: b, decision: unir ? "unir" : "separar"))
+                            cuerpo: Cuerpo(a: a, b: b, decision: unir ? "unir" : "separar", versiones: vistas))
     }
 
     // MARK: - Revisión
@@ -242,7 +254,8 @@ struct ClienteAPI: Sendable {
         }
         var req = URLRequest(url: url, timeoutInterval: espera)
         req.httpMethod = metodo
-        if let t = token() { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
+        let llevaba = token()
+        if let t = llevaba { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
         if let etag { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }
         if let cuerpo {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -257,7 +270,10 @@ struct ClienteAPI: Sendable {
         guard let r = respuesta as? HTTPURLResponse else { throw ErrorSync.rechazado(0, "") }
         let codigo = r.statusCode
         // 401 al entrar es contraseña mala; en cualquier otra ruta, la sesión ya no vale.
-        if codigo == 401 && !(ruta == "sesion" && metodo == "POST") { throw ErrorSync.sesionVencida }
+        if codigo == 401 && !(ruta == "sesion" && metodo == "POST") {
+            if let llevaba { await alVencer?(llevaba) }
+            throw ErrorSync.sesionVencida
+        }
         if codigo == 426 {
             struct Rango: Decodable { var maximo: Int }
             let maximo = (try? JSONDecoder().decode(Rango.self, from: datos))?.maximo

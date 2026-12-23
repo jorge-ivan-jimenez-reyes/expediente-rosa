@@ -536,6 +536,20 @@ final class ProtocoloTests: XCTestCase {
         XCTAssertNil(servidor.peticiones.last { $0.ruta == "pacientes" }?.etag)
     }
 
+    /// Quien decide manda las versiones que vio, para que el servidor no una una ficha que ya cambió.
+    func testAlResolverUnParVanLasVersionesQueSeVieron() async throws {
+        func ficha(_ id: String, _ version: Int?) -> PacienteDTO {
+            PacienteDTO(id: id, folio: id, nombre: "Ficticia", apellidoPaterno: "Prueba", comunidad: "Prueba", consentimiento: "", creadaPor: "x",
+                        creada: "2026-11-18", version: version)
+        }
+        servidor.estorbo = { _, _, _ in (200, #"{"ok":true}"#) }
+        let api = servidor.cliente()
+        try await api.resolver(ParDuplicado(llave: "x", puntaje: 1, razones: "", a: ficha("a", 3), b: ficha("b", 1)), unir: true)
+        XCTAssertEqual(servidor.peticiones.last?.cuerpo["versiones"] as? [String: Int], ["a": 3, "b": 1])
+        try await api.resolver(ParDuplicado(llave: "x", puntaje: 1, razones: "", a: ficha("a", nil), b: ficha("b", 1)), unir: true)
+        XCTAssertNil(servidor.peticiones.last?.cuerpo["versiones"])
+    }
+
     // MARK: Organización y consentimiento
 
     func testSinTextoNuncaBajadoNoHayAlta() throws {
@@ -552,7 +566,8 @@ final class ProtocoloTests: XCTestCase {
     func testLaOrganizacionQuedaParaUsarseSinSenal() async throws {
         let ctx = try contexto(), s = try telefono(ctx)
         await s.bajarOrganizacion()
-        let sinSenal = Sincronizador(contexto: ctx, api: ClienteAPI(base: URL(string: "http://127.0.0.1:1/api")!), vigilarRed: false)
+        let sinSenal = try telefono(ctx)
+        sinSenal.simularSinSenal = true
         await sinSenal.bajarOrganizacion()
         let o = sinSenal.organizacion
         XCTAssertEqual(o.nombre, "Brigada Ficticia")

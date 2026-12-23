@@ -53,8 +53,10 @@ final class Sincronizador {
     private(set) var ultimoResultado: ResultadoSync?
     /// Hay registros que ya se intentaron mandar y siguen en el teléfono.
     var colaAtorada: Bool { pendientes > 0 && (fallaEnvio != nil || !rechazados.isEmpty) }
-    /// El servidor dijo que la sesión ya no vale. La captura sigue; solo falta volver a entrar para mandar.
-    var necesitaEntrar = false
+    /// El servidor contestó que la sesión ya no vale: no se ven expedientes hasta volver a entrar. La cola se conserva.
+    private(set) var necesitaEntrar = false
+    /// De quién es lo que falta mandar, si no es del servidor de ahora. Mientras, no sale ni entra nada.
+    private(set) var servidorAjeno: String?
 
     #if DEBUG
     /// Para la demo: corta la «señal» sin tocar el modo avión del teléfono.
@@ -84,7 +86,16 @@ final class Sincronizador {
     static let llaveJornadas = "jornadas_programadas"
     @ObservationIgnored private var persistirJornadas = true
 
-    var api: ClienteAPI
+    /// Con el aviso de sesión vencida puesto, venga de donde venga la petición.
+    var api: ClienteAPI {
+        get {
+            var c = cliente
+            c.alVencer = { [weak self] in self?.sesionYaNoVale($0) }
+            return c
+        }
+        set { cliente = newValue }
+    }
+    private var cliente: ClienteAPI
     let contexto: ModelContext
     var autor: String
     var uniones: Uniones { Uniones(contexto: contexto) }
@@ -96,11 +107,12 @@ final class Sincronizador {
 
     init(contexto: ModelContext, api: ClienteAPI = ClienteAPI(), autor: String = Config.dispositivo, vigilarRed: Bool = true) {
         self.contexto = contexto
-        self.api = api
+        self.cliente = api
         self.autor = autor
         self.monitor = vigilarRed ? NWPathMonitor() : nil
         actualizarPendientes()
         cargarJornadas()
+        reconocerServidor()
         cargarOrganizacion()
         monitor?.pathUpdateHandler = { [weak self] path in
             let hay = path.status == .satisfied
@@ -133,6 +145,7 @@ final class Sincronizador {
     /// Lanza solo si la cola no se pudo mandar; lo que falle al bajar queda en `fallaDecisiones`.
     @discardableResult
     func sincronizar() async throws -> ResultadoSync {
+        if let s = servidorAjeno { fallaEnvio = .otroServidor(s); throw ErrorSync.otroServidor(s) }
         guard enLinea else { throw ErrorSync.sinSenal }
         guard !sincronizando else { throw ErrorSync.enCurso }
         sincronizando = true
@@ -146,11 +159,9 @@ final class Sincronizador {
                 try await mandarCola(&total)
             } catch {
                 let falla = error as? ErrorSync ?? .telefono(error.localizedDescription)
-                if falla == .sesionVencida { necesitaEntrar = true }
                 fallaEnvio = falla
                 throw falla
             }
-            necesitaEntrar = false
             ultimaSync = .now
             fallaEnvio = nil
             do {
@@ -158,7 +169,6 @@ final class Sincronizador {
                 fallaDecisiones = nil
                 if !cambioLaBase { break }
             } catch {
-                if case ErrorSync.sesionVencida = error { necesitaEntrar = true }
                 fallaDecisiones = error.localizedDescription
                 break
             }
@@ -206,12 +216,8 @@ final class Sincronizador {
     @discardableResult
     func prepararJornada(comunidad: String) async throws -> Int {
         guard enLinea else { throw ErrorSync.sinSenal }
-        do {
-            return try await bajar(comunidad: comunidad)
-        } catch {
-            if case ErrorSync.sesionVencida = error { necesitaEntrar = true }
-            throw error
-        }
+        if let s = servidorAjeno { throw ErrorSync.otroServidor(s) }
+        return try await bajar(comunidad: comunidad)
     }
 
     private func bajar(comunidad: String) async throws -> Int {
@@ -251,7 +257,7 @@ final class Sincronizador {
     /// Devuelve true si todas quedaron listas.
     @discardableResult
     func prepararProximas(dias: Int = 30) async -> Bool {
-        guard enLinea, !preparandoProximas else { return false }
+        guard enLinea, servidorAjeno == nil, !preparandoProximas else { return false }
         preparandoProximas = true
         defer { preparandoProximas = false }
         let lista: [JornadaDTO]
@@ -262,7 +268,6 @@ final class Sincronizador {
             guardarJornadas()
             return false
         } catch {
-            if case ErrorSync.sesionVencida = error { necesitaEntrar = true }
             errorJornadas = error.localizedDescription
             return false
         }
@@ -385,6 +390,7 @@ final class Sincronizador {
                 p.version = d.version ?? 1
             }
             p.creadaPor = d.creadaPor
+            // Si no se puede leer queda la que ya se sabía, o ninguna. Nunca la de hoy.
             if let f = Fechas.leer(d.consentimiento) { p.consentimiento = f }
             if let f = Fechas.leer(d.creada) { p.creada = f }
 
@@ -401,7 +407,7 @@ final class Sincronizador {
                     ya.fecha = fecha; ya.registradoPor = e.registradoPor; ya.visitaId = e.visitaId
                     // Sin resultado, el servidor recortó lo clínico: se queda lo que ya había en el teléfono.
                     if let resultado {
-                        ya.resultado = resultado; ya.nota = e.nota; ya.clasificacion = e.clasificacion; ya.conducta = conducta
+                        ya.resultado = resultado; ya.nota = e.nota == sinDescifrar ? ya.nota ?? e.nota : e.nota; ya.clasificacion = e.clasificacion; ya.conducta = conducta
                     }
                     // Etapa: la del servidor gana si viene (el patólogo la mueve en el panel); si no, se queda la local.
                     if let etapa { ya.etapa = etapa }
@@ -687,7 +693,7 @@ final class Sincronizador {
     /// Nombre, logo, formulario y texto de consentimiento, para usarlos sin señal. No pide sesión ni lanza:
     /// si no se puede, se queda lo que ya había.
     func bajarOrganizacion() async {
-        guard enLinea, let nueva = try? await api.organizacion() else { return }
+        guard enLinea, servidorAjeno == nil, let nueva = try? await api.organizacion() else { return }
         var imagen = nueva.logo == organizacion.logo ? logo : nil
         if imagen == nil, let ruta = nueva.logo { imagen = await api.logo(ruta) }
         do {
@@ -703,6 +709,84 @@ final class Sincronizador {
     #if DEBUG
     func usarLogoDemo(_ d: Data) { logo = d }
     #endif
+
+    // MARK: - Servidor y sesión
+
+    /// Lo guardado es del servidor con que se guardó. Si la app apunta a otro y no falta nada por mandar, se borra para
+    /// empezar de cero; si falta, se queda y no se manda a nadie más.
+    private func reconocerServidor() {
+        do {
+            let e = try estado(), actual = Self.nombre(cliente.base)
+            if e.servidor == nil { e.servidor = actual; try guardar() }
+            guard let anterior = e.servidor, anterior != actual else { return }
+            servidorAjeno = anterior
+            guard pendientes == 0 else { return }
+            try borrarSincronizado()
+            try empezarCon(actual)
+            Sesion.borrar()
+        } catch { fallaEnvio = .telefono(error.localizedDescription) }
+    }
+
+    private static func nombre(_ u: URL) -> String { u.absoluteString.trimmingCharacters(in: ["/"]) }
+
+    private func empezarCon(_ servidor: String) throws {
+        let e = try estado()
+        e.servidor = servidor; e.epoca = nil; e.cursor = nil; e.comunidades = [:]; e.organizacion = nil; e.logo = nil
+        try guardar()
+        servidorAjeno = nil
+        organizacion = .neutra; logo = nil
+        jornadas = []; preparacion = [:]; errorJornadas = nil
+        guardarJornadas()
+    }
+
+    /// Cambia de servidor y sale de la cuenta: hay que entrar en el nuevo. Con registros sin mandar no se puede.
+    /// Lo que se bajó del anterior lo borra la pantalla de entrar, cuando ya nadie lo muestra.
+    func cambiarServidor(a base: URL) throws {
+        guard Self.nombre(base) != Self.nombre(cliente.base) else { return }
+        guard !sincronizando, !preparandoProximas else { throw ErrorSync.enCurso }
+        actualizarPendientes()
+        guard pendientes == 0 else { throw ErrorSync.conPendientes(pendientes) }
+        try empezarCon(Self.nombre(base))
+        Sesion.borrar()
+        UserDefaults.standard.set("", forKey: "login")
+        cliente = ClienteAPI(base: base, sesion: cliente.sesion, espera: cliente.espera)
+    }
+
+    /// `reentrar`: la app sigue abierta debajo, así que solo sirve la misma cuenta con el mismo permiso.
+    func entrar(usuario: String, contrasena: String, reentrar: Bool = false, llavero: Llavero = Llavero()) async throws {
+        if let s = servidorAjeno { throw ErrorSync.otroServidor(s) }
+        let r = try await api.entrar(usuario: usuario, contrasena: contrasena)
+        do {
+            guard let rol = r.cuenta.rolApp else {
+                throw ErrorSync.noEntro("Tu cuenta es de patología: entra desde el panel en la computadora.")
+            }
+            let d = UserDefaults.standard
+            let esLaMisma = d.string(forKey: "login") == r.cuenta.login && d.string(forKey: "rol") == rol.rawValue
+            if reentrar, !esLaMisma { throw ErrorSync.otraCuenta }
+            // Lo que bajó otra persona, o la misma con más permiso, no se queda a la vista de esta.
+            if !esLaMisma { try borrarSincronizado() }
+            try Sesion.guardar(token: r.token, cuenta: r.cuenta, de: cliente.base, llavero: llavero)
+        } catch {
+            // El servidor sí abrió la sesión: se cierra esa, no la que hubiera en el teléfono.
+            var suya = cliente
+            suya.token = { r.token }
+            await suya.salir()
+            throw error
+        }
+        necesitaEntrar = false
+    }
+
+    private func sesionYaNoVale(_ token: String) {
+        guard cliente.token() == token else { return }   // ya entró alguien con otra
+        Sesion.vencer()
+        necesitaEntrar = true
+    }
+
+    /// Alguien más va a usar el teléfono, o quien estaba salió.
+    func olvidarSesion() {
+        Sesion.borrar()
+        necesitaEntrar = false
+    }
 
     // MARK: - Salir
 

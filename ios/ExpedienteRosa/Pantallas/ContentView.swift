@@ -9,6 +9,7 @@ struct ContentView: View {
     @State private var quedoSinBorrar = false
     /// Lo pone Sesion.guardar al entrar y MenuCuenta lo borra al salir.
     @AppStorage("login") private var login = ""
+    @State private var candado = Candado()
 
     var body: some View {
         // ZStack a pantalla completa: mientras se crea el sincronizador, `principal` es un
@@ -42,7 +43,8 @@ struct ContentView: View {
         Group {
             if let sync {
                 // Sin cuenta no se entra; con el token en el Llavero, sí aunque no haya señal.
-                if login.isEmpty || Sesion.token == nil {
+                // Si el servidor dijo que ya no vale, se tapa con el candado: `Pestanas` sigue debajo con lo que se escribía.
+                if login.isEmpty || (sync.api.token() == nil && !sync.necesitaEntrar) {
                     EntrarView { login = UserDefaults.standard.string(forKey: "login") ?? "" }.environment(sync)
                         // Aquí y no en «Salir»: ya no hay pantallas mostrando a las pacientes que se borran,
                         // y si la app se cerró a la mitad se termina al abrirla. Sin token pero con cuenta
@@ -51,6 +53,10 @@ struct ContentView: View {
                         .task(id: sync.sincronizando) { if login.isEmpty, !sync.sincronizando { borrarSincronizado(sync) } }
                 } else {
                     Pestanas().environment(sync)
+                        .onChange(of: sync.necesitaEntrar, initial: true) { _, hay in
+                            if hay { candado.poner(EntrarView(reentrar: true) {}.environment(sync)) } else { candado.quitar() }
+                        }
+                        .onDisappear { candado.quitar() }
                 }
             } else {
                 ProgressView()
@@ -81,7 +87,6 @@ struct Pestanas: View {
     @AppStorage("rol") private var rol: Rol = .enfermeria
     @Environment(Sincronizador.self) private var sync
     @State var pestana = "buscar"
-    @State private var reentrar = false
     @Environment(\.scenePhase) private var fase
 
     var body: some View {
@@ -99,22 +104,16 @@ struct Pestanas: View {
         }
         .tint(Tema.rosa)
         .tabBarMinimizeBehavior(.onScrollDown)
-        // La sesión venció o la cola no se mandó: nunca bloquea la captura, solo avisa arriba.
+        // La cola no se mandó: no bloquea la captura, solo avisa arriba.
         .safeAreaInset(edge: .top, spacing: 0) {
-            if sync.necesitaEntrar {
-                aviso("Vuelve a entrar para mandar lo capturado", icono: "person.badge.key") { reentrar = true }
-            } else if sync.colaAtorada && pestana != "jornada" {
+            if sync.colaAtorada && pestana != "jornada" {
                 aviso("\(sync.pendientes) sin mandar. Ver por qué", icono: "exclamationmark.triangle.fill") { pestana = "jornada" }
             }
         }
         .alert("Aviso del servidor", isPresented: Binding { sync.aviso != nil } set: { if !$0 { sync.aviso = nil } }) {
             Button("Entendido") {}
         } message: { Text(sync.aviso ?? "") }
-        .animation(Tema.resorte, value: sync.necesitaEntrar)
         .animation(Tema.resorte, value: sync.colaAtorada)
-        .sheet(isPresented: $reentrar) {
-            EntrarView(reentrar: true) { reentrar = false }
-        }
         // Al abrir la app y cada vez que vuelve a primer plano: manda lo pendiente y baja las jornadas.
         .onChange(of: fase, initial: true) { _, nueva in
             if nueva == .active { Task { await sync.ponerAlDia() } }

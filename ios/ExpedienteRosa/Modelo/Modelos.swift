@@ -45,7 +45,7 @@ final class Paciente {
     var edadEn: String?
     var comunidad: String
     var municipio: String?
-    var consentimiento: Date         // cuándo firmó
+    var consentimiento: Date?        // cuándo firmó; nil si el servidor no la pudo leer
     var consentimientoFirmado: Data? // trazo de la firma (PencilKit), solo en el teléfono
     var creadaPor: String
     var creada: Date
@@ -58,7 +58,7 @@ final class Paciente {
 
     init(id: String = UUID().uuidString, folio: String = Paciente.nuevoFolio(), nombre: String, apellidoPaterno: String,
          apellidoMaterno: String? = nil, nacimiento: String? = nil, edad: Int? = nil, edadEn: String? = nil, comunidad: String, municipio: String? = nil,
-         consentimiento: Date = .now, consentimientoFirmado: Data? = nil, creadaPor: String, creada: Date = .now) {
+         consentimiento: Date? = nil, consentimientoFirmado: Data? = nil, creadaPor: String, creada: Date = .now) {
         self.id = id; self.folio = folio; self.nombre = nombre; self.apellidoPaterno = apellidoPaterno
         self.apellidoMaterno = apellidoMaterno; self.nacimiento = nacimiento; self.edad = edad; self.edadEn = edadEn
         self.comunidad = comunidad; self.municipio = municipio; self.consentimiento = consentimiento
@@ -214,6 +214,9 @@ final class EstadoSync {
     var logo: Data?
     /// JSON de `[clave de comunidad: Bajada]`.
     var bajadas: Data?
+
+    /// De qué servidor es lo guardado, también la cola.
+    var servidor: String?
 
     init() {}
 }

@@ -108,7 +108,7 @@ struct ExpedienteView: View {
             HStack(spacing: Tema.Espacio.s) {
                 Text(paciente.folio).monospaced()
                 Text("·")
-                Text("Firmó el \(paciente.consentimiento.formatted(.dateTime.day().month(.abbreviated).year()))")
+                Text(paciente.consentimiento.map { "Firmó el \($0.formatted(.dateTime.day().month(.abbreviated).year()))" } ?? "Sin fecha de firma")
             }
             .font(.nota).foregroundStyle(Tema.secundario)
             .padding(.top, Tema.Espacio.xs)
