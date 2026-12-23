@@ -9,12 +9,13 @@ API=${API_URL:-http://localhost:8787/api}
 SIM=${SIM:-F7DE1147-312D-4C65-9299-567C648FB7A9}
 
 echo "1/5 Valkey: borrando datos del ensayo"
-docker exec eira-expediente-valkey-1 valkey-cli FLUSHDB >/dev/null
+docker compose exec -T valkey valkey-cli FLUSHDB >/dev/null
 
 echo "2/5 API: reiniciando"
-if docker ps --format '{{.Names}}' | grep -q '^eira-expediente-api-1$'; then
-  docker restart eira-expediente-api-1 >/dev/null
+if [[ -n "$(docker compose ps -q --status running api)" ]]; then
+  docker compose restart api >/dev/null
 else
+  # Fuera de Docker la API necesita Valkey en localhost: docker-compose.dev.yml.
   pkill -f "tsx src/index.ts" 2>/dev/null || true
   sleep 1
   # Sin heredar stdin/stdout del script: si no, el script se queda esperando a la API.
