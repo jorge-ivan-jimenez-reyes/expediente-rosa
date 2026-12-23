@@ -10,6 +10,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
@@ -23,6 +25,8 @@ import expedienterosa.app.datos.Telefono
 import expedienterosa.nucleo.CamposEditables
 import expedienterosa.nucleo.Ficha
 import expedienterosa.nucleo.NuevaPaciente
+import expedienterosa.nucleo.Organizacion
+import expedienterosa.nucleo.cambianQuienEs
 import expedienterosa.nucleo.Paciente
 import expedienterosa.nucleo.cambios
 import expedienterosa.nucleo.edadHoy
@@ -38,31 +42,54 @@ class EditarModelo(private val telefono: Telefono, guardado: SavedStateHandle, p
     /** La ficha como estaba al abrir. Se guarda con lo escrito: si Android cierra la app, la de la base ya puede ser otra. */
     private val vista = Borrador(guardado, "vista", Ficha.serializer().nullable, null)
     private val escrito = Borrador(guardado, "editar", NuevaPaciente.serializer(), NuevaPaciente())
+    /** Lo que decía el formulario al abrir. */
+    private val inicial = Borrador(guardado, "inicial", NuevaPaciente.serializer(), NuevaPaciente())
+    /** Si su alta nunca entró. `null` mientras se averigua. */
+    private var entroMal by mutableStateOf<Boolean?>(null)
+    /** La firma se toma con las mismas reglas que en el alta nueva. */
+    val firma = AltaModelo(telefono, guardado, RutaAlta("", "", "", "", ""))
     /** `null` mientras se lee la ficha. */
-    val datos: NuevaPaciente? get() = escrito.valor.takeIf { vista.valor != null }
+    val datos: NuevaPaciente? get() = escrito.valor.takeIf { vista.valor != null && entroMal != null }
     private val _estado = MutableStateFlow(EstadoGuardar<String>())
     val estado: StateFlow<EstadoGuardar<String>> = _estado
 
     init {
-        if (vista.valor == null) viewModelScope.launch {
-            val f = telefono.fichas.first().todas.firstOrNull { it.id == id } ?: return@launch
-            escrito.poner(f.paciente.formulario(telefono))
-            vista.poner(f)
+        viewModelScope.launch {
+            if (vista.valor == null) {
+                val f = telefono.fichas.first().todas.firstOrNull { it.id == id } ?: return@launch
+                val formulario = f.paciente.formulario(telefono)
+                inicial.poner(formulario)
+                escrito.poner(formulario)
+                firma.escribir(formulario.paraFirmar())
+                vista.poner(f)
+            }
+            entroMal = telefono.base.tablas().verCola().first().any { it.pacienteId == id && it.tipo == "alta" && it.rechazada && !it.reintentable }
         }
     }
 
-    fun escribir(d: NuevaPaciente) = escrito.poner(d)
+    fun escribir(d: NuevaPaciente) {
+        escrito.poner(d)
+        firma.escribir(d.paraFirmar())
+    }
 
-    fun cambios(d: NuevaPaciente): CamposEditables = vista.valor?.paciente?.let { cambios(it, it.edadHoy(telefono.reloj.hoy()), d) } ?: CamposEditables()
+    fun cambios(d: NuevaPaciente): CamposEditables = vista.valor?.paciente?.let { cambios(it, inicial.valor.edad.toIntOrNull(), d) } ?: CamposEditables()
 
-    fun guardar() {
+    val pideFirma: Boolean get() = entroMal == true && datos?.let(::cambios)?.cambianQuienEs == true
+    val faltaFirma: Boolean get() = pideFirma && !firma.borrador.firma().sirve
+
+    fun guardar(organizacion: Organizacion?) {
         val c = datos?.let(::cambios) ?: return
         val enfrente = vista.valor ?: return
-        if (_estado.value.guardando || _estado.value.listo != null) return
+        if (_estado.value.guardando || _estado.value.listo != null || faltaFirma) return
+        if (pideFirma && firma.revisarTexto(organizacion?.consentimiento)) return
+        val firmada = if (pideFirma) firma.borrador.firma() else null
         _estado.value = EstadoGuardar(guardando = true)
-        viewModelScope.launch { _estado.value = intentar { telefono.capturar { corregir(enfrente, c); id } } }
+        viewModelScope.launch { _estado.value = intentar { telefono.capturar { corregir(enfrente, c, firmada, organizacion); id } } }
     }
 }
+
+/** Aquí se pueden cambiar la fecha y la edad a la vez: cualquiera de las dos invalida la firma. */
+private fun NuevaPaciente.paraFirmar() = copy(sabeFecha = false, edad = "$edad|$nacimiento")
 
 private fun Paciente.formulario(telefono: Telefono) = NuevaPaciente(
     nombre, apellidoPaterno, apellidoMaterno.orEmpty(), nacimiento != null, nacimiento.orEmpty(), edadHoy(telefono.reloj.hoy())?.toString().orEmpty(),
@@ -80,8 +107,12 @@ fun EditarPantalla(modelo: EditarModelo, contexto: Contexto, atras: () -> Unit, 
         topBar = { BarraDetalle("Editar datos", atras) },
         bottomBar = {
             AccionAbajo {
-                estado.error?.let { Aviso(it) }
-                BotonPrincipal(if (hayCambios) "Guardar" else "Sin cambios", modelo::guardar, icono = R.drawable.ic_normal, activo = hayCambios, trabajando = estado.guardando)
+                val firma by modelo.firma.estado.collectAsStateWithLifecycle()
+                (estado.error ?: firma.error.takeIf { modelo.pideFirma })?.let { Aviso(it) }
+                BotonPrincipal(
+                    if (!hayCambios) "Sin cambios" else if (modelo.faltaFirma) "Falta: firma" else "Guardar", { modelo.guardar(contexto.organizacion) },
+                    icono = R.drawable.ic_normal, activo = hayCambios && !modelo.faltaFirma, trabajando = estado.guardando,
+                )
             }
         },
     ) { margen ->
@@ -101,6 +132,12 @@ fun EditarPantalla(modelo: EditarModelo, contexto: Contexto, atras: () -> Unit, 
                     CampoConfigurable(contexto.organizacion.etiquetas.idExterno, f.idExterno, d.idExterno) { modelo.escribir(d.copy(idExterno = it)) }
                 }
                 Nota("Solo se mandan los campos que cambies. Un dato se puede cambiar, no borrar.")
+            }
+            if (modelo.pideFirma) {
+                Aviso("Su alta no ha entrado al servidor. Con otros datos, la paciente tiene que volver a firmar.", rosa.ambar)
+                val organizacion = contexto.organizacion
+                val texto = organizacion?.consentimiento
+                if (texto == null) Aviso("Falta bajar el texto de consentimiento. Conéctate y sincroniza.") else Consentir(modelo.firma, organizacion, texto)
             }
         }
     }

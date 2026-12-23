@@ -120,6 +120,8 @@ abstract class Base : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE evento ADD COLUMN cuenta TEXT")
                 db.execSQL("ALTER TABLE evento ADD COLUMN enviado INTEGER NOT NULL DEFAULT 1")
+                // Lo que el servidor ya rechazó en definitiva no entró: se puede corregir ahí mismo.
+                db.execSQL("UPDATE evento SET enviado = 0 WHERE estado = 'PENDIENTE' AND reintentable = 0 AND motivo IS NOT NULL AND motivo <> 'error-interno'")
             }
         }
 

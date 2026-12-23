@@ -81,7 +81,7 @@ class JornadaModelo(private val telefono: Telefono) : ViewModel() {
         }
     }
 
-    fun enterado() { viewModelScope.launch { intentar { telefono.enterado() } } }
+    fun enterado(estudios: Set<String>) { viewModelScope.launch { intentar { telefono.enterado(estudios) } } }
 
     fun salir() {
         viewModelScope.launch {
@@ -109,15 +109,16 @@ fun JornadaPantalla(modelo: JornadaModelo, contexto: Contexto, haySenal: Boolean
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0),
     ) { margen ->
         Column(Modifier.contenido(margen).verticalScroll(rememberScrollState()).padding(Espacio.l), Arrangement.spacedBy(Espacio.l), Alignment.CenterHorizontally) {
-            if (sync.ultima?.falla?.tipo == TipoFalla.SESION_VENCIDA) {
+            if (contexto.vencida || sync.ultima?.falla?.tipo == TipoFalla.SESION_VENCIDA) {
                 Tarjeta(Modifier.widthIn(max = ANCHO)) {
                     Seccion("Vuelve a entrar")
                     Text("La sesión ya no vale. Lo que capturaste sigue en el teléfono.", style = Letra.cuerpo)
+                    if (contexto.rol.veResultados) Nota("Puedes seguir capturando. Los resultados se ven al volver a entrar.")
                     BotonPrincipal("Entrar", entrar)
                 }
             }
             Pendientes(cola, sync, haySenal, modelo::sincronizar)
-            if (contexto.porConfirmar.isNotEmpty()) PorConfirmar(contexto.porConfirmar.size, modelo::enterado)
+            if (contexto.porAvisar.isNotEmpty()) PorConfirmar(contexto.porAvisar.size) { modelo.enterado(contexto.porAvisar) }
             Preparar(contexto, preparar, haySenal, modelo::bajar)
             Tarjeta(Modifier.widthIn(max = ANCHO)) {
                 Seccion("Cuenta")
@@ -171,9 +172,9 @@ private fun Pendientes(cola: EstadoCola, sync: EstadoSync, haySenal: Boolean, si
             cuantos(c.aplicados, "nuevo", "nuevos").takeIf { c.aplicados > 0 }, cuantos(c.repetidos, "ya estaba", "ya estaban").takeIf { c.repetidos > 0 },
             "${c.posiblesDuplicados.size} a revisar".takeIf { c.posiblesDuplicados.isNotEmpty() },
         )
-        // Con algo rechazado no está al día, y arriba ya se dice qué.
+        // Cuenta lo que hay en la cola y no lo de la última vuelta: lo apartado ya no se intenta y sigue sin mandarse.
         if (partes.isNotEmpty()) Aviso("Listo: ${partes.joinToString(", ")}", rosa.verde, R.drawable.ic_normal)
-        else if (c.noMandados == 0) Aviso("Todo al día", rosa.verde, R.drawable.ic_normal)
+        else if (cola.porMandar == 0) Aviso("Todo al día", rosa.verde, R.drawable.ic_normal)
     }
     BotonPrincipal(if (sync.trabajando) "Sincronizando…" else "Sincronizar", sincronizar, icono = R.drawable.ic_sincronizar, activo = haySenal, trabajando = sync.trabajando)
 }

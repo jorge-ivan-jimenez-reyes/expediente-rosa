@@ -19,6 +19,8 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,7 +49,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.job
+import kotlinx.coroutines.plus
 import kotlinx.serialization.Serializable
 import java.time.LocalDate
 
@@ -73,9 +79,15 @@ class BuscarModelo(private val telefono: Telefono, private val guardado: SavedSt
     val consulta get() = borrador.valor
     val hoy: LocalDate get() = telefono.reloj.hoy()
 
-    val estado: StateFlow<EstadoBuscar> = combine(snapshotFlow { consulta }, telefono.fichas, telefono.contexto) { c, fichas, contexto -> buscar(c, fichas, contexto) }
+    private var alcance = alcanceNuevo()
+    /** Uno por sesión: guarda lo último que calculó, y eso no lo puede ver la siguiente persona ni un instante. */
+    var estado: StateFlow<EstadoBuscar> by mutableStateOf(buscando())
+        private set
+
+    private fun alcanceNuevo() = viewModelScope + SupervisorJob(viewModelScope.coroutineContext.job)
+    private fun buscando(): StateFlow<EstadoBuscar> = combine(snapshotFlow { consulta }, telefono.fichas, telefono.contexto) { c, fichas, contexto -> buscar(c, fichas, contexto) }
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EstadoBuscar())
+        .stateIn(alcance, SharingStarted.WhileSubscribed(5_000), EstadoBuscar())
 
     fun escribir(c: Consulta) = borrador.poner(c)
     fun limpiar() = escribir(Consulta())
@@ -85,6 +97,9 @@ class BuscarModelo(private val telefono: Telefono, private val guardado: SavedSt
         if (guardado.get<String>("de") == login) return
         limpiar()
         guardado["de"] = login
+        alcance.cancel()
+        alcance = alcanceNuevo()
+        estado = buscando()
     }
 
     private fun buscar(c: Consulta, fichas: Fichas, contexto: Contexto): EstadoBuscar {

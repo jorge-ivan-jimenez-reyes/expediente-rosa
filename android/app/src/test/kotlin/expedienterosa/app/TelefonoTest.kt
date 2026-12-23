@@ -31,7 +31,9 @@ import expedienterosa.nucleo.ResultadoEstudio
 import expedienterosa.nucleo.TipoEstudio
 import expedienterosa.nucleo.TipoFalla
 import expedienterosa.nucleo.leer
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -253,7 +255,158 @@ class TelefonoTest {
         return """{"protocolo":1,"epoca":"epoca-1","resultados":[${llaves.joinToString(",") { """{"llave":$it,"estado":"rechazado","motivo":"error-interno","reintentable":true}""" }}]}"""
     }
 
+    @Test fun `si no se pudo guardar el token no hay sesión nueva`() = runBlocking {
+        app.fallaAlGuardarToken = Falla(TipoFalla.TELEFONO_LLENO)
+        val vistas = java.util.Collections.synchronizedList(mutableListOf<String?>())
+        val mirar = launch(kotlinx.coroutines.Dispatchers.IO) { telefono.contexto.collect { vistas += it.cuenta?.login } }
+        suspend fun noEntra(quien: String) = try { telefono.entrar(quien, "x"); fail() } catch (f: Falla) { assertEquals(TipoFalla.TELEFONO_LLENO, f.tipo) }
+        noEntra("medico-1")
+        assertFalse(telefono.haySesion())
+        assertNull(telefono.contexto.first().cuenta)
+        app.fallaAlGuardarToken = null
+        telefono.entrar("medico-1", "x")
+        telefono.alta()
+        // La misma persona, con la sesión vencida: sigue como estaba y puede capturar.
+        app.fallaAlGuardarToken = Falla(TipoFalla.TELEFONO_LLENO)
+        noEntra("medico-1")
+        assertEquals("medico-1", telefono.contexto.first().cuenta?.login)
+        // Otra persona: ni ella ni la anterior.
+        noEntra("enfermeria-1")
+        assertNull(telefono.contexto.first().cuenta)
+        assertEquals(2, cola().size)
+        mirar.cancel()
+        assertTrue("$vistas", "enfermeria-1" !in vistas)
+        app.fallaAlGuardarToken = null
+        app.reiniciar()
+        telefono.abrir()
+        assertNull(telefono.contexto.first().cuenta)
+        telefono.entrar("enfermeria-1", "x")
+        assertEquals("enfermeria-1", telefono.contexto.first().cuenta?.login)
+    }
+
+    @Test fun `si el Keystore falla al cifrar es una falla que se dice, y lo que había sigue igual`() {
+        val clave = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        var falla: Exception? = null
+        val secretos = expedienterosa.app.datos.SecretosCifrados(app) { falla?.let { throw it }; clave }
+        secretos.guardar(ClienteApi.TOKEN, "bueno")
+        for (e in listOf(java.security.ProviderException("Keystore"), java.security.InvalidKeyException("Keystore"))) {
+            falla = e
+            assertEquals(TipoFalla.TELEFONO_LLENO, org.junit.Assert.assertThrows(Falla::class.java) { secretos.guardar(ClienteApi.TOKEN, "otro") }.tipo)
+        }
+        falla = null
+        assertEquals("bueno", secretos.leer(ClienteApi.TOKEN))
+    }
+
+    @Test fun `cuando el servidor ya no acepta la sesión se esconden los resultados hasta volver a entrar`() = runBlocking {
+        telefono.entrar("medico-1", "x")
+        val f = telefono.alta()
+        telefono.capturar { estudio(f.id, NuevoEstudio(TipoEstudio.MASTOGRAFIA, ResultadoEstudio.ANORMAL)) }
+        telefono.ponerAlDia()
+        servidor.enVezDe = { 503 to "" }
+        telefono.ponerAlDia()
+        assertTrue(telefono.contexto.first().veResultados) // sin señal no cambia nada
+        servidor.enVezDe = { null }
+        servidor.sesiones.clear()
+        telefono.ponerAlDia()
+        assertFalse(telefono.contexto.first().veResultados)
+        app.reiniciar()
+        telefono.abrir()
+        telefono.contexto.first().let { assertFalse(it.veResultados); assertEquals("medico-1", it.cuenta?.login) }
+        telefono.capturar { visita(f.id) } // se puede seguir capturando
+        enFondo { assertEquals("anormal", telefono.almacen.estudios().single().resultado) } // y no se borra nada
+        telefono.entrar("medico-1", "x")
+        assertTrue(telefono.contexto.first().veResultados)
+    }
+
+    @Test fun `un 401 de la sesión anterior no vence a la nueva`() = runBlocking {
+        telefono.entrar("medico-1", "x")
+        enFondo { telefono.api.alVencer("token-de-otra-sesion") }
+        assertTrue(telefono.contexto.first().veResultados)
+    }
+
+    @Test fun `enterarse de unos resultados por confirmar no borra el que acaba de llegar`() = runBlocking {
+        telefono.entrar("medico-1", "x")
+        val f = telefono.alta()
+        suspend fun pap() = telefono.capturar { estudio(f.id, NuevoEstudio(TipoEstudio.PAPANICOLAOU, ResultadoEstudio.ANORMAL)) }.id
+        val primero = pap()
+        telefono.salir()
+        telefono.entrar("enfermeria-1", "x")
+        telefono.ponerAlDia()
+        val mostrados = telefono.contexto.first().porAvisar
+        assertEquals(setOf(primero), mostrados)
+        telefono.salir()
+        telefono.entrar("medico-1", "x")
+        assertEquals(setOf(primero), telefono.contexto.first().porAvisar) // también quien lo capturó
+        telefono.salir()
+        telefono.entrar("coordinacion-1", "x")
+        assertEquals(emptySet<String>(), telefono.contexto.first().porAvisar)
+        telefono.salir()
+        telefono.entrar("enfermeria-1", "x")
+        enFondo { for (llave in listOf(Ajuste.POR_CONFIRMAR, Ajuste.AVISAR + "enfermeria-1")) telefono.almacen.ponerAjuste(llave, """["$primero","segundo"]""") }
+        telefono.enterado(mostrados)
+        assertEquals(setOf("segundo"), telefono.contexto.first().porAvisar)
+        assertEquals(setOf(primero, "segundo"), telefono.contexto.first().porConfirmar) // siguen sin confirmar
+    }
+
     // Los formularios, sin pantalla.
+
+    @Test fun `la edad solo viaja si la persona la tocó`() {
+        val f = runBlocking {
+            telefono.entrar("enfermeria-1", "x")
+            telefono.alta().also { telefono.ponerAlDia() }
+        }
+        val estado = SavedStateHandle()
+        EditarModelo(telefono, estado, f.id).let { m -> hasta { m.datos != null } }
+        // Un año después, con el mismo formulario abierto, ya cumplió.
+        app.reloj = java.time.Clock.offset(app.reloj, java.time.Duration.ofDays(366))
+        app.reiniciar()
+        val m = EditarModelo(telefono, SavedStateHandle(estado.keys().associateWith { estado.get<Any?>(it) }), f.id)
+        hasta { m.datos != null }
+        val d = m.datos!!
+        assertEquals("52", d.edad)
+        assertEquals(CamposEditables(), m.cambios(d))
+        assertEquals(CamposEditables(comunidad = "Otra"), m.cambios(d.copy(comunidad = "Otra")))
+        assertEquals(CamposEditables(edad = 53), m.cambios(d.copy(edad = "53")))
+    }
+
+    @Test fun `corregir a quien nunca entró pide otra firma si cambia quién es`() {
+        val f = runBlocking {
+            telefono.entrar("enfermeria-1", "x")
+            telefono.alta().also { enFondo { telefono.almacen.marcar(telefono.almacen.eventos(EstadoEvento.PENDIENTE).first().copy(motivo = "dato-invalido:paciente.nombre")) } }
+        }
+        val m = EditarModelo(telefono, SavedStateHandle(), f.id)
+        hasta { m.datos != null }
+        val d = m.datos!!
+        m.escribir(d.copy(municipio = "Municipio Ficticio"))
+        assertFalse(m.pideFirma)
+        m.escribir(d.copy(nombre = "Rosalba"))
+        assertTrue(m.pideFirma && m.faltaFirma)
+        m.firma.trazo(trazo, "dedo", organizacion)
+        assertFalse(m.faltaFirma)
+        m.escribir(d.copy(nombre = "Rosalbina"))
+        assertTrue(m.faltaFirma)
+        m.firma.trazo(trazo, "dedo", organizacion)
+        m.guardar(organizacion)
+        hasta { m.estado.value.listo != null }
+        runBlocking { telefono.ponerAlDia() }
+        assertEquals("\"Rosalbina\"", servidor.pacientes[f.id]!!["nombre"].toString())
+        assertEquals(1, servidor.registros.size)
+    }
+
+    @Test fun `lo último que buscó una persona no es lo primero que ve la siguiente`() {
+        runBlocking { telefono.entrar("enfermeria-1", "x"); telefono.alta("Guadalupe") }
+        val m = expedienterosa.app.pantallas.BuscarModelo(telefono, SavedStateHandle())
+        m.para("enfermeria-1")
+        m.escribir(expedienterosa.app.pantallas.Consulta("Guadalupe", "Ficticia"))
+        val alcance = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main)
+        val anterior = m.estado
+        alcance.launch { anterior.collect { } }
+        hasta { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications(); anterior.value.candidatas.isNotEmpty() }
+        m.para("medico-1")
+        assertEquals(expedienterosa.app.pantallas.EstadoBuscar(), m.estado.value)
+        assertTrue(m.consulta.vacia)
+        alcance.cancel()
+    }
 
     private fun hasta(listo: () -> Boolean) {
         repeat(400) { shadowOf(Looper.getMainLooper()).idle(); if (listo()) return; Thread.sleep(25) }
@@ -275,7 +428,7 @@ class TelefonoTest {
         hasta { formulario.datos != null }
         assertEquals("Ficticia", formulario.datos!!.apellidoPaterno)
         formulario.escribir(formulario.datos!!.copy(apellidoPaterno = "González"))
-        formulario.guardar()
+        formulario.guardar(null)
         hasta { formulario.estado.value.listo != null }
         val r = runBlocking { telefono.ponerAlDia() }
         assertEquals(0 to 1, r.cola.aplicados to r.cola.conflictos)

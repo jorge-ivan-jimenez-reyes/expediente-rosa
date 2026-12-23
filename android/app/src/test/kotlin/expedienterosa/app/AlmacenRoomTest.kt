@@ -102,9 +102,10 @@ class AlmacenRoomTest {
         // El modo del diario no: Robolectric lo pone en memoria. Lo revisa la instrumentada.
     }
 
-    @Test fun `una base de la versión anterior conserva lo que falta mandar`() = enFondo {
+    /** Una base como la dejaba la versión 1, con [llenar] encima. */
+    private fun baseVieja(nombreArchivo: String, llenar: (android.database.sqlite.SQLiteDatabase) -> Unit) {
         val esquema = JsonContrato.parseToJsonElement(java.io.File("esquemas/expedienterosa.app.datos.Base/1.json").readText()).jsonObject["database"]!!.jsonObject
-        val archivo = app.getDatabasePath("vieja.db").apply { parentFile!!.mkdirs() }
+        val archivo = app.getDatabasePath(nombreArchivo).apply { parentFile!!.mkdirs() }
         android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(archivo, null).use { db ->
             for (tabla in esquema["entities"]!!.jsonArray.map { it.jsonObject }) {
                 val nombre = tabla["tableName"]!!.jsonPrimitive.content
@@ -112,13 +113,42 @@ class AlmacenRoomTest {
                 for (o in listOf(tabla) + indices) db.execSQL(o["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", nombre))
             }
             for (q in esquema["setupQueries"]!!.jsonArray) db.execSQL(q.jsonPrimitive.content)
-            db.execSQL("INSERT INTO evento (llave, json, tipo, pacienteId, creado, estado, reintentable) VALUES ('k', '{}', 'actualizacion', 'p', 1, 'PENDIENTE', 0)")
+            llenar(db)
             db.version = 1
         }
         base.close()
-        base = Base.abrir(app, "vieja.db")
+        base = Base.abrir(app, nombreArchivo)
+    }
+
+    @Test fun `una base de la versión anterior conserva lo que falta mandar`() = enFondo {
+        baseVieja("vieja.db") {
+            it.execSQL("INSERT INTO evento (llave, json, tipo, pacienteId, creado, estado, reintentable) VALUES ('k', '{}', 'actualizacion', 'p', 1, 'PENDIENTE', 0)")
+        }
         val e = almacen.eventos(EstadoEvento.PENDIENTE).single()
         assertEquals(Triple("k", null, true), Triple(e.llave, e.cuenta, e.enviado)) // no se sabe si salió: no se toca
+    }
+
+    @Test fun `un alta que ya estaba rechazada en la versión anterior se arregla sin esperar otro rechazo`() = enFondo {
+        val p = expedienterosa.nucleo.Paciente(
+            id = "p", folio = "ER-ABC234", nombre = "Rosa", apellidoPaterno = "Ficticia", edad = 52, edadEn = "2026-12-20", comunidad = "C",
+            consentimiento = "2026-12-20T10:00:00-06:00", creadaPor = "Ana", creada = "2026-12-20T10:00:00-06:00",
+        )
+        baseVieja("rechazada.db") { db ->
+            db.execSQL("INSERT INTO ficha (id, folio, nombre, apellidoPaterno, edad, edadEn, comunidad, consentimiento, creadaPor, creada, version, firmaGuardada) VALUES ('p','ER-ABC234','Rosa','Ficticia',52,'2026-12-20','C','2026-12-20T10:00:00-06:00','Ana','2026-12-20T10:00:00-06:00',1,0)")
+            fun evento(llave: String, tipo: String, estado: String, motivo: String?, reintentable: Int) = db.execSQL(
+                "INSERT INTO evento (llave, json, tipo, pacienteId, creado, estado, motivo, reintentable) VALUES (?, ?, ?, 'p', 1, ?, ?, ?)",
+                arrayOf<Any?>(llave, JsonContrato.encodeToString<expedienterosa.nucleo.Evento>(expedienterosa.nucleo.Evento.DeAlta(llave, p)), tipo, estado, motivo, reintentable),
+            )
+            evento("mala", "alta", "PENDIENTE", "dato-invalido:paciente.municipio", 0)
+            evento("incierta", "visita", "PENDIENTE", "error-interno", 1)
+            evento("sin-respuesta", "visita", "PENDIENTE", null, 0)
+        }
+        val antes = almacen.eventos(EstadoEvento.PENDIENTE).associate { it.llave to it.enviado }
+        assertEquals(mapOf("mala" to false, "incierta" to true, "sin-respuesta" to true), antes)
+        captura.corregir(almacen.ficha("p")!!, CamposEditables(municipio = "Municipio Ficticio"))
+        val cola = almacen.eventos(EstadoEvento.PENDIENTE)
+        assertEquals(listOf("alta", "visita", "visita"), cola.map { it.tipo }) // se arregló el alta misma
+        assertTrue(cola.first().json.contains("Municipio Ficticio"))
     }
 
     @Test fun `una base dañada no se borra`() = enFondo {

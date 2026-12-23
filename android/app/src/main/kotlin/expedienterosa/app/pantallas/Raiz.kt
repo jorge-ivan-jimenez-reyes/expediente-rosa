@@ -117,8 +117,8 @@ fun Raiz(telefono: Telefono, senal: Flow<Boolean>, sinBloqueo: Boolean = false) 
     val haySenal by modelo.senal.collectAsStateWithLifecycle()
     val contexto = (arranque as? Arranque.Listo)?.contexto
     val buscar = viewModel(key = "buscar") { BuscarModelo(telefono, createSavedStateHandle()) }
-    // Lo que alguien buscó es de su sesión: al salir o entrar con otra cuenta se borra.
-    if (contexto != null) LaunchedEffect(contexto.cuenta?.login) { buscar.para(contexto.cuenta?.login) }
+    // Lo que alguien buscó es de su sesión: al salir o entrar con otra cuenta se borra, antes de dibujar nada.
+    if (contexto != null) remember(contexto.cuenta?.login) { buscar.para(contexto.cuenta?.login) }
     Tema(contexto?.organizacion?.colores) {
         Box(Modifier.fillMaxSize().background(rosa.fondo)) {
             when (val a = arranque) {

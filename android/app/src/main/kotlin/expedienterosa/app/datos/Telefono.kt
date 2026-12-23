@@ -19,6 +19,7 @@ import expedienterosa.nucleo.Secretos
 import expedienterosa.nucleo.Sincronizador
 import expedienterosa.nucleo.TipoFalla
 import expedienterosa.nucleo.Uniones
+import expedienterosa.nucleo.escribir
 import expedienterosa.nucleo.leer
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -61,8 +62,16 @@ data class Contexto(
     /** Ids de estudios y visitas: ver [Ajuste.POR_CONCILIAR] y [Ajuste.POR_CONFIRMAR]. */
     val porConciliar: Set<String> = emptySet(),
     val porConfirmar: Set<String> = emptySet(),
+    /** De los por confirmar, los que esta cuenta no ha leído: ver [Ajuste.AVISAR]. */
+    val porAvisar: Set<String> = emptySet(),
+    /** Ids de fichas: ver [Ajuste.FICHAS_POR_CONCILIAR] y [Ajuste.NO_ESTAN]. */
+    val fichasPorConciliar: Set<String> = emptySet(),
+    val noEstan: Set<String> = emptySet(),
+    /** El servidor ya no aceptó la sesión. */
+    val vencida: Boolean = false,
 ) {
     val rol: Rol get() = cuenta?.rolApp ?: Rol.ENFERMERIA
+    val veResultados get() = rol.veResultados && !vencida
 }
 
 class Fichas(val todas: List<Ficha> = emptyList()) {
@@ -88,6 +97,15 @@ class Telefono(
     private val sincronizador by lazy { Sincronizador(almacen, api, secretos, reloj, dispositivo()) }
     private val captura = Captura(almacen, reloj) { almacen.leer<Cuenta>(CUENTA) ?: throw Falla(TipoFalla.SESION_VENCIDA) }
 
+    init {
+        // El 401 puede ser de la sesión anterior y llegar cuando ya entró alguien más.
+        api.alVencer = { token ->
+            almacen.enTransaccion {
+                if (almacen.ajuste(CUENTA) != null && secretos.leer(ClienteApi.TOKEN) == token) almacen.ponerAjuste(Ajuste.VENCIDA, "1")
+            }
+        }
+    }
+
     private val _sync = MutableStateFlow(EstadoSync())
     val sync: StateFlow<EstadoSync> = _sync.asStateFlow()
 
@@ -112,15 +130,21 @@ class Telefono(
         .distinctUntilChanged()
         .map { a ->
             fun <T> leer(llave: String, como: KSerializer<T>): T? = a[llave]?.let { runCatching { JsonContrato.decodeFromString(como, it) }.getOrNull() }
+            fun ids(llave: String) = leer(llave, SetSerializer(String.serializer())).orEmpty()
+            val cuenta = leer(CUENTA, Cuenta.serializer())
             Contexto(
-                cuenta = leer(CUENTA, Cuenta.serializer()),
+                cuenta = cuenta,
                 organizacion = leer(Ajuste.ORGANIZACION, Organizacion.serializer()),
                 logo = a[Ajuste.LOGO]?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() },
                 comunidad = a[Ajuste.COMUNIDAD].orEmpty(),
                 entidad = a[Ajuste.ENTIDAD].orEmpty(),
                 jornadas = leer(Ajuste.JORNADAS, ListSerializer(Jornada.serializer())).orEmpty(),
-                porConciliar = leer(Ajuste.POR_CONCILIAR, SetSerializer(String.serializer())).orEmpty(),
-                porConfirmar = leer(Ajuste.POR_CONFIRMAR, SetSerializer(String.serializer())).orEmpty(),
+                porConciliar = ids(Ajuste.POR_CONCILIAR),
+                porConfirmar = ids(Ajuste.POR_CONFIRMAR),
+                porAvisar = ids(Ajuste.AVISAR + cuenta?.login) intersect ids(Ajuste.POR_CONFIRMAR),
+                fichasPorConciliar = ids(Ajuste.FICHAS_POR_CONCILIAR),
+                noEstan = ids(Ajuste.NO_ESTAN),
+                vencida = a[Ajuste.VENCIDA] != null,
                 preparadas = a.keys.filter { it.startsWith(Ajuste.PREPARADA) }
                     .mapNotNull { llave -> leer(llave, Preparacion.serializer())?.let { llave.removePrefix(Ajuste.PREPARADA) to it } }.toMap(),
             )
@@ -146,12 +170,18 @@ class Telefono(
         // Otra persona, o la misma con otro rol, sin haber salido: lo que bajó para la cuenta anterior no es suyo.
         val anterior = almacen.leer<Cuenta>(CUENTA) ?: almacen.leer<Cuenta>(SIN_TOKEN)
         val esOtra = anterior != null && (anterior.login != entrada.cuenta.login || anterior.rol != entrada.cuenta.rol)
-        // El token va al final: si la app muere a la mitad se vuelve a entrar, y nada queda a nombre de otra persona.
-        secretos.guardar(ClienteApi.TOKEN, null)
-        if (esOtra || almacen.ajuste(Ajuste.POR_BORRAR) != null) sincronizador.borrarLoQueYaEstaEnElServidor()
-        sincronizador.alEntrar(entrada.cuenta)
-        almacen.ponerAjuste(SIN_TOKEN, null)
+        if (esOtra || almacen.ajuste(Ajuste.POR_BORRAR) != null) {
+            apuntarSalida()
+            secretos.guardar(ClienteApi.TOKEN, null)
+            sincronizador.borrarLoQueYaEstaEnElServidor()
+        }
+        // Mientras no esté guardado el token, nadie está dentro. Si la app muere entre uno y otro, [abrir] termina.
+        if (almacen.ajuste(CUENTA) == null) sincronizador.alEntrar(entrada.cuenta, SIN_TOKEN)
         secretos.guardar(ClienteApi.TOKEN, entrada.token)
+        almacen.enTransaccion {
+            sincronizador.alEntrar(entrada.cuenta)
+            almacen.ponerAjuste(SIN_TOKEN, null)
+        }
         try {
             sincronizador.bajarOrganizacion()
         } catch (_: Falla) {
@@ -177,13 +207,16 @@ class Telefono(
 
     /** Sale ya, aunque no haya señal. Lo que falta mandar se queda en el teléfono. */
     suspend fun salir() = enDisco {
-        almacen.enTransaccion {
-            almacen.ponerAjuste(Ajuste.POR_BORRAR, "1")
-            almacen.ponerAjuste(CUENTA, null)
-            almacen.ponerAjuste(SIN_TOKEN, null)
-        }
+        apuntarSalida()
         terminarSalida()
         _sync.update { it.copy(ultima = null) }
+    }
+
+    /** Desde aquí nadie está dentro: si la app se cierra, al abrir se termina de borrar. */
+    private fun apuntarSalida() = almacen.enTransaccion {
+        almacen.ponerAjuste(Ajuste.POR_BORRAR, "1")
+        almacen.ponerAjuste(CUENTA, null)
+        almacen.ponerAjuste(SIN_TOKEN, null)
     }
 
     private fun terminarSalida() {
@@ -193,8 +226,13 @@ class Telefono(
         sincronizador.borrarLoQueYaEstaEnElServidor()
     }
 
-    /** Quien usa el teléfono ya leyó que hay papanicolaous por confirmar. */
-    suspend fun enterado() = enDisco { almacen.ponerAjuste(Ajuste.POR_CONFIRMAR, null) }
+    /** Quien usa el teléfono ya leyó que [estudios] están por confirmar. Los que llegaron después se le vuelven a decir. */
+    suspend fun enterado(estudios: Set<String>) = enDisco {
+        almacen.enTransaccion {
+            val llave = Ajuste.AVISAR + almacen.leer<Cuenta>(CUENTA)?.login
+            almacen.escribir(llave, almacen.leer<Set<String>>(llave).orEmpty() - estudios)
+        }
+    }
 
     suspend fun ponerAlDia(): PuestaAlDia = trabajando {
         val r = try {

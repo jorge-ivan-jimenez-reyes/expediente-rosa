@@ -116,17 +116,18 @@ fun ExpedientePantalla(
     val ficha = e.ficha
     val rol = contexto.rol
     // Un alta que el servidor no aceptó la arregla quien la capturó, sea del rol que sea: todavía no es una corrección.
+    val noEsta = ficha?.id in contexto.noEstan
     val altaMala = e.cola.any { it.tipo == "alta" && it.rechazada && !it.reintentable }
     Scaffold(
         containerColor = rosa.fondo,
         snackbarHost = { SnackbarHost(avisos) }, // aquí y no en la raíz: así no tapa el botón de abajo
         topBar = {
             BarraDetalle("Expediente", atras) {
-                if (ficha != null && (rol.corrigeDatos || altaMala)) TextButton({ editar(ficha.id) }) { Text("Editar datos") }
+                if (ficha != null && !noEsta && (rol.corrigeDatos || altaMala)) TextButton({ editar(ficha.id) }) { Text("Editar datos") }
             }
         },
         bottomBar = {
-            if (ficha != null && (rol.registraVisitas || rol.agregaEstudios)) AccionAbajo {
+            if (ficha != null && !noEsta && (rol.registraVisitas || rol.agregaEstudios)) AccionAbajo {
                 guardar.error?.let { Aviso(it) }
                 if (rol.registraVisitas) BotonPrincipal(
                     if (e.vinoHoy) "Visita de hoy registrada" else "Registrar visita", modelo::registrarVisita,
@@ -140,9 +141,11 @@ fun ExpedientePantalla(
             when {
                 ficha != null -> {
                     Encabezado(ficha, contexto, e.hoy)
+                    if (noEsta) Aviso("El servidor volvió a un respaldo y ya no tiene a esta paciente. No se le puede capturar nada nuevo: avisa a coordinación.")
+                    else if (ficha.id in contexto.fichasPorConciliar) Aviso("El servidor volvió a un respaldo y no ha vuelto a mandar a esta paciente. Confirma con ella que son sus datos.", rosa.ambar, R.drawable.ic_pendiente)
                     if (e.cola.isNotEmpty()) SinMandar(e.cola)
                     if (e.porConciliar.isNotEmpty()) PorConciliar(e.porConciliar)
-                    Visitas(e, rol.veResultados, contexto.porConfirmar)
+                    Visitas(e, contexto)
                 }
                 !e.cargando -> Nota("Esta paciente ya no está en el teléfono. Búscala otra vez.")
             }
@@ -179,9 +182,11 @@ private fun PorConciliar(registros: List<String>) = Tarjeta(Modifier.widthIn(max
 }
 
 @Composable
-private fun Visitas(e: EstadoExpediente, veResultados: Boolean, porConfirmar: Set<String>) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
+private fun Visitas(e: EstadoExpediente, contexto: Contexto) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
     Seccion("Visitas")
-    if (!veResultados && e.grupos.any { it.estudios.isNotEmpty() }) Etiqueta("Resultados: solo médico", icono = R.drawable.ic_candado)
+    if (!contexto.veResultados && e.grupos.any { it.estudios.isNotEmpty() }) {
+        Etiqueta(if (contexto.rol.veResultados) "Vuelve a entrar para ver los resultados" else "Resultados: solo médico", icono = R.drawable.ic_candado)
+    }
     if (e.grupos.isEmpty()) Text("Primera visita", color = rosa.secundario, style = Letra.cuerpo)
     e.grupos.forEachIndexed { i, g ->
         if (i > 0) HorizontalDivider()
@@ -191,7 +196,7 @@ private fun Visitas(e: EstadoExpediente, veResultados: Boolean, porConfirmar: Se
                 g.comunidad?.let { Nota(it) }
             }
             if (g.estudios.isEmpty()) Nota("Sin estudios todavía")
-            for (estudio in g.estudios) FilaEstudio(estudio, veResultados, estudio.id in porConfirmar)
+            for (estudio in g.estudios) FilaEstudio(estudio, contexto.veResultados, estudio.id in contexto.porConfirmar)
         }
     }
 }

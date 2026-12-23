@@ -341,6 +341,48 @@ class PantallasTest {
         c.onNodeWithText("Anormal").assertDoesNotExist()
     }
 
+    @Test fun `una paciente que el servidor ya no tiene lo dice y no deja capturar`() {
+        val id = sembrar()
+        runBlocking { app.telefono.entrar("enfermeria-1", "x"); app.telefono.prepararComunidad("San Ficticio", "") }
+        servidor.enVezDe = { if (it.ruta.startsWith("/pacientes")) 503 to "" else null }
+        fun verla() { abrir(); esperar("Hernández"); c.onNode(hasText("Hernández", substring = true) and hasClickAction() and !hasSetTextAction()).performClick() }
+        enBase { app.telefono.almacen.ponerAjuste("fichas-por-conciliar", """["$id"]""") }
+        verla()
+        esperar("no ha vuelto a mandar a esta paciente")
+        boton("Registrar visita").assertExists()
+        enBase { app.telefono.almacen.ponerAjuste("no-estan", """["$id"]""") }
+        esperar("ya no tiene a esta paciente")
+        captura("19-ya-no-esta")
+        for (b in listOf("Registrar visita", "Editar datos")) c.onNodeWithText(b).assertDoesNotExist()
+    }
+
+    @Test fun `con algo apartado no dice que está al día`() {
+        entrar("enfermeria")
+        runBlocking { app.telefono.capturar { alta(NuevaPaciente("Rosa", "Apartada", edad = "40", comunidad = "C"), ServidorFalso.ORGANIZACION, FIRMA) } }
+        enBase { app.telefono.almacen.apply { eventos(EstadoEvento.PENDIENTE).last().let { reemplazar(it.llave, it.copy(json = "{")) } } }
+        runBlocking { app.telefono.ponerAlDia(); app.telefono.ponerAlDia() } // la segunda ya no lo intenta
+        tocar("Jornada")
+        esperar("El teléfono no lo puede leer")
+        c.onNodeWithText("Todo al día").assertDoesNotExist()
+    }
+
+    @Test fun `con la sesión vencida el médico deja de ver el resultado y puede volver a entrar`() {
+        sembrar()
+        runBlocking { app.telefono.entrar("medico-1", "x"); app.telefono.prepararComunidad("San Ficticio", "") }
+        servidor.enVezDe = { if (it.ruta == "/sync" || it.ruta.startsWith("/decisiones")) 503 to "" else null }
+        abrir()
+        esperar("Hernández")
+        c.onNode(hasText("Hernández", substring = true) and hasClickAction() and !hasSetTextAction()).performClick()
+        esperar("Anormal")
+        servidor.enVezDe = { null }
+        servidor.sesiones.clear()
+        runBlocking { app.telefono.ponerAlDia() }
+        esperar("Vuelve a entrar para ver los resultados")
+        c.onNodeWithText("Anormal").assertDoesNotExist()
+        boton("Agregar estudio").assertExists()
+        captura("20-sesion-vencida-expediente")
+    }
+
     @Test fun `revisión solo la ve coordinación`() {
         entrar("enfermeria")
         c.onNodeWithText("Revisión").assertDoesNotExist()

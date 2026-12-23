@@ -203,17 +203,20 @@ fun AltaPantalla(modelo: AltaModelo, contexto: Contexto, atras: () -> Unit, guar
                 }
             } else {
                 Tarjeta(Modifier.widthIn(max = ANCHO)) { DatosAlta(b.datos, organizacion, modelo::escribir) }
-                Tarjeta(Modifier.widthIn(max = ANCHO)) {
-                    val texto = organizacion.consentimiento!!
-                    Seccion(texto.titulo)
-                    if (texto.ficticio) Aviso("Texto de prueba: no sirve como consentimiento real.", rosa.ambar)
-                    for (p in texto.parrafos) Text(p, style = Letra.cuerpo)
-                    LaunchedEffect(texto) { modelo.revisarTexto(texto) }
-                    CuadroFirma(b, texto, { puntos, metodo -> modelo.trazo(puntos, metodo, organizacion) }, modelo::borrarFirma)
-                }
+                Consentir(modelo, organizacion, organizacion.consentimiento!!)
             }
         }
     }
+}
+
+/** El texto y el recuadro para firmar. También sale al corregir un alta que nunca entró. */
+@Composable
+fun Consentir(modelo: AltaModelo, organizacion: Organizacion, texto: TextoConsentimiento) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
+    Seccion(texto.titulo)
+    if (texto.ficticio) Aviso("Texto de prueba: no sirve como consentimiento real.", rosa.ambar)
+    for (p in texto.parrafos) Text(p, style = Letra.cuerpo)
+    LaunchedEffect(texto) { modelo.revisarTexto(texto) }
+    CuadroFirma(modelo.borrador, texto, { puntos, metodo -> modelo.trazo(puntos, metodo, organizacion) }, modelo::borrarFirma)
 }
 
 @Composable
