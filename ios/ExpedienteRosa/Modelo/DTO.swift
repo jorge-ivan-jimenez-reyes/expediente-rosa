@@ -117,6 +117,9 @@ struct ActualizacionDTO: Codable, Sendable, Hashable {
     var campos: [String: ValorCampo]
     var versionBase: Int
     var autor: String
+    /// Lo que se veía en cada uno de esos campos antes de corregir, o null. Se guarda al capturar y no se recalcula: tras
+    /// restaurar un respaldo, la misma versión puede ser otra historia. nil si la dejó una versión anterior de la app.
+    var visto: Paciente.Instantanea? = nil
 }
 
 extension ActualizacionDTO {
@@ -125,7 +128,8 @@ extension ActualizacionDTO {
         var campos = try c.decode([String: ValorCampo].self, forKey: .campos)
         if let viejo = campos.removeValue(forKey: NombreViejo.idEira.rawValue) { campos["idExterno"] = campos["idExterno"] ?? viejo }
         self.init(pacienteId: try c.decode(String.self, forKey: .pacienteId), campos: campos,
-                  versionBase: try c.decode(Int.self, forKey: .versionBase), autor: try c.decode(String.self, forKey: .autor))
+                  versionBase: try c.decode(Int.self, forKey: .versionBase), autor: try c.decode(String.self, forKey: .autor),
+                  visto: try c.decodeIfPresent(Paciente.Instantanea.self, forKey: .visto))
     }
 }
 
@@ -196,6 +200,8 @@ struct PeticionSync: Encodable, Sendable {
     static let protocolo = 1
     var protocolo = Self.protocolo
     var dispositivo: String
+    /// La base que el teléfono conoce. nil si todavía no conoce ninguna.
+    var epoca: String?
     var eventos: [EventoDTO]
 }
 

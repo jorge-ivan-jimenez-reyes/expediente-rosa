@@ -3,9 +3,11 @@ import Foundation
 /// Errores de red y sincronización, con texto listo para mostrar en la UI.
 enum ErrorSync: LocalizedError, Equatable {
     case sinSenal                    // NWPathMonitor dice que no hay red (o se simula)
-    case sinServidor(String)         // hay red pero el servidor no contesta
+    case sinConexion(String)         // hay red pero no se pudo llegar al servidor, o se cortó
+    case sinServidor(String)         // contestó algo que no se entiende
     case tardo                       // el servidor no contestó a tiempo; pudo haber guardado lo que se mandó
     case rechazado(Int, String)      // el servidor contestó con error HTTP
+    case otraEpoca(String)           // 409 de /sync: la base ya es otra y no aplicó nada
     case respuestaIncompleta         // la respuesta no cuadra con lo que se mandó
     case appVieja                    // 426: el servidor ya no habla el protocolo de esta app
     case servidorViejo               // 426: el servidor todavía no habla el protocolo de esta app
@@ -17,18 +19,20 @@ enum ErrorSync: LocalizedError, Equatable {
     case otroServidor(String)        // lo que falta mandar es de otro servidor
     case conPendientes(Int)          // no se cambia de servidor con registros sin mandar
     case otraCuenta                  // volvió a entrar alguien más, o la misma con otro permiso
+    case faltaComprobar              // un estudio perdido que hay que volver a buscar en el servidor
     case telefono(String)            // no se pudo leer o guardar en el teléfono
 
     var errorDescription: String? {
         switch self {
         case .sinSenal: "Sin señal. Lo capturado queda guardado en el teléfono."
-        case .sinServidor(let d): "No se pudo llegar al servidor: \(d)"
+        case .sinConexion(let d), .sinServidor(let d): "No se pudo llegar al servidor: \(d)"
         case .tardo: "El servidor tardó demasiado en contestar."
         case .rechazado(403, _): "Tu cuenta no tiene permiso para esto."
         case .rechazado(409, _): "Algo cambió mientras lo revisabas. Vuelve a verlo como quedó en el servidor."
         case .rechazado(429, _): "El servidor pidió esperar antes de volver a intentar."
         case .rechazado(let c, _) where c >= 500: "El servidor tuvo un problema (\(c))."
         case .rechazado(let c, _): "El servidor no aceptó lo que se mandó (\(c))."
+        case .otraEpoca: "El servidor se está recuperando de un respaldo. Los registros siguen guardados en el teléfono."
         case .respuestaIncompleta: "La respuesta del servidor no cuadra con lo que se mandó. No se quitó nada de la cola."
         case .appVieja: "Esta versión de la app ya no puede mandar registros. Siguen guardados en el teléfono."
         case .servidorViejo: "El servidor es más viejo que esta app. Los registros siguen guardados en el teléfono."
@@ -40,6 +44,7 @@ enum ErrorSync: LocalizedError, Equatable {
         case .otroServidor(let s): "Este teléfono tiene registros sin mandar que son de \(s). No se mandan a otro servidor."
         case .conPendientes(let n): "\(n == 1 ? "Falta 1 registro" : "Faltan \(n) registros") por mandar a este servidor. Mándalos antes de cambiar."
         case .otraCuenta: "Esa cuenta no es la que estaba usando el teléfono, o ya tiene otro permiso. Toca «Entrar con otra cuenta»."
+        case .faltaComprobar: "Falta volver a comprobar si el servidor lo tiene."
         case .telefono(let d): "Falló algo en el teléfono: \(d)"
         }
     }
@@ -126,8 +131,8 @@ struct ClienteAPI: Sendable {
     }
 
     /// GET /api/decisiones: uniones y separaciones después de `desde`.
-    func decisiones(desde: String?, limite: Int = 500) async throws -> RespuestaDecisiones {
-        var q = [URLQueryItem(name: "limite", value: String(limite))]
+    func decisiones(desde: String?) async throws -> RespuestaDecisiones {
+        var q = [URLQueryItem(name: "limite", value: "500")]
         if let desde { q.append(URLQueryItem(name: "desde", value: desde)) }
         return try await pedir(RespuestaDecisiones.self, ruta: "decisiones", consulta: q)
     }
@@ -272,7 +277,7 @@ struct ClienteAPI: Sendable {
         } catch let e as URLError where e.code == .timedOut {
             throw ErrorSync.tardo
         } catch let e as URLError {
-            throw ErrorSync.sinServidor(e.localizedDescription)
+            throw ErrorSync.sinConexion(e.localizedDescription)
         }
         guard let r = respuesta as? HTTPURLResponse else { throw ErrorSync.rechazado(0, "") }
         let codigo = r.statusCode
@@ -285,6 +290,10 @@ struct ClienteAPI: Sendable {
             struct Rango: Decodable { var maximo: Int }
             let maximo = (try? JSONDecoder().decode(Rango.self, from: datos))?.maximo
             throw maximo.map { $0 < PeticionSync.protocolo } == true ? ErrorSync.servidorViejo : ErrorSync.appVieja
+        }
+        if codigo == 409, ruta == "sync" {
+            struct Otra: Decodable { var epoca: String }
+            if let e = try? JSONDecoder().decode(Otra.self, from: datos).epoca, !e.isEmpty { throw ErrorSync.otraEpoca(e) }
         }
         guard (200..<300).contains(codigo) || (codigo == 304 && etag != nil) else {
             throw ErrorSync.rechazado(codigo, String(decoding: datos.prefix(300), as: UTF8.self))

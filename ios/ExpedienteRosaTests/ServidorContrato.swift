@@ -101,6 +101,8 @@ final class ServidorContrato: @unchecked Sendable {
             return (426, Self.texto(["error": "protocolo", "minimo": protocolos.lowerBound, "maximo": protocolos.upperBound]))
         }
         guard let eventos = json["eventos"] as? [Json], eventos.count <= 500 else { return (400, "{}") }
+        // Es otra base: no se aplica nada.
+        if let suya = json["epoca"] as? String, suya != epoca { return (409, Self.texto(["error": "El servidor se restauró de un respaldo.", "epoca": epoca])) }
         let resultados = eventos.map { ev -> Json in
             var r = resultado(ev)
             r["llave"] = ev["llave"]
@@ -130,7 +132,7 @@ final class ServidorContrato: @unchecked Sendable {
             while let otra = p["fusionadaEn"] as? String { p = base.pacientes[otra]!; r["redirigidoA"] = otra }
             let id = p["id"] as! String
             if tipo == "actualizacion" {
-                if p["version"] as? Int != dato["versionBase"] as? Int { r.merge(conflicto()) { $1 } } else {
+                if p["version"] as? Int != dato["versionBase"] as? Int || Self.cambio(p, desde: dato) { r.merge(conflicto()) { $1 } } else {
                     p.merge(dato["campos"] as! Json) { $1 }
                     p["version"] = (p["version"] as! Int) + 1
                     base.pacientes[id] = p
@@ -148,6 +150,17 @@ final class ServidorContrato: @unchecked Sendable {
         }
         base.llaves[llave] = (contenido, r)
         return r
+    }
+
+    /// Hoy hay otro valor que el que vio quien corrigió, aunque la versión coincida. La edad se compara por el año en que nació.
+    private static func cambio(_ p: Json, desde dato: Json) -> Bool {
+        guard let visto = dato["visto"] as? Json else { return false }
+        func valor(_ d: Json, _ k: String) -> String? {
+            guard k == "edad" else { return d[k].flatMap { $0 is NSNull ? nil : "\($0)" } }
+            let anio = Int((d["edadEn"] as? String ?? Dia.hoy).prefix(4))!
+            return (d["edad"] as? Int).map { String(anio - $0) }
+        }
+        return (dato["campos"] as! Json).keys.contains { $0 != "edadEn" && valor(p, $0) != valor(visto, $0) }
     }
 
     private func conflicto() -> Json { base.conflictos += 1; return ["estado": "conflicto", "conflictoId": "conflicto-\(base.conflictos)"] }
@@ -174,7 +187,7 @@ final class ServidorContrato: @unchecked Sendable {
         "consentimiento": (["id", "pacienteId", "version", "huellaTexto", "aceptado", "registradoPor", "firma"], []),
         "estudio": (["id", "pacienteId", "tipo", "fecha", "resultado", "registradoPor"], ["nota", "visitaId", "clasificacion", "conducta", "etapa"]),
         "visita": (["id", "pacienteId", "fecha", "comunidad", "registradaPor"], ["motivo", "estado", "jornada"]),
-        "actualizacion": (["pacienteId", "campos", "versionBase", "autor"], []),
+        "actualizacion": (["pacienteId", "campos", "versionBase", "autor"], ["visto"]),
     ]
     private static let corregibles: Set<String> = ["nombre", "apellidoPaterno", "apellidoMaterno", "nacimiento", "edad", "edadEn", "comunidad",
                                                    "municipio", "entidadNacimiento", "idExterno"]
@@ -195,7 +208,7 @@ final class ServidorContrato: @unchecked Sendable {
         case "paciente": return fecha(dato, donde)
         case "actualizacion":
             let c = dato["campos"] as? Json ?? [:]
-            if let k = c.keys.sorted().first(where: { !corregibles.contains($0) }) { return "campo-desconocido:\(k)" }
+            for d in [c, dato["visto"] as? Json ?? [:]] { if let k = d.keys.sorted().first(where: { !corregibles.contains($0) }) { return "campo-desconocido:\(k)" } }
             return c.isEmpty ? "dato-invalido:actualizacion.campos" : fecha(c, "actualizacion.campos")
         case "consentimiento":
             if (dato["huellaTexto"] as? String)?.wholeMatch(of: /[0-9a-f]{64}/) == nil { return "dato-invalido:consentimiento.huellaTexto" }

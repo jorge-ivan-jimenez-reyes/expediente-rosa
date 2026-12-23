@@ -44,7 +44,7 @@ struct ColaView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 if sync.sincronizando { ProgressView() } else {
                     Button("Sincronizar", systemImage: "arrow.triangle.2.circlepath") { Task { _ = try? await sync.sincronizar() } }
-                        .disabled(!sync.enLinea || cola.isEmpty)
+                        .disabled(!sync.enLinea || (cola.isEmpty && sync.perdidos.isEmpty))
                 }
             }
         }
@@ -84,19 +84,23 @@ struct ColaView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(quien).font(.cuerpo.weight(.semibold))
                         Group {
+                            Text(r.folio.map { "Folio \($0)" } ?? "Sin folio guardado")
                             Text("Estudio del \(Fechas.dia(r.fecha, .dateTime.day().month(.abbreviated).year()))")
                             Text("Lo capturó \(r.capturo ?? "una cuenta que no se apuntó") y lo subió \(r.subio ?? "una cuenta que no se apuntó")")
-                            Text(r.enConflicto ? "Había chocado con otro estudio. Coordinación tiene que ver si sigue en Conflictos; si no está, hay que registrarlo otra vez."
+                            Text(r.porRevisar ? "Pérdida sin confirmar: el servidor se restauró otra vez y falta volver a comprobarla. Se hace al sincronizar."
+                                 : r.enConflicto ? "Había chocado con otro estudio. Coordinación tiene que ver si sigue en Conflictos; si no está, hay que registrarlo otra vez."
                                                : "El servidor ya no lo tiene. Hay que registrarlo otra vez.")
                         }
                         .font(.nota).foregroundStyle(Tema.secundario)
                     }
                     .accessibilityElement(children: .combine)
-                    Button("Ya quedó avisado") {
-                        do { try sync.darPorVisto(r) } catch { self.error = error.localizedDescription }
+                    if !r.porRevisar {
+                        Button("Ya quedó avisado") {
+                            do { try sync.darPorVisto(r) } catch { self.error = error.localizedDescription }
+                        }
+                        .buttonStyle(.borderless).font(.cuerpo.weight(.semibold)).tint(Tema.rosa).frame(minHeight: Tema.toque)
+                        .accessibilityHint("Quita de la lista el estudio de \(quien)")
                     }
-                    .buttonStyle(.borderless).font(.cuerpo.weight(.semibold)).tint(Tema.rosa).frame(minHeight: Tema.toque)
-                    .accessibilityHint("Quita de la lista el estudio de \(quien)")
                 }
             }
         }

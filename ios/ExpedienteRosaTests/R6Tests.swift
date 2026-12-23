@@ -107,7 +107,7 @@ final class R6Tests: XCTestCase {
         XCTAssertEqual(s.perdidos.map(\.id), ["e-falta"])
     }
 
-    func test2MientrasFalteComprobarNoSeVeNiSeQuita() async throws {
+    func test2MientrasFalteComprobarSeVePeroNoSeQuita() async throws {
         let s = try telefono()
         let respaldo = try await subeEnfermeria(s).respaldo
         servidor.restaurar(respaldo)
@@ -117,8 +117,8 @@ final class R6Tests: XCTestCase {
         servidor.restaurar(respaldo)
         servidor.estorbo = { ruta, codigo, cuerpo in ruta.hasPrefix("pacientes/") ? (503, "{}") : (codigo, cuerpo) }
         try await s.sincronizar()
-        XCTAssertTrue(s.perdidos.isEmpty)
-        XCTAssertThrowsError(try s.darPorVisto(r))
+        XCTAssertEqual(s.perdidos.map(\.porRevisar), [true])
+        XCTAssertThrowsError(try s.darPorVisto(r)) { XCTAssertEqual($0 as? ErrorSync, .faltaComprobar) }
         XCTAssertEqual(try recibos(s).count, 1)
     }
 

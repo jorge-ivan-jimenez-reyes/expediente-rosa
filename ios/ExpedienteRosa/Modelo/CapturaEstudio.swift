@@ -19,7 +19,11 @@ struct CapturaEstudio: Equatable {
     private var leidas: [Leida] = []
     private struct Leida: Equatable { var de: Fuente; var texto: String }
     private var notaArmada: String { ([escrito] + leidas.map(\.texto)).filter { !$0.limpio.isEmpty }.joined(separator: "\n") }
-    private static let conserva = "la nota conserva lo que se había leído antes, porque alguien la cambió"
+    /// Las lecturas cuyo texto pudo quedarse en `escrito`: alguien cambió la nota y ya no se sabe cuáles renglones son suyos.
+    private var mezcladas: Set<Fuente> = []
+    /// Una de esas se reemplazó. Se avisa mientras haya nota: nada de lo demás que se toque dice que ya se leyó.
+    private var quedoDeAntes = false
+    private static let conserva = "la nota puede traer texto de la lectura anterior, léela completa antes de guardar"
     /// El tipo que había antes de cada lectura.
     private var tipoAntes: [Fuente: TipoEstudio] = [:]
     private var dudas: [Fuente: [String]] = [:]
@@ -48,7 +52,7 @@ struct CapturaEstudio: Equatable {
     }
 
     /// Lo que la persona tiene que ver antes de guardar.
-    var porRevisar: [String] { avisos }
+    var porRevisar: [String] { avisos + (quedoDeAntes && !nota.limpio.isEmpty ? [Self.conserva] : []) }
     func porRevisar(de f: Fuente) -> [String] { dudas[f] ?? [] }
 
     // MARK: A mano
@@ -90,7 +94,7 @@ struct CapturaEstudio: Equatable {
 
     /// Reemplaza todo lo que había propuesto la lectura anterior de la misma fuente.
     mutating func aplicar(_ r: EstudioLeido, de f: Fuente) {
-        avisos.removeAll { $0 != Self.conserva }
+        avisos = []
         retirar(f)
         dudas[f] = r.porRevisar
         if let t = r.tipo, t != tipo {
@@ -103,7 +107,6 @@ struct CapturaEstudio: Equatable {
         if let x = r.resultado { proponer(resultado: x, .leido(f)) }
         if r.contradice, origen[.resultado] != .mano { resultado = .pendiente; origen[.resultado] = nil }
         if let n = r.nota {
-            if nota != notaArmada { escrito = nota; leidas = [] }
             leidas.append(Leida(de: f, texto: n))
             nota = notaArmada
         }
@@ -150,16 +153,18 @@ struct CapturaEstudio: Equatable {
     private mutating func retirar(_ f: Fuente) {
         let suyo = Origen.leido(f)
         dudas[f] = nil
-        if leidas.contains(where: { $0.de == f }) {
-            // Solo si nadie tocó la nota se sabe cuáles renglones son suyos.
-            if nota == notaArmada {
-                leidas.removeAll { $0.de == f }
-                nota = notaArmada
-            } else {
-                escrito = nota; leidas = []
-                avisar(Self.conserva)
-            }
+        if nota.limpio.isEmpty {
+            escrito = ""; leidas = []; mezcladas = []; quedoDeAntes = false
+        } else if nota != notaArmada {
+            mezcladas.formUnion(leidas.map(\.de))
+            escrito = nota; leidas = []
         }
+        // Solo si nadie tocó la nota se sabe cuáles renglones son suyos.
+        if leidas.contains(where: { $0.de == f }) {
+            leidas.removeAll { $0.de == f }
+            nota = notaArmada
+        }
+        if mezcladas.contains(f) { quedoDeAntes = true }
         if origen[.clasificacion] == suyo { clasificacion = ""; origen[.clasificacion] = nil; quitarPropuesto() }
         if origen[.resultado] == suyo { resultado = .pendiente; origen[.resultado] = nil }
         if origen[.conducta] == suyo { conducta = nil; origen[.conducta] = nil }

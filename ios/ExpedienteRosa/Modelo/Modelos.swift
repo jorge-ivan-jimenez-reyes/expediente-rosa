@@ -219,6 +219,9 @@ final class EventoPendiente {
     var original: Data?
     /// En una corrección: JSON de lo que decía la ficha en los campos que cambia, por si no se aplica.
     var antes: Data?
+    /// 0: ya se había confirmado y volvió a la cola porque el servidor se restauró. Sale antes que lo demás, que se
+    /// capturó sabiendo que esto ya estaba allá.
+    var turno: Int = 1
 
     init(llave: String = UUID().uuidString, tipo: String, payload: Data, creado: Date = .now) {
         self.llave = llave; self.tipo = tipo; self.payload = payload; self.creado = creado
@@ -226,11 +229,14 @@ final class EventoPendiente {
 }
 
 /// Queda en lugar de un estudio que subió una cuenta que no puede ver resultados: ese ya no se puede volver a mandar
-/// desde aquí. Sin nombre, tipo ni nada clínico: solo sirve para saber si el servidor lo perdió al restaurar un respaldo.
+/// desde aquí. Sin nombre, tipo ni nada clínico: solo sirve para saber si el servidor lo perdió al restaurar un respaldo
+/// y buscar la hoja de papel.
 @Model
 final class ReciboEstudio {
     @Attribute(.unique) var id: String   // el del estudio
     var pacienteId: String
+    /// El de la hoja de papel. nil en los de antes de esta versión, hasta que su ficha esté en el teléfono.
+    var folio: String?
     var fecha: Date
     /// Las cuentas de quien lo capturó y de quien lo subió. nil en los de antes de esta versión: los ve coordinación.
     var capturo: String?
@@ -242,9 +248,11 @@ final class ReciboEstudio {
     var porRevisar: Bool = false
     /// Ya se le preguntó y no lo tiene. No se borra hasta que aparezca o alguien lo dé por visto.
     var falta: Bool = false
+    /// La última vez que se le preguntó al servidor por él, haya contestado o no.
+    var intentadoEn: Date?
 
-    init(id: String, pacienteId: String, fecha: Date, capturo: String?, subio: String?, enConflicto: Bool, confirmadoEn: Date = .now) {
-        self.id = id; self.pacienteId = pacienteId; self.fecha = fecha; self.capturo = capturo; self.subio = subio
+    init(id: String, pacienteId: String, folio: String? = nil, fecha: Date, capturo: String?, subio: String?, enConflicto: Bool, confirmadoEn: Date = .now) {
+        self.id = id; self.pacienteId = pacienteId; self.folio = folio; self.fecha = fecha; self.capturo = capturo; self.subio = subio
         self.enConflicto = enConflicto; self.confirmadoEn = confirmadoEn
     }
 

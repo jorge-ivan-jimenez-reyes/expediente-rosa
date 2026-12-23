@@ -175,6 +175,7 @@ struct Repositorio {
     /// queda en /conflictos para la coordinadora.
     /// Si ya hay una corrección suya que no ha salido, se juntan en una. La de otra persona, o la que sigue a una que ya
     /// salió, va aparte y la espera: la que salió hace falta completa si el servidor se restaura de un respaldo.
+    /// Una de antes, sin `visto`, tampoco se junta: se manda como estaba. Solo si no se aceptó se corrige ahí mismo.
     /// `desde`: lo que se veía al empezar a escribir. Si mientras tanto bajó del servidor otro valor para uno de estos
     /// campos, viaja con la versión de entonces y lo decide coordinación.
     /// Si el servidor no aceptó su alta, se corrige el alta. En una ficha que ya se unió se manda con el id que se
@@ -203,10 +204,15 @@ struct Repositorio {
         if limpios["edad"] != nil { limpios["edadEn"] = .texto(Dia.hoy) }   // la edad siempre va con su fecha
         if let ev = try altaRechazada(de: p) { return try corregirAlta(ev, p, limpios) }
 
-        let ultima = try correccionPendiente(de: p), previa = ultima.flatMap { !$0.evento.enviado && esMio($0.evento, autor: $0.dto.autor) ? $0 : nil }
+        let ultima = try correccionPendiente(de: p), previa = ultima.flatMap {
+            !$0.evento.enviado && esMio($0.evento, autor: $0.dto.autor) && ($0.dto.visto != nil || $0.evento.motivo != nil) ? $0 : nil
+        }
         let sinCambiar = desde.map { d in limpios.keys.allSatisfy { d.vistos[$0] == .some(p.valor($0)) } } ?? true
+        // Lo primero que se vio de cada campo. Con una rechazada que no lo traía no se sabe, y a medias diría que no había nada.
+        let visto = Paciente.Instantanea(uniqueKeysWithValues: limpios.keys.map { ($0, desde?.vistos[$0] ?? p.valor($0)) })
         let a = ActualizacionDTO(pacienteId: p.id, campos: (previa?.dto.campos ?? [:]).merging(limpios) { $1 },
-                                 versionBase: ultima?.dto.versionBase ?? (sinCambiar ? p.version : desde!.version), autor: autor)
+                                 versionBase: ultima?.dto.versionBase ?? (sinCambiar ? p.version : desde!.version), autor: autor,
+                                 visto: previa == nil ? visto : previa?.dto.visto?.merging(visto) { ya, _ in ya })
         let payload = try JSONEncoder().encode(a)
         let creado = try siguiente()
         let evento = previa?.evento ?? EventoPendiente(tipo: "actualizacion", payload: payload)

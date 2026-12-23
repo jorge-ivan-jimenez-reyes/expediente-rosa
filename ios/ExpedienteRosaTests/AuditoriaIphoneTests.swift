@@ -412,8 +412,8 @@ extension AuditoriaIphoneTests {
         XCTAssertEqual(p.nombre, "Marina"); XCTAssertEqual(s.pendientes, 0); XCTAssertNotNil(s.aviso)
     }
 
-    /// Si no se puede saber si es la misma base, la corrección no sale.
-    func testR41SinSaberLaEpocaNoSaleNada() async throws {
+    /// Aunque no se puedan bajar las decisiones: que la base es otra lo dice el mismo envío.
+    func testR41SinDecisionesTambienSeSabeQueLaBaseEsOtra() async throws {
         enServidor()
         let s = try telefono()
         let p = try await bajada(s), respaldo = servidor.base
@@ -422,8 +422,9 @@ extension AuditoriaIphoneTests {
         try s.repositorio.actualizar(p, campos: ["nombre": "Marina"])
         servidor.restaurar(respaldo)
         servidor.estorbo = { ruta, codigo, cuerpo in ruta == "decisiones" ? (503, "{}") : (codigo, cuerpo) }
-        do { try await s.sincronizar(); XCTFail("debió avisar") } catch {}
-        XCTAssertEqual(servidor.base.conflictos, 0); XCTAssertEqual(s.pendientes, 1); XCTAssertNotNil(s.fallaEnvio)
+        try await s.sincronizar()
+        XCTAssertEqual(servidor.base.conflictos, 0); XCTAssertEqual(s.pendientes, 0); XCTAssertNotNil(s.fallaDecisiones)
+        XCTAssertEqual(servidor.base.pacientes["p-1"]?["edad"] as? Int, 48); XCTAssertEqual(servidor.base.pacientes["p-1"]?["nombre"] as? String, "Marina")
     }
 
     // MARK: r4-2
@@ -447,7 +448,7 @@ extension AuditoriaIphoneTests {
         XCTAssertEqual(r.capturo, "medica-1"); XCTAssertEqual(r.subio, "enf-1"); XCTAssertFalse(r.enConflicto)
         // Los campos que tiene, no lo que enseña `Mirror`: de un modelo de SwiftData no enseña ningún valor.
         XCTAssertEqual(Set(try XCTUnwrap(Schema(Esquema.modelos).entitiesByName["ReciboEstudio"]).attributes.map(\.name)),
-                       ["id", "pacienteId", "fecha", "capturo", "subio", "confirmadoEn", "enConflicto", "porRevisar", "falta"])
+                       ["id", "pacienteId", "folio", "fecha", "capturo", "subio", "confirmadoEn", "enConflicto", "porRevisar", "falta", "intentadoEn"])
         XCTAssertTrue(s.perdidos.isEmpty)
     }
 
@@ -509,6 +510,11 @@ extension AuditoriaIphoneTests {
         try s.repositorio.actualizar(p, campos: ["comunidad": "B", "municipio": "Tonila"])
         entra("medica-2", .medico)
         try s.repositorio.actualizar(p, campos: ["comunidad": "C"])
+        // Como la dejaba una versión anterior. Con `visto` esta choca: ver `R7Tests.testSobreUnaQueNoSeAceptoDecideCoordinacion`.
+        let ev = try XCTUnwrap(try eventos(s).last)
+        var c = try XCTUnwrap(ev.dto?.actualizacion)
+        c.visto = nil
+        ev.payload = try JSONEncoder().encode(c)
         rechazarCampo("comunidad", siVale: "B")
         try await s.sincronizar()
         XCTAssertEqual(servidor.base.pacientes["p-1"]?["comunidad"] as? String, "C")

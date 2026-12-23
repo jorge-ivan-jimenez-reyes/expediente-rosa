@@ -39,10 +39,11 @@ final class Sincronizador {
     /// Lo que el servidor no ha aceptado. Sigue guardado; se corrige, se reintenta o se descarta en `ColaView`.
     private(set) var rechazados: [EnCola] = []
     /// Estudios que salieron de aquí, el servidor perdió al restaurarse y ya no se pueden volver a mandar. Solo los de
-    /// esta cuenta, o todos si es de coordinación, y ninguno mientras falte preguntar si está.
+    /// esta cuenta, o todos si es de coordinación. Con `porRevisar`, el servidor se restauró otra vez y falta volver a
+    /// preguntarle: se ven, pero no se pueden dar por vistos.
     var perdidos: [ReciboEstudio] { recibosQueFaltan.filter(meToca) }
     private var recibosQueFaltan: [ReciboEstudio] = []
-    private func meToca(_ r: ReciboEstudio) -> Bool { r.falta && !r.porRevisar && r.puedeVerlo(Config.login, coordina: Config.coordina) }
+    private func meToca(_ r: ReciboEstudio) -> Bool { r.falta && r.puedeVerlo(Config.login, coordina: Config.coordina) }
     /// Sube cada vez que cambia la cola, para que las pantallas la vuelvan a leer.
     private(set) var cambiosCola = 0
     /// Por qué no se pudieron bajar las uniones y separaciones. nil si salió bien.
@@ -129,7 +130,7 @@ final class Sincronizador {
         reconocerServidor()
         cargarOrganizacion()
         cargarPares()
-        fecharEdades()
+        completarLoDeAntes()
         monitor?.pathUpdateHandler = { [weak self] path in
             let hay = path.status == .satisfied
             Task { @MainActor in self?.cambioDeRed(hay) }
@@ -182,11 +183,12 @@ final class Sincronizador {
 
         var total = ResultadoSync()
         defer { if total.confirmados > 0 { ultimoResultado = total } }
-        // Si el servidor se restauró de un respaldo, bajar decisiones vuelve a llenar la cola: se manda otra vez.
-        for _ in 0..<3 {
+        // Si el servidor se restauró de un respaldo, lo confirmado vuelve a la cola y se manda otra vez.
+        for vuelta in 1...3 {
             do {
-                try await reconocerEpoca()
                 try await mandarCola(&total)
+            } catch ErrorSync.otraEpoca where vuelta < 3 {
+                continue
             } catch {
                 let falla = error as? ErrorSync ?? .telefono(error.localizedDescription)
                 fallaEnvio = falla
@@ -207,18 +209,6 @@ final class Sincronizador {
         await revisarRecibos()
         await rebajar()
         return total
-    }
-
-    /// Una corrección parte de la versión que dejaron las que ya se confirmaron. Si el servidor volvió a un respaldo hay
-    /// que saberlo antes de mandarla: sola chocaría, y aquellas tienen que ir primero.
-    private func reconocerEpoca() async throws {
-        guard try !correccionesPorMandar().isEmpty,
-              try contexto.fetchCount(FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.confirmadoEn != nil })) > 0 else { return }
-        let sesion = api.token()
-        let r = try await api.decisiones(desde: nil, limite: 1)
-        guard !r.epoca.isEmpty else { throw ErrorSync.respuestaIncompleta }
-        guard api.token() == sesion else { throw ErrorSync.sesionVencida }
-        try todoONada { _ = try cambiarEpoca(a: r.epoca) }
     }
 
     /// Cuántos registros lleva el siguiente envío. Se recuerda entre sincronizaciones: baja si uno no cabe o tarda de más,
@@ -506,7 +496,13 @@ final class Sincronizador {
                 }
             }
         }
+        try completarFolios()
         return conCambios.isDisjoint(with: ids) && lista.count == todas.count
+    }
+
+    /// Los recibos de antes no guardaban el folio: se toma de la ficha si está en el teléfono. No guarda.
+    private func completarFolios() throws {
+        for r in try contexto.fetch(FetchDescriptor<ReciboEstudio>(predicate: #Predicate { $0.folio == nil })) { r.folio = try uniones.ficha(r.pacienteId)?.folio }
     }
 
     // MARK: - Internos
@@ -532,13 +528,14 @@ final class Sincronizador {
         if prepararAlVolver { await prepararProximas() }
     }
 
-    /// Lo que falta mandar y no espera a que alguien lo corrija, hasta `limite` registros o `pesoLote` bytes.
+    /// Lo que falta mandar y no espera a que alguien lo corrija, primero lo que ya se había confirmado: hasta `limite`
+    /// registros o `pesoLote` bytes.
     private func siguienteLote(sin saltar: [String], hasta limite: Int) throws -> [EventoDTO] {
         let saltar = try saltar + correccionesEnEspera()
         while true {
             var d = FetchDescriptor<EventoPendiente>(
                 predicate: #Predicate { $0.confirmadoEn == nil && ($0.motivo == nil || $0.reintentable) && !saltar.contains($0.llave) },
-                sortBy: [SortDescriptor(\.creado)])
+                sortBy: [SortDescriptor(\.turno), SortDescriptor(\.creado)])
             d.fetchLimit = limite
             var lote: [EventoDTO] = [], peso = 0, ilegibles = false
             for ev in try contexto.fetch(d) {
@@ -565,7 +562,7 @@ final class Sincronizador {
 
     private func correccionesPorMandar() throws -> [EventoPendiente] {
         try contexto.fetch(FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.tipo == "actualizacion" && $0.confirmadoEn == nil },
-                                                            sortBy: [SortDescriptor(\.creado)]))
+                                                            sortBy: [SortDescriptor(\.turno), SortDescriptor(\.creado)]))
     }
 
     /// Manda un lote y apunta lo que el servidor contestó de cada evento. Si lanza, la cola queda igual.
@@ -573,7 +570,14 @@ final class Sincronizador {
         // Antes de que salga: si la respuesta se pierde, o alguien corrige mientras tanto, ya no se puede cambiar.
         try marcar(eventos, enviado: true)
         let sesion = api.token()
-        let r = try await api.sincronizar(PeticionSync(dispositivo: autor, eventos: eventos))
+        let r: RespuestaSync
+        do {
+            r = try await api.sincronizar(PeticionSync(dispositivo: autor, epoca: try estado().epoca, eventos: eventos))
+        } catch ErrorSync.otraEpoca(let nueva) {
+            guard api.token() == sesion else { throw ErrorSync.sesionVencida }
+            try todoONada { _ = try cambiarEpoca(a: nueva) }
+            throw ErrorSync.otraEpoca(nueva)
+        }
         // Entró otra persona mientras se mandaba: se vuelve a mandar, y el servidor contesta «repetido».
         guard api.token() == sesion else { throw ErrorSync.sesionVencida }
         guard r.cuadra(con: eventos.map(\.llave)) else { throw ErrorSync.respuestaIncompleta }
@@ -652,7 +656,7 @@ final class Sincronizador {
         for local in try contexto.fetch(FetchDescriptor<Estudio>(predicate: #Predicate { $0.id == id })) { local.quitarLoClinico() }
         let trae = e.nota != nil || e.clasificacion != nil || e.conducta != nil || (e.resultado ?? "pendiente") != "pendiente"
         guard ev.original != nil || (trae && !repositorioDeLectura.esMio(ev, autor: e.registradoPor)) else { return }
-        contexto.insert(ReciboEstudio(id: e.id, pacienteId: e.pacienteId, fecha: Fechas.leer(e.fecha) ?? ev.creado,
+        contexto.insert(ReciboEstudio(id: e.id, pacienteId: e.pacienteId, folio: try uniones.ficha(e.pacienteId)?.folio, fecha: Fechas.leer(e.fecha) ?? ev.creado,
                                       capturo: ev.login, subio: Config.login, enConflicto: enConflicto))
         contexto.delete(ev)
     }
@@ -730,7 +734,7 @@ final class Sincronizador {
         if habia {
             try olvidarBajadas()
             try uniones.soltarTodas()
-            for ev in try contexto.fetch(FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.confirmadoEn != nil })) { ev.confirmadoEn = nil }
+            for ev in try contexto.fetch(FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.confirmadoEn != nil })) { ev.confirmadoEn = nil; ev.turno = 0 }
             for r in try contexto.fetch(FetchDescriptor<ReciboEstudio>()) { r.porRevisar = true }
             e.cursor = nil; e.pares = nil
         }
@@ -812,7 +816,9 @@ final class Sincronizador {
     }
 
     /// De lo que ya no se puede volver a mandar, pregunta si el servidor lo conserva después de restaurarse. Lo que no
-    /// esté se avisa una vez y se queda a la vista. Lo que no se pueda preguntar se intenta en la siguiente.
+    /// esté se avisa una vez y se queda a la vista. Lo que no se pueda preguntar se intenta en la siguiente, que empieza
+    /// por los que llevan más sin intentarse. Si el servidor no contesta se deja la pasada: con una señal que va y viene,
+    /// esperar a cada uno no llegaría nunca a los últimos.
     private func revisarRecibos() async {
         let sesion = api.token(), base = cambioDeBase
         var faltan = 0
@@ -820,10 +826,14 @@ final class Sincronizador {
         let revisar: [(id: String, paciente: String, enConflicto: Bool)]
         do {
             revisar = try contexto.fetch(FetchDescriptor<ReciboEstudio>(predicate: #Predicate { $0.porRevisar || $0.falta }, sortBy: [SortDescriptor(\.fecha)]))
+                .sorted { ($0.intentadoEn ?? .distantPast) < ($1.intentadoEn ?? .distantPast) }
                 .map { ($0.id, $0.pacienteId, $0.enConflicto) }
         } catch { fallaDecisiones = error.localizedDescription; return }
         for (id, paciente, enConflicto) in revisar {
             do {
+                // Antes de preguntar: la app se puede cerrar mientras espera.
+                try contexto.fetch(FetchDescriptor<ReciboEstudio>(predicate: #Predicate { $0.id == id })).first?.intentadoEn = .now
+                try guardar()
                 // Del que chocó, el servidor tiene otro con el mismo id: encontrarlo no dice que siga la propuesta.
                 let esta = enConflicto ? false : try await tiene(estudio: id, de: paciente)
                 guard api.token() == sesion, cambioDeBase == base else { return }
@@ -835,7 +845,10 @@ final class Sincronizador {
                 if nuevo, meToca(r) { faltan += 1 }
             } catch {
                 fallaDecisiones = error.localizedDescription
-                guard api.token() == sesion, enLinea else { return }
+                switch error as? ErrorSync {
+                case .tardo?, .sinConexion?: return
+                default: guard api.token() == sesion, enLinea else { return }
+                }
             }
         }
     }
@@ -880,13 +893,15 @@ final class Sincronizador {
     }
 
     /// Una edad corregida con la versión anterior quedó sin su fecha y parecería del día del alta, años más vieja.
-    /// La trae su corrección, que sigue en la cola. Si no se puede, se intenta la próxima vez que se abra.
-    private func fecharEdades() {
+    /// La trae su corrección, que sigue en la cola. A los recibos de antes les falta el folio. Si no se puede, se intenta
+    /// la próxima vez que se abra.
+    private func completarLoDeAntes() {
         do {
             for a in try correccionesPorMandar().compactMap({ $0.dto?.actualizacion }) {
                 guard let edad = a.campos["edad"], let p = try uniones.ficha(a.pacienteId), p.edadEn == nil, p.valor("edad") == edad else { continue }
                 p.poner("edadEn", a.campos["edadEn"])
             }
+            try completarFolios()
             if contexto.hasChanges { try guardar() }
         } catch { contexto.rollback() }
     }
@@ -1059,6 +1074,7 @@ final class Sincronizador {
     /// Alguien ya se encargó: deja de avisarse.
     func darPorVisto(_ r: ReciboEstudio) throws {
         guard meToca(r) else { throw ErrorSync.rechazado(403, "") }
+        guard !r.porRevisar else { throw ErrorSync.faltaComprobar }
         contexto.delete(r)
         try guardar()
         actualizarPendientes()
