@@ -45,6 +45,9 @@ class ColaEventos(
         val noMandados = mutableSetOf<String>()
         // Pacientes con una corrección que no entró y se va a reintentar: las que siguen no se le pueden adelantar.
         val esperan = mutableSetOf<String>()
+        // Va en dos pasadas: lo rechazado en definitiva se vuelve a intentar, pero después de todo lo demás.
+        var alFinal = paraElFinal()
+        var esElFinal = false
 
         /** La base es otra: se empieza otra vez por la primera, que lo confirmado ya volvió a su lugar. */
         fun empezarOtraVez() {
@@ -52,6 +55,8 @@ class ColaEventos(
             if (++epocas > 3) throw Falla(TipoFalla.SERVIDOR_CON_PROBLEMAS)
             desde = 0
             esperan.clear()
+            alFinal = paraElFinal()
+            esElFinal = false
         }
 
         /** Devuelve si la base cambió: lo que falte del lote ya no va en este orden. */
@@ -70,8 +75,9 @@ class ColaEventos(
                 return true
             }
             if (respuesta.protocolo != PROTOCOLO) throw Falla(TipoFalla.SERVIDOR_VIEJO)
-            if (tamano() < TAMANO_LOTE) ponerTamano(tamano() * 2)
             val resultados = respuesta.resultados.associateBy { it.llave }
+            // Un lote chico, o uno del que no salió nada, no prueba que la conexión aguante más.
+            if (tamano() < TAMANO_LOTE && lote.size >= tamano() && lote.any { resultados[it.llave]?.estado in CONFIRMADOS }) ponerTamano(tamano() * 2)
             var cambio = false
             var faltaron = false
             almacen.enTransaccion {
@@ -112,7 +118,7 @@ class ColaEventos(
                 var candidatos = emptyList<EventoGuardado>()
                 val lote = almacen.enTransaccion {
                     candidatos = almacen.porMandar(tamano(), desde)
-                    val (sanos, danados) = candidatos.partition(::seLee)
+                    val (sanos, danados) = candidatos.filter { (it.llave in alFinal) == esElFinal }.partition(::seLee)
                     // Uno dañado metido en el lote tumbaría a los demás.
                     for (d in danados) {
                         almacen.marcar(d.copy(estado = EstadoEvento.APARTADO, motivo = "danado", reintentable = false))
@@ -124,7 +130,12 @@ class ColaEventos(
                         enCamino += it.llave
                     }
                 }
-                if (candidatos.isEmpty()) break
+                if (candidatos.isEmpty()) {
+                    if (esElFinal || alFinal.isEmpty()) break
+                    esElFinal = true
+                    desde = 0
+                    continue
+                }
                 desde = (lote.lastOrNull() ?: candidatos.last()).orden
                 if (lote.isEmpty()) continue
                 try {
@@ -152,6 +163,20 @@ class ColaEventos(
         }
         if (total.interrupcion == null) almacen.borrarConfirmados(antesDe = reloj.millis() - SIETE_DIAS)
         return total.copy(noMandados = noMandados.size, porReintentar = porReintentar())
+    }
+
+    /**
+     * Lo que el servidor rechazó en definitiva, con lo que depende de eso: todo lo de una paciente cuya alta no entró, y
+     * las demás correcciones de una paciente si una no entró. Así no estorba a lo que sí puede entrar.
+     */
+    private fun paraElFinal(): Set<String> {
+        val cola = almacen.eventos(EstadoEvento.PENDIENTE)
+        val malos = cola.filter { it.motivo != null && !it.reintentable }
+        fun deQuien(tipo: String) = malos.filter { it.tipo == tipo }.mapTo(mutableSetOf()) { it.pacienteId }
+        val sinAlta = deQuien("alta")
+        val sinCorreccion = deQuien("actualizacion")
+        return malos.mapTo(mutableSetOf()) { it.llave } +
+            cola.filter { it.pacienteId in sinAlta || (it.tipo == "actualizacion" && it.pacienteId in sinCorreccion) }.map { it.llave }
     }
 
     /** Cuántos van por envío. Se guarda: la siguiente vuelta puede ser con la app recién abierta. */
