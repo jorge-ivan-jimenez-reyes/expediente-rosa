@@ -28,8 +28,8 @@ const NombreAnterior = { idEira: Paciente.shape.idExterno };
 export const conNombreDeHoy = <T extends { idEira?: string; idExterno?: string }>({ idEira, ...resto }: T) =>
   (idEira === undefined || resto.idExterno !== undefined ? resto : { ...resto, idExterno: idEira }) as Omit<T, 'idEira'>;
 export const Estudio = z.object({
-  id: z.string(),
-  pacienteId: z.string(),
+  id: z.string().min(1),
+  pacienteId: z.string().min(1),
   tipo: z.enum(['mastografia', 'ultrasonido', 'papanicolaou', 'exploracion']),
   fecha: z.string(),
   resultado: z.enum(['pendiente', 'normal', 'anormal']).default('pendiente'),
@@ -47,7 +47,7 @@ const fechaISO = z.string().refine((s) => !Number.isNaN(Date.parse(s)), 'fecha I
   .meta({ pattern: '^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])(T([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d+)?)?(Z|[+-]([01]\\d|2[0-3]):[0-5]\\d))?$', description: 'ISO 8601: AAAA-MM-DD, con hora y zona si las hay' });
 export const Visita = z.object({
   id: z.string().min(1),
-  pacienteId: z.string(),
+  pacienteId: z.string().min(1),
   fecha: fechaISO,
   comunidad: z.string().min(1),
   motivo: z.string().max(200).optional(),
@@ -86,7 +86,7 @@ const conAlgunCampo = <T extends z.ZodObject>(campos: T) => campos
   .meta({ anyOf: Object.keys(campos.shape).map((campo) => ({ required: [campo] })), dependentRequired: { edadEn: ['edad'] } });
 export const CamposEditables = conAlgunCampo(Editables);
 export const Actualizacion = z.object({
-  pacienteId: z.string(),
+  pacienteId: z.string().min(1),
   campos: CamposEditables,
   versionBase: z.number().int().min(1),
   autor: z.string(),
@@ -102,8 +102,10 @@ export const Sync = z.object({ dispositivo: z.string(), eventos: z.array(Evento)
 // Protocolo 1: cada evento se valida aparte, y un campo que no se conoce se rechaza en vez de perderse.
 export const PROTOCOLO = 1;
 export const SyncV1 = z.object({ protocolo: z.literal(PROTOCOLO), dispositivo: z.string(), eventos: z.array(z.unknown()).max(500) });
+// La app instalada los manda como texto libre. Aquí no hay expediente sin fecha en que aceptó ni sin quién lo capturó.
+const PacienteV1 = Paciente.extend({ consentimiento: fechaISO, creada: fechaISO, creadaPor: z.string().min(1) }).strict();
 export const EventoV1 = z.discriminatedUnion('tipo', [
-  z.strictObject({ llave: z.string().min(1), tipo: z.literal('alta'), paciente: Paciente.strict() }),
+  z.strictObject({ llave: z.string().min(1), tipo: z.literal('alta'), paciente: PacienteV1 }),
   z.strictObject({ llave: z.string().min(1), tipo: z.literal('estudio'), estudio: Estudio.strict() }),
   z.strictObject({ llave: z.string().min(1), tipo: z.literal('visita'), visita: Visita.strict() }),
   z.strictObject({ llave: z.string().min(1), tipo: z.literal('consentimiento'), consentimiento: Consentimiento }),

@@ -110,7 +110,8 @@
 
   const llamar = (ruta, metodo, cuerpo) => fetch(ruta, {
     method: metodo,
-    headers: cuerpo ? { 'content-type': 'application/json' } : undefined,
+    // La cookie es de todo el navegador: así el servidor rechaza lo de una pestaña abierta con otra cuenta.
+    headers: { ...(cuerpo ? { 'content-type': 'application/json' } : {}), ...(usuario ? { 'x-cuenta': usuario.login } : {}) },
     body: cuerpo ? JSON.stringify(cuerpo) : undefined,
   });
   async function pedir(ruta, { metodo = 'GET', cuerpo } = {}) {
@@ -269,7 +270,8 @@
 
   async function salir() {
     if (DEMO) { location.href = '/panel/'; return; }
-    await fetch('/api/sesion', { method: 'DELETE' }).catch(() => {});
+    const res = await llamar('/api/sesion', 'DELETE').catch(() => null);
+    if (!res?.ok && res?.status !== 401) { avisar('La sesión sigue abierta en este equipo.', { tipo: 'error', detalle: 'No se pudo cerrar en el servidor. Intenta otra vez antes de irte.' }); return; }
     usuario = null;
     ir('');
   }
@@ -293,7 +295,7 @@
           },
         },
           h('h2', { id: 'reentrar-titulo' }, 'Vuelve a entrar'),
-          h('p', {}, `Pasó un tiempo sin actividad. Escribe tu contraseña para seguir como ${usuario.nombre}; lo que tienes en pantalla se queda.`),
+          h('p', {}, `La sesión venció, o entró otra cuenta en este navegador. Escribe tu contraseña para seguir como ${usuario.nombre}; lo que tienes en pantalla se queda.`),
           h('label', { class: 'campo' }, h('span', {}, 'Contraseña'), contrasena),
           errorEl,
           h('div', { class: 'acciones' },
@@ -1017,8 +1019,8 @@
     sel.append(...[...nombres].sort((a, b) => a.localeCompare(b, 'es')).map((c) => h('option', { value: c, selected: c === comunidad }, c)));
 
     const contar = () => {
-      const vencidas = filas.filter((f) => f.vencido).length;
-      resumenEl.textContent = filas.length ? `${plural(filas.length, 'paciente', 'pacientes')} sin avisar · ${n(vencidas)} ${vencidas === 1 ? 'vencida' : 'vencidas'}` : 'Nadie pendiente';
+      const vencidos = filas.filter((f) => f.vencido).length, sinAvisar = filas.filter((f) => !f.avisadoEn).length;
+      resumenEl.textContent = filas.length ? `${plural(filas.length, 'estudio', 'estudios')} en seguimiento · ${n(sinAvisar)} sin avisar · ${n(vencidos)} ${vencidos === 1 ? 'vencido' : 'vencidos'}` : 'Nadie pendiente';
       marcarCuenta('seguimiento', filas.length || null);
     };
     contar();
@@ -1031,38 +1033,47 @@
     const tbody = h('tbody', {}, filas.map((f) => {
       const tr = h('tr', { 'data-id': f.estudioId, class: q.folio && f.paciente.folio === q.folio ? 'elegida' : null });
       const dias = Math.abs(f.diasRestantes);
+      // Son dos pasos: avisarle no la saca de la lista; la saca que alguien confirme que ya la atendieron.
+      const paso = () => (f.avisadoEn ? 'Marcar atendida' : 'Marcar avisada');
+      const avisadaEl = h('small', {}, f.avisadoEn ? `Avisada el ${fechaCorta(f.avisadoEn)}` : 'Sin avisar');
       const boton = h('button', {
         class: 'boton secundario chico', type: 'button',
-        'aria-label': `Marcar avisada a ${nombreCompleto(f.paciente)}`,
+        'aria-label': `${paso()} a ${nombreCompleto(f.paciente)}`,
         onclick: async () => {
           boton.disabled = true; boton.setAttribute('aria-busy', 'true'); boton.textContent = 'Guardando…';
           const id = encodeURIComponent(f.estudioId);
-          const res = await pedir(`/api/estudios/${id}/avisado`, { metodo: 'POST', cuerpo: {} });
-          if (res.ok || res.status === 404) {
-            avisar(`${nombreCompleto(f.paciente)} marcada como avisada.`, { tipo: 'normal', detalle: res.ok ? 'Sale de la lista y queda en la bitácora.' : 'Ya no estaba en seguimiento.' });
+          const res = await pedir(f.avisadoEn ? `/api/seguimiento/${id}/atendido` : `/api/estudios/${id}/avisado`, { metodo: 'POST', cuerpo: {} });
+          if (res.ok && !f.avisadoEn) {
+            f.avisadoEn = res.datos?.estudio?.avisadoEn || new Date().toISOString();
+            avisar(`${nombreCompleto(f.paciente)} marcada como avisada.`, { tipo: 'normal', detalle: 'Sigue en la lista hasta que la marques como atendida.' });
+            avisadaEl.textContent = `Avisada el ${fechaCorta(f.avisadoEn)}`;
+            boton.disabled = false; boton.removeAttribute('aria-busy'); boton.textContent = paso(); boton.setAttribute('aria-label', `${paso()} a ${nombreCompleto(f.paciente)}`);
+            contar();
+          } else if (res.ok || (res.status === 404 && f.avisadoEn)) {
+            avisar(`${nombreCompleto(f.paciente)} marcada como atendida.`, { tipo: 'normal', detalle: res.ok ? 'Sale de la lista y queda en la bitácora.' : 'Ya no estaba en seguimiento.' });
             filas.splice(filas.indexOf(f), 1);
             await sacar(tr);
             contar();
             if (!filas.length) vistaSeguimientoVacia(cuerpo);
           } else {
-            boton.disabled = false; boton.removeAttribute('aria-busy'); boton.textContent = 'Marcar avisada';
-            avisar('No se guardó el aviso.', { tipo: 'error', detalle: `Falló porque ${porque(res)}. Intenta otra vez.` });
+            boton.disabled = false; boton.removeAttribute('aria-busy'); boton.textContent = paso();
+            avisar('No se guardó.', { tipo: 'error', detalle: `Falló porque ${porque(res)}. Intenta otra vez.` });
           }
         },
-      }, 'Marcar avisada');
+      }, paso());
       tr.append(
         h('td', {}, h('div', { class: 'limite' },
-          h('b', { class: f.vencido ? 'estado-anormal' : null }, f.vencido ? icono('anormal') : null, f.vencido ? `Venció hace ${plural(dias, 'día', 'días')}` : (f.diasRestantes === 0 ? 'Vence hoy' : `Quedan ${plural(dias, 'día', 'días')}`)),
+          h('b', { class: f.vencido ? 'estado-anormal' : null }, f.vencido ? icono('anormal') : null, f.vencido ? (dias ? `Venció hace ${plural(dias, 'día', 'días')}` : 'Venció hace menos de 1 día') : (f.diasRestantes === 0 ? 'Vence hoy' : `Quedan ${plural(dias, 'día', 'días')}`)),
           h('small', {}, `Límite: ${fechaCorta(f.fechaLimite)}`))),
         h('td', {}, h('div', { class: 'persona' }, enlaceExpediente(f.paciente), h('small', { class: 'mono' }, f.paciente.folio))),
         h('td', {}, f.paciente.comunidad),
         h('td', {}, h('div', { class: 'persona' }, h('b', { style: 'font-weight:500' }, TIPO_ESTUDIO[f.tipo] || f.tipo), h('small', {}, `del ${fechaCorta(f.fecha)}`))),
         h('td', { class: 'tenue' }, f.motivo ? f.motivo[0].toUpperCase() + f.motivo.slice(1) : 'Resultado anormal'),
-        h('td', { class: 'n' }, boton));
+        h('td', { class: 'n' }, h('div', { class: 'persona' }, boton, avisadaEl)));
       return tr;
     }));
     cuerpo.replaceChildren(h('div', { class: 'tabla-caja' }, h('table', {},
-      h('caption', { class: 'solo-lector' }, 'Pacientes con resultado anormal sin avisar. Vencidas primero.'),
+      h('caption', { class: 'solo-lector' }, 'Estudios que piden seguimiento. Vencidos primero.'),
       h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Plazo'), h('th', { scope: 'col' }, 'Paciente'), h('th', { scope: 'col' }, 'Comunidad'), h('th', { scope: 'col' }, 'Estudio'), h('th', { scope: 'col' }, 'Motivo'), h('th', { scope: 'col' }, h('span', { class: 'solo-lector' }, 'Acción')))),
       tbody)));
     tbody.querySelector('tr.elegida')?.scrollIntoView({ block: 'center', behavior: reducido.matches ? 'auto' : 'smooth' });
@@ -1080,10 +1091,14 @@
       h('tbody', {}, filas.map((f) => h('tr', {},
         h('td', {}, h('div', { class: 'persona' }, enlaceExpediente(f.paciente), h('small', { class: 'mono' }, f.paciente.folio))),
         h('td', {}, f.paciente.comunidad), h('td', {}, TIPO_ESTUDIO[f.tipo] || f.tipo),
-        h('td', {}, f.motivo === 'por-confirmar' ? 'Llegó como anormal y patología no lo ha leído' : 'BI-RADS 0 sin otra imagen después'), h('td', {}, fechaCorta(f.fecha))))))));
+        h('td', {}, INCOMPLETO[f.motivo] || f.motivo), h('td', {}, fechaCorta(f.fecha))))))));
   }
+  const INCOMPLETO = {
+    'birads-0': 'BI-RADS 0 sin otra imagen después', 'por-confirmar': 'Llegó como anormal y patología no lo ha leído',
+    'en-conflicto': 'Llegó con otro contenido y espera en Conflictos',
+  };
   function vistaSeguimientoVacia(cuerpo) {
-    cuerpo.replaceChildren(vacioConMascota('Todas avisadas', 'Cuando patología marque un resultado anormal, la paciente aparece aquí con su fecha límite.'));
+    cuerpo.replaceChildren(vacioConMascota('Nadie en seguimiento', 'Cuando un estudio pida seguimiento, la paciente aparece aquí con su fecha límite.'));
   }
   // ---------- Conflictos ----------
   // Lo que llegó y chocó con lo que ya había. Se ven las dos versiones completas y decide una persona.
@@ -1287,12 +1302,13 @@
 
   // Los trazos vienen entre 0 y 1. Un trazo de un solo punto es un punto, no una línea.
   function dibujarFirma(firma, descripcion) {
-    const ANCHO = 500, ALTO = 200;
-    const xy = ([x, y]) => `${(x * ANCHO).toFixed(1)} ${(y * ALTO).toFixed(1)}`;
-    return s('svg', { viewBox: `0 0 ${ANCHO} ${ALTO}`, class: 'firma-trazos', role: 'img', 'aria-label': descripcion },
+    const LADO = 500; // la misma escala en los dos ejes; el alto, hasta donde llegó la firma
+    const alto = Math.max(0.3, ...(firma.trazos || []).flat().map(([, y]) => y + 0.02)) * LADO;
+    const xy = ([x, y]) => `${(x * LADO).toFixed(1)} ${(y * LADO).toFixed(1)}`;
+    return s('svg', { viewBox: `0 0 ${LADO} ${alto.toFixed(1)}`, class: 'firma-trazos', role: 'img', 'aria-label': descripcion },
       (firma.trazos || []).map((t) => (t.length > 1
         ? s('path', { d: 'M' + t.map(xy).join('L') })
-        : s('circle', { cx: t[0][0] * ANCHO, cy: t[0][1] * ALTO, r: 1.5 }))));
+        : s('circle', { cx: t[0][0] * LADO, cy: t[0][1] * LADO, r: 1.5 }))));
   }
 
   function seccionConsentimiento(p, seccion) {
@@ -1338,7 +1354,7 @@
     'conflicto-rechazar': 'Rechazó un cambio en conflicto',
     'duplicado-unir': 'Unió dos fichas de la misma paciente',
     'duplicado-separar': 'Marcó dos fichas como distintas',
-    'seguimiento-atendido': 'Marcó a una paciente como avisada',
+    'seguimiento-atendido': 'Marcó a una paciente como atendida',
     avisado: 'Marcó a una paciente como avisada',
     'estudio-avisado': 'Marcó a una paciente como avisada',
     interpretacion: 'Interpretó un papanicolaou',
@@ -1445,7 +1461,8 @@
       case 'duplicado-unir': return ella ? ['la unió con ', O()] : ['unió ', F(), ' con ', O()];
       case 'duplicado-separar': return ella ? ['marcó que es distinta de ', O()] : ['marcó ', F(), ' y ', O(), ' como distintas'];
       case 'interpretacion': case 'estudio-interpretado': return ella ? 'interpretó su papanicolaou' : ['interpretó el papanicolaou de ', F()];
-      case 'avisado': case 'estudio-avisado': case 'seguimiento-atendido': return ella ? 'la marcó como avisada' : ['marcó a ', F(), ' como avisada'];
+      case 'avisado': case 'estudio-avisado': return ella ? 'la marcó como avisada' : ['marcó a ', F(), ' como avisada'];
+      case 'seguimiento-atendido': return ella ? 'la marcó como atendida' : ['marcó a ', F(), ' como atendida'];
       case 'jornada-programada': return ['programó una jornada', lugar];
       case 'jornada-cancelada': return ['canceló la jornada', lugar];
       case 'consulta-asistente': return 'consultó al asistente';

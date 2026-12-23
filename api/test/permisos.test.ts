@@ -96,7 +96,9 @@ afterAll(async () => { await valkey.flushdb(); await cerrar(); });
 describe('enfermería', () => {
   it('ninguna ruta que puede abrir le manda datos clínicos', async () => {
     const { ana, pap, masto } = await sembrar();
-    expect((await coord.request('/api/duplicados/resolver', json({ a: ana.id, b: 'otra-ficha', decision: 'separar' }))).status).toBe(200);
+    const distinta = paciente({ nombre: 'Berta', apellidoPaterno: 'Zúñiga', apellidoMaterno: 'Olmos', comunidad: 'Naupan' });
+    await sync(coord, alta(distinta));
+    expect((await coord.request('/api/duplicados/resolver', json({ a: ana.id, b: distinta.id, decision: 'separar' }))).status).toBe(200);
     // Una por ruta que enfermería puede abrir: la petición y qué tiene que traer para que la prueba valga.
     const abiertas: Record<string, { ruta: string; init?: RequestInit; trae: (d: any) => unknown }> = {
       'GET /api/organizacion': { ruta: '/api/organizacion', trae: (d) => d.nombre },
@@ -320,5 +322,52 @@ describe('lo que afirma un teléfono', () => {
       expect(await sync(como, ...lote.map((ev) => ({ ...ev, llave: randomUUID() })))).toMatchObject({ aplicados: 0, repetidos: 3 });
     }
     expect(await foto()).toEqual(antes); // ni un conflicto
+  });
+});
+
+// Hallazgos de Codex (23-dic), vistos fallar antes de corregirlos.
+describe('revisión independiente', () => {
+  it('no se avisa de un estudio sin resultado, lo diga quien lo diga', async () => {
+    for (const como of [enfermera, medico]) for (const tipo of ['mastografia', 'papanicolaou', 'ultrasonido']) {
+      const p = paciente(), e = estudio(p.id, { tipo, etapa: 'interpretado' });
+      await sync(como, alta(p), est(e));
+      expect((await get(enfermera, '/api/seguimiento')).map((x: any) => x.estudioId)).not.toContain(e.id);
+      expect((await enfermera.request(`/api/estudios/${e.id}/avisado`, json())).status).toBe(409);
+    }
+  });
+
+  it('la nota de quien tomó la muestra se conserva cuando patología escribe la suya', async () => {
+    const p = paciente(), e = estudio(p.id, { nota: 'sangrado al tomar la muestra' });
+    await sync(enfermera, alta(p), est(e));
+    expect((await patologa.request(`/api/estudios/${e.id}/interpretacion`, json({ resultado: 'normal', nota: 'sin hallazgos' }))).status).toBe(200);
+    expect(await unEstudio(medico, p.id, e.id)).toMatchObject({ nota: 'sin hallazgos', declarado: { nota: 'sangrado al tomar la muestra' } });
+  });
+
+  it('avisar no cierra el seguimiento: la fila dice que ya se avisó y sigue hasta que la atienden', async () => {
+    const p = paciente(), e = estudio(p.id, { tipo: 'mastografia', resultado: 'anormal' });
+    await sync(medico, alta(p), est(e));
+    const fila = async () => (await get(coord, '/api/seguimiento')).find((x: any) => x.estudioId === e.id);
+    expect((await fila()).avisadoEn).toBeUndefined();
+    await coord.request(`/api/estudios/${e.id}/avisado`, json());
+    expect((await fila()).avisadoEn).toMatch(/^2\d{3}-/);
+    expect((await coord.request(`/api/seguimiento/${e.id}/atendido`, json())).status).toBe(200);
+    expect(await fila()).toBeUndefined();
+  });
+
+  it('interpretar como normal no dice que no hay seguimiento si el que ya tenía sigue abierto', async () => {
+    const p = paciente(), e = estudio(p.id, { etapa: 'interpretado', clasificacion: 'Bethesda: HSIL' });
+    await sync(medico, alta(p), est(e));
+    const r = await (await patologa.request(`/api/estudios/${e.id}/interpretacion`, json({ resultado: 'normal' }))).json() as any;
+    expect((await get(coord, '/api/seguimiento')).some((x: any) => x.estudioId === e.id)).toBe(r.seguimiento);
+  });
+
+  it('en un navegador compartido, una pestaña abierta con otra cuenta no firma por la nueva', async () => {
+    const p = paciente(), e = estudio(p.id);
+    await sync(enfermera, alta(p), est(e));
+    const yo = (await get(patologa, '/api/sesion')).login;
+    const con = (cuenta: string) => patologa.request(`/api/estudios/${e.id}/interpretacion`, { ...json({ resultado: 'normal' }), headers: { 'content-type': 'application/json', 'x-cuenta': cuenta } });
+    expect((await con('otra-persona')).status).toBe(401);
+    expect((await unEstudio(medico, p.id, e.id)).resultado).toBe('pendiente');
+    expect((await con(yo)).status).toBe(200);
   });
 });

@@ -1,6 +1,6 @@
 // Los casos viven en contrato/casos-coincidencias.json y los leen también Swift y Kotlin.
 import { describe, it, expect, afterAll, vi } from 'vitest';
-import { comparar, fonetica, jaroWinkler, llavesBloque, normalizar, UMBRAL_POSIBLE } from '../src/coincidencias';
+import { comparar, fonetica, jaroWinkler, llavesBloque, llavesBusqueda, normalizar, UMBRAL_POSIBLE } from '../src/coincidencias';
 import { anioEstimado, diaDe, edadMostrada } from '../src/edad';
 import casos from '../../contrato/casos-coincidencias.json';
 import edades from '../../contrato/casos-edad.json';
@@ -17,6 +17,19 @@ describe('coincidencias: piezas', () => {
   it.each(casos.llavesBloque)('llaves de bloque: $paciente.apellidoPaterno en $hoy', ({ hoy, paciente, esperado }) => {
     enElAnio(hoy);
     expect(llavesBloque(paciente)).toEqual(esperado);
+  });
+});
+
+describe('coincidencias: a quién se compara', () => {
+  it.each(casos.llavesBusqueda)('llaves con que se busca: $paciente.apellidoPaterno $paciente.apellidoMaterno', ({ hoy, paciente, esperado }) => {
+    enElAnio(hoy);
+    expect(llavesBusqueda(paciente)).toEqual(esperado);
+  });
+  it('una pareja que el contrato da por posible siempre llega a compararse, desde cualquiera de las dos', () => {
+    for (const { id, hoy, a, b } of casos.comparar.filter((c) => c.posible)) {
+      enElAnio(hoy);
+      for (const [x, y] of [[a, b], [b, a]]) expect(llavesBusqueda(x).some((l) => llavesBloque(y).includes(l)), id).toBe(true);
+    }
   });
 });
 

@@ -322,6 +322,35 @@ describe('revocar sesiones', () => {
     expect([...texto.matchAll(/"n":(\d)/g)].map((m) => m[1])).toEqual(['1', '2', '3']);
   });
 
+  // PUBLISH no distingue bases: esta comunidad solo se usa aquí.
+  it('el tablero en vivo no renueva la sesión, y se corta si el rol nuevo no lo puede ver', async () => {
+    const { login, token } = await cuenta('medico');
+    const ctrl = new AbortController();
+    const r = await raiz.request('/api/jornada/Rol-Nuevo/en-vivo', conToken(token, { signal: ctrl.signal }));
+    const lector = r.body!.getReader();
+    await lector.read();
+    await valkey.expire(llaveSesion(token), 600);
+    await valkey.publish('canal:jornada:rol-nuevo', JSON.stringify({ tipo: 'alta' }));
+    expect(new TextDecoder().decode((await lector.read()).value)).toContain('event: alta');
+    expect(await valkey.ttl(llaveSesion(token))).toBeLessThanOrEqual(600);
+    await valkey.hset(`usuario:${login}`, 'rol', 'patologia');
+    await valkey.publish('canal:jornada:rol-nuevo', JSON.stringify({ tipo: 'alta' }));
+    const siguiente = await lector.read();
+    ctrl.abort();
+    expect(siguiente.done).toBe(true);
+  });
+
+  it('abrir el panel renueva la cookie; con el token de la app no manda ninguna', async () => {
+    const { token } = await cuenta('coordinacion');
+    const r = await raiz.request('/api/sesion', { headers: { cookie: `sesion=${token}` } });
+    expect(r.headers.get('set-cookie')).toMatch(new RegExp(`^sesion=${token}; Max-Age=${DIAS_SESION * 86400}; Path=/api; HttpOnly; SameSite=Strict`));
+    expect((await raiz.request('/api/sesion', conToken(token))).headers.get('set-cookie')).toBeNull();
+  });
+
+  it('no se crea una cuenta con un usuario que después no podría entrar', async () => {
+    for (const login of ['x'.repeat(81), '   ', '']) await expect(crearUsuario(valkey, { login, rol: 'medico', nombre: 'X', contrasena: 'una-contrasena-larga' }), login).rejects.toThrow(/usuario/);
+  });
+
   it('el tablero en vivo se corta al revocar, sin mandar lo que llegue después', async () => {
     const { login, token } = await cuenta('coordinacion');
     const ctrl = new AbortController();
