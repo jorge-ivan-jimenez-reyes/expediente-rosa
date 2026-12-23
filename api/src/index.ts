@@ -101,7 +101,8 @@ const K = {
   comunidad: (c: string) => `pacientes:comunidad:${norm(c)}`,
   bloque: (b: string) => `bloque:${b}`,
   envio: (llave: string) => `sync:envio:${llave}`,
-  // Huella de lo que se recibió por cada alta, estudio y visita (hash `tipo:id` → huella).
+  // Huella de lo que se recibió por cada alta, estudio y visita (hash `tipo:id` → huella) y,
+  // en `distinto:…`, los contenidos distintos que ya dejaron rastro.
   huellas: 'huellas',
   // Altas guardadas a las que todavía les falta la búsqueda de duplicados.
   porBuscar: 'duplicados:por-buscar',
@@ -258,19 +259,45 @@ const registrarSeguimiento = (...a: Parameters<typeof comandosSeguimiento>) => v
 // bitácora y la marca de su llave) entra en un solo script: o queda todo o nada, y dos
 // peticiones a la vez no se mezclan (WATCH no sirve: la conexión se comparte).
 //   · Alta, estudio y visita: manda la entidad. Si el id ya existe no se toca, llegue
-//     con la llave que llegue. Si trae otro contenido, solo queda un rastro en la bitácora.
+//     con la llave que llegue. Si trae otro contenido, queda un rastro en la bitácora, uno
+//     solo por contenido, y la marca original no se toca.
 //   · Corrección: manda su llave, y por eso esa marca no caduca. `version` es la que se leyó al
 //     preparar los comandos; si ya cambió no se escribe nada y se vuelve a preparar.
-// Orden de los comandos: primero los que se pueden repetir, luego la entidad, los contadores
-// y la bitácora. Lua no deshace: si Valkey rechaza uno, la entidad aún no existe y el
-// reintento lo vuelve a intentar entero en vez de darlo por hecho.
+// Lua no deshace: si Valkey rechazara un comando a la mitad, lo anterior quedaría escrito y
+// el reintento lo daría por hecho. Por eso `revisar` comprueba todos antes de escribir.
 // Marca: `v2:<huella>:<resultado>`. Las de antes guardaban el dispositivo y se escribían
 // ANTES de aplicar, así que no prueban que el evento se haya aplicado.
 type Comando = (string | number | Buffer)[];
 type Marca = { conflictoId?: string; campos?: string[] };
 type Origen = { dispositivo: string; llave: string };
 const TTL_MARCA = 60 * 60 * 24 * 30;
-const SCRIPT_EVENTO = `
+const LUA_COMANDOS = `
+local TIPO = {hset='hash', hincrby='hash', sadd='set', srem='set', zadd='zset', zrem='zset', rpush='list', xadd='stream'}
+local function esperar(llave, tipo)
+  local t = redis.call('TYPE', llave).ok
+  if t ~= 'none' and t ~= tipo then error('se esperaba ' .. tipo .. ' y la clave es ' .. t) end
+end
+local function contador(llave, campo)
+  esperar(llave, 'hash')
+  if not string.match(redis.call('HGET', llave, campo) or '0', '^%-?%d+$') then error('el contador ' .. campo .. ' no es un entero') end
+end
+local function revisar(i, fin)
+  while i <= fin do
+    local comando, llave, tercero = ARGV[i + 1], ARGV[i + 2], ARGV[i + 3]
+    if TIPO[comando] then esperar(llave, TIPO[comando]) end
+    if comando == 'hincrby' then contador(llave, tercero) end
+    if comando == 'zadd' and tonumber(tercero) ~= tonumber(tercero) then error('puntaje inválido') end
+    i = i + ARGV[i] + 1
+  end
+end
+local function correr(i, fin)
+  while i <= fin do
+    redis.call(unpack(ARGV, i + 1, i + ARGV[i]))
+    i = i + ARGV[i] + 1
+  end
+end
+`;
+const SCRIPT_EVENTO = `${LUA_COMANDOS}
 local tipo, id, huella = ARGV[1], ARGV[2], ARGV[3]
 local propia = 'v2:' .. huella .. ':'
 local marca = redis.call('GET', KEYS[1]) or ''
@@ -279,12 +306,6 @@ local vieja = marca ~= '' and string.sub(marca, 1, 3) ~= 'v2:'
 local function marcar(resultado)
   redis.call('SET', KEYS[1], propia .. resultado)
   if tipo ~= 'actualizacion' then redis.call('EXPIRE', KEYS[1], ARGV[4]) end
-end
-local function correr(i, fin)
-  while i <= fin do
-    redis.call(unpack(ARGV, i + 1, i + ARGV[i]))
-    i = i + ARGV[i] + 1
-  end
 end
 local nuevos = 10 + ARGV[9]
 local existe = redis.call('HEXISTS', KEYS[2], ARGV[7]) == 1
@@ -300,11 +321,15 @@ elseif existe then
   if vieja and tipo == 'alta' then redis.call('SADD', KEYS[4], id) end
   distinto = (redis.call('HGET', KEYS[3], tipo .. ':' .. id) or huella) ~= huella
 end
-if distinto then correr(10, nuevos - 1) end
-if existe or distinto then
-  if vieja or distinto then marcar('{}') end
-  return {'repetido', '{}'}
-end
+if distinto then
+  local rastro = 'distinto:' .. tipo .. ':' .. id .. ':' .. huella
+  if redis.call('HEXISTS', KEYS[3], rastro) == 0 then
+    correr(10, nuevos - 1)
+    redis.call('HSET', KEYS[3], rastro, 1)
+  end
+elseif existe and vieja then marcar('{}') end
+if existe or distinto then return {'repetido', '{}'} end
+revisar(nuevos, #ARGV)
 if tipo ~= 'actualizacion' then redis.call('HSET', KEYS[3], tipo .. ':' .. id, huella) end
 correr(nuevos, #ARGV)
 marcar(ARGV[8])
@@ -312,7 +337,9 @@ return {'aplicado', ARGV[8]}`;
 
 const aplanar = (cs: Comando[]) => cs.flatMap((c) => [c.length, ...c]);
 async function aplicarUnidad(u: {
-  tipo: TEvento['tipo']; id: string; origen: Origen; contenido: unknown;
+  tipo: TEvento['tipo'];
+  /** Lo que identifica al evento: el id de la entidad o, en una corrección, su llave. */
+  id: string; origen: Origen; contenido: unknown;
   /** Hash y campo que existen si la entidad ya está (en una corrección, la paciente). */
   existe: [llave: string, campo: string];
   version?: { leida: number; base: number };
@@ -375,33 +402,55 @@ async function aplicarAlta(p: TPaciente, origen: Origen) {
       comandoBitacora({ ...origen, tipo: 'alta', ...quien }),
     ],
   });
+  // Un alta repetida vuelve a avisar de sus pares sin resolver: quizá la respuesta se perdió.
   const falta = estado === 'aplicado' || (await valkey.sismember(K.porBuscar, p.id)) === 1;
-  const candidatas = falta ? await completarDuplicados(p.id) : [];
+  const candidatas = falta ? await completarDuplicados(p.id) : await paresEnCola(p.id);
   if (estado === 'aplicado') await avisarJornada(p.comunidad, { tipo: 'alta', pacienteId: p.id, folio: p.folio, duplicados: candidatas.length });
   return { estado, candidatas };
 }
 
 // Encola los pares que falten y quita el pendiente, de un golpe. Se puede repetir: un par
 // ya encolado, ya resuelto o de una ficha fusionada no vuelve a entrar ni a contarse.
-const SCRIPT_PARES = `
-if redis.call('SREM', KEYS[1], ARGV[1]) == 0 or redis.call('HEXISTS', KEYS[4], 'fusionadaEn') == 1 then return 0 end
-local n = 0
-for i = 3, #ARGV, 5 do
-  local par, otra, llaveOtra, puntaje, razones = unpack(ARGV, i, i + 4)
-  if redis.call('SISMEMBER', KEYS[5], otra) == 0 and redis.call('HEXISTS', llaveOtra, 'fusionadaEn') == 0
-    and redis.call('ZADD', KEYS[2], 'NX', puntaje, par) == 1 then
-    redis.call('HSET', par, 'a', ARGV[1], 'b', otra, 'puntaje', string.format('%.3f', puntaje), 'razones', razones)
-    n = n + 1
+const SCRIPT_PARES = `${LUA_COMANDOS}
+if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 0 then return 0 end
+local nuevos = {}
+if redis.call('HEXISTS', KEYS[4], 'fusionadaEn') == 0 then
+  esperar(KEYS[2], 'zset')
+  contador(KEYS[3], 'duplicados')
+  for i = 3, #ARGV, 5 do
+    local par, otra, llaveOtra = unpack(ARGV, i, i + 2)
+    esperar(par, 'hash')
+    if redis.call('SISMEMBER', KEYS[5], otra) == 0 and redis.call('HEXISTS', llaveOtra, 'fusionadaEn') == 0
+      and not redis.call('ZSCORE', KEYS[2], par) then nuevos[#nuevos + 1] = i end
   end
 end
-if n > 0 then redis.call('HINCRBY', KEYS[3], 'duplicados', n); redis.call('EXPIRE', KEYS[3], ARGV[2]) end
-return n`;
+for _, i in ipairs(nuevos) do
+  local par, otra, _, puntaje, razones = unpack(ARGV, i, i + 4)
+  redis.call('HSET', par, 'a', ARGV[1], 'b', otra, 'puntaje', string.format('%.3f', puntaje), 'razones', razones)
+  redis.call('ZADD', KEYS[2], puntaje, par)
+end
+if #nuevos > 0 then redis.call('HINCRBY', KEYS[3], 'duplicados', #nuevos); redis.call('EXPIRE', KEYS[3], ARGV[2]) end
+redis.call('SREM', KEYS[1], ARGV[1])
+return #nuevos`;
 async function completarDuplicados(id: string) {
   const p = await leerPaciente(id);
   const candidatas = p && !(p as Record<string, unknown>).fusionadaEn ? await buscarCandidatas(p) : [];
   await valkey.eval(SCRIPT_PARES, 5, K.porBuscar, K.duplicados, K.jornada(p?.comunidad ?? '', hoy()), K.paciente(id), K.distintas(id),
     id, TTL_JORNADA, ...candidatas.flatMap((c) => [K.par(id, c.id), c.id, K.paciente(c.id), c.puntaje, c.razones.join(', ')]));
   return candidatas;
+}
+
+// Los pares sin resolver de una paciente. La cola se recorre dentro de Valkey para no traerla.
+const SCRIPT_EN_COLA = `
+local out = {}
+for _, par in ipairs(redis.call('ZREVRANGE', KEYS[1], 0, -1)) do
+  if string.find(par, ARGV[1], 1, true) then out[#out + 1] = redis.call('HMGET', par, 'a', 'b', 'puntaje', 'razones') end
+end
+return out`;
+async function paresEnCola(id: string) {
+  const pares = (await valkey.eval(SCRIPT_EN_COLA, 1, K.duplicados, id)) as [string, string, string, string][];
+  return pares.filter(([a, b]) => a === id || b === id)
+    .map(([a, b, puntaje, razones]) => ({ id: a === id ? b : a, puntaje: Number(puntaje), razones: razones.split(', ') }));
 }
 
 // Estudios guardados antes de que existiera el índice por id: si ya está en la lista de la
@@ -479,7 +528,7 @@ async function aplicarActualizacion(a: TActualizacion, origen: Origen): Promise<
   for (let intento = 0; intento < 20; intento++) {
     const antes = (await leerPaciente(a.pacienteId)) as (TPaciente & { version: number }) | null;
     const leida = antes?.version ?? 0; // 0 = la paciente no existe
-    const unidad = { tipo: 'actualizacion' as const, id: a.pacienteId, origen, contenido: a, existe: [K.paciente(a.pacienteId), 'id'] as [string, string], rastro: { pacienteId: a.pacienteId, autor: a.autor }, version: { leida, base: a.versionBase } };
+    const unidad = { tipo: 'actualizacion' as const, id: origen.llave, origen, contenido: a, existe: [K.paciente(a.pacienteId), 'id'] as [string, string], rastro: { pacienteId: a.pacienteId, autor: a.autor }, version: { leida, base: a.versionBase } };
     let marca: Marca = {}, comandos: Comando[];
     if (antes && leida === a.versionBase) {
       const despues = { ...antes, ...Object.fromEntries(nombres.map((k) => [k, (a.campos as Record<string, unknown>)[k]])) } as TPaciente;
@@ -889,22 +938,29 @@ async function ubicarEstudio(id: string): Promise<{ pacienteId: string; crudo: s
 
 // Cambia un estudio dentro de la lista solo si sigue igual que cuando se leyó
 // (compare-and-swap por valor en Lua): dos patólogos a la vez no se pisan.
-const SCRIPT_CAMBIAR_ESTUDIO = `
-local xs = redis.call('LRANGE', KEYS[1], 0, -1)
-for i, v in ipairs(xs) do
-  if v == ARGV[1] then redis.call('LSET', KEYS[1], i - 1, ARGV[2]); redis.call('ZREM', KEYS[2], ARGV[3]); return 1 end
+// En el mismo script van la cola de patología, el seguimiento y la bitácora. Si ya está el
+// valor nuevo, la conexión reenvió un comando que sí se aplicó.
+const SCRIPT_CAMBIAR_ESTUDIO = `${LUA_COMANDOS}
+for i, v in ipairs(redis.call('LRANGE', KEYS[1], 0, -1)) do
+  if v == ARGV[2] then return 1 end
+  if v == ARGV[1] then
+    revisar(3, #ARGV)
+    redis.call('LSET', KEYS[1], i - 1, ARGV[2])
+    correr(3, #ARGV)
+    return 1
+  end
 end
 return 0`;
 
 type Cambio = { error: 'no-existe' | 'conflicto'; etapa?: TEtapa } | { estudio: TEstudioGuardado; antes: TEstudioGuardado };
-async function cambiarEstudio(id: string, fn: (e: TEstudioGuardado) => TEstudioGuardado | { conflicto: TEtapa }): Promise<Cambio> {
+async function cambiarEstudio(id: string, fn: (e: TEstudioGuardado) => TEstudioGuardado | { conflicto: TEtapa }, ademas: (e: TEstudioGuardado) => Comando[]): Promise<Cambio> {
   for (let intento = 0; intento < 5; intento++) {
     const u = await ubicarEstudio(id);
     if (!u) return { error: 'no-existe' };
     const antes = leerEstudio(u.crudo);
     const nuevo = fn(antes);
     if ('conflicto' in nuevo) return { error: 'conflicto', etapa: nuevo.conflicto };
-    const ok = await valkey.eval(SCRIPT_CAMBIAR_ESTUDIO, 2, K.estudios(u.pacienteId), K.patologia, u.crudo, serializarEstudio(nuevo), id);
+    const ok = await valkey.eval(SCRIPT_CAMBIAR_ESTUDIO, 1, K.estudios(u.pacienteId), u.crudo, serializarEstudio(nuevo), ...aplanar([['zrem', K.patologia, id], ...ademas(nuevo)]));
     if (ok === 1) return { estudio: nuevo, antes };
   }
   return { error: 'conflicto' };
@@ -953,25 +1009,23 @@ app.post('/estudios/:id/interpretacion', async (c) => {
   if (!body.success) return c.json({ error: body.error.issues }, 400);
   const { resultado, clasificacion, nota, patologo, cedula } = body.data;
   const ahora = new Date().toISOString();
+  // Anormal o Bethesda distinta de «Negativa» → seguimiento a 15 días desde hoy.
+  const seguimiento = resultado === 'anormal' || !bethesdaNegativa(clasificacion);
+  const motivo = bethesdaNegativa(clasificacion) ? 'resultado anormal' : `Bethesda ${clasificacion}`;
   const r = await cambiarEstudio(c.req.param('id'), (e) => {
     if (e.etapa === 'interpretado' || e.etapa === 'avisado') return { conflicto: e.etapa };
     return {
       ...e, resultado, etapa: 'interpretado', interpretadoPor: patologo, interpretadoEn: ahora,
       ...(clasificacion ? { clasificacion } : {}), ...(nota ? { nota } : {}), ...(cedula ? { cedula } : {}),
     };
-  });
+  }, (e) => [
+    ...(seguimiento ? comandosSeguimiento(e, { plazo: '15-dias', motivo }, ahora) : []),
+    comandoBitacora({ tipo: 'interpretacion', pacienteId: e.pacienteId, estudioId: e.id, autor: patologo }),
+  ]);
   if ('error' in r) return r.error === 'no-existe'
     ? c.json({ error: 'no existe' }, 404)
     : c.json({ error: 'ya estaba interpretado', etapa: r.etapa }, 409);
-  const e = r.estudio;
-  // Anormal o Bethesda distinta de «Negativa» → seguimiento a 15 días desde hoy.
-  const seguimiento = resultado === 'anormal' || !bethesdaNegativa(clasificacion);
-  if (seguimiento) {
-    const motivo = bethesdaNegativa(clasificacion) ? 'resultado anormal' : `Bethesda ${clasificacion}`;
-    await registrarSeguimiento(e, { plazo: '15-dias', motivo }, ahora);
-  }
-  await bitacora({ tipo: 'interpretacion', pacienteId: e.pacienteId, estudioId: e.id, autor: patologo });
-  return c.json({ ok: true, seguimiento, estudio: e });
+  return c.json({ ok: true, seguimiento, estudio: r.estudio });
 });
 
 const Avisado = z.object({ autor: z.string().trim().min(1).optional() });
@@ -982,11 +1036,10 @@ app.post('/estudios/:id/avisado', async (c) => {
   const r = await cambiarEstudio(c.req.param('id'), (e) => {
     if (e.etapa !== 'interpretado') return { conflicto: e.etapa ?? etapaDe(e) };
     return { ...e, etapa: 'avisado', avisadoPor: autor, avisadoEn: new Date().toISOString() };
-  });
+  }, (e) => [comandoBitacora({ tipo: 'avisado', pacienteId: e.pacienteId, estudioId: e.id, autor })]);
   if ('error' in r) return r.error === 'no-existe'
     ? c.json({ error: 'no existe' }, 404)
     : c.json({ error: r.etapa === 'avisado' ? 'ya estaba avisado' : 'todavía no hay resultado', etapa: r.etapa }, 409);
-  await bitacora({ tipo: 'avisado', pacienteId: r.estudio.pacienteId, estudioId: r.estudio.id, autor });
   return c.json({ ok: true, estudio: r.estudio });
 });
 

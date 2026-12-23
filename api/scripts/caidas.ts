@@ -40,7 +40,7 @@ export type Resultado = {
 };
 
 export async function correrCaidas(o: { url: string; caidas?: number; semilla?: number; entrada?: string; eventosPorLote?: number }): Promise<Resultado> {
-  if (!/\/6$/.test(o.url)) throw new Error('La prueba de caídas borra su base: usa la DB 6 (…/6).');
+  if (!/^rediss?:\/\/[^/?#]+\/6$/.test(o.url)) throw new Error('La prueba de caídas borra su base: usa la DB 6 (…/6).');
   const { caidas = 50, semilla = 1, entrada = resolve(AQUI, '../src/index.ts'), eventosPorLote = 100 } = o;
   const r = azar(semilla);
   const inicio = performance.now();

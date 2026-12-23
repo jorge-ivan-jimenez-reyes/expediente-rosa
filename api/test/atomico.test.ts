@@ -1,6 +1,6 @@
 // PR-08: cada evento de /api/sync se aplica entero o no se aplica, y reenviarlo no
 // cambia nada. Valkey real en la DB 7 (se limpia).
-import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import Valkey from 'iovalkey';
 
@@ -78,7 +78,7 @@ async function foto() {
 }
 const bitacoraDe = async (llave: string) => ((await otro.xrange('eventos', '-', '+')) as [string, string[]][]).filter(([, c]) => c.includes(llave)).map(([, c]) => c);
 
-beforeAll(() => { expect(URL_PRUEBA).toMatch(/\/7$/); }); // nunca borrar la DB de la demo
+// La base 0 (la de la demo) la rechaza test/preparar.ts antes de cargar este archivo.
 beforeEach(async () => { await otro.flushdb(); });
 afterAll(async () => { await otro.flushdb(); await otro.quit(); await cerrar(); });
 
@@ -228,6 +228,10 @@ describe('id repetido con otro contenido', () => {
     expect(await sync(distinto)).toMatchObject({ aplicados: 0, repetidos: 1 });
     await sync(distinto); // el reintento no deja otra
     const { eventos, [`sync:envio:${distinto.llave}`]: __, ...despues } = await foto();
+    // Lo único nuevo: la anotación de que ese contenido ya dejó su rastro.
+    const anotado = Object.keys(despues.huellas).filter((k) => k.startsWith('distinto:'));
+    expect(anotado).toHaveLength(1);
+    delete despues.huellas[anotado[0]];
     expect(despues).toEqual(antes);
     const rastro = await bitacoraDe(distinto.llave);
     expect(rastro).toHaveLength(1);
@@ -258,6 +262,17 @@ describe('conflictos', () => {
     expect(await get('/api/conflictos')).toHaveLength(1);
   });
 
+  it('otra corrección con la misma llave no borra el aviso de la original', async () => {
+    const choca = act(vecina.id, { edad: 47 }, 1, 'enf-2');
+    const distinta = { ...choca, actualizacion: { ...(choca.actualizacion as object), campos: { edad: 50 } } };
+    await sync(alta(vecina), act(vecina.id, { edad: 46 }), choca);
+    await sync(distinta);
+    expect(await sync(choca)).toMatchObject({ repetidos: 1, conflictos: [{ pacienteId: vecina.id, campos: ['edad'] }] });
+    await sync(distinta);
+    expect((await bitacoraDe(choca.llave)).filter((c) => c.includes('reenvio-distinto'))).toHaveLength(1);
+    expect(await get('/api/conflictos')).toHaveLength(1);
+  });
+
   it('la marca de una corrección no caduca: es lo único que distingue un reintento de un choque', async () => {
     const ev = act(vecina.id, { edad: 46 });
     await sync(alta(vecina), ev);
@@ -278,6 +293,11 @@ describe('conflictos', () => {
 });
 
 describe('caídas de verdad', () => {
+  it.each(['redis://127.0.0.1:1/0', 'redis://127.0.0.1:1?x=/6', 'redis://127.0.0.1:1/0/6', 'redis://127.0.0.1:1/16'])('no se conecta ni borra si la base no es la 6: %s', async (url) => {
+    const { correrCaidas } = await import('../scripts/caidas');
+    await expect(correrCaidas({ url })).rejects.toThrow('usa la DB 6');
+  }, 2_000);
+
   // Versión corta de `pnpm caidas`: la API en otro proceso y kill -9 a mitad de los envíos.
   it('6 kill -9 con el teléfono reintentando: nada perdido, duplicado ni a medias', async () => {
     const { correrCaidas, fallas } = await import('../scripts/caidas');
@@ -324,12 +344,134 @@ describe('fallas que no son caídas', () => {
     expect(await bitacoraDe(ev.llave)).toHaveLength(1);
   });
 
+  // Rompe una clave, manda el evento, la repara: nada a medias y el reintento lo aplica entero.
+  const HOY = `jornada:tuxpan:${new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' }).format(new Date())}`;
+  const romper: Record<string, (campo: string) => Promise<() => Promise<unknown>>> = {
+    'la bitácora tiene otro tipo': async () => {
+      await otro.rename('eventos', 'aparte');
+      await otro.set('eventos', 'dañada');
+      return async () => { await otro.del('eventos'); await otro.rename('aparte', 'eventos'); };
+    },
+    'el contador del tablero no es un número': async (campo) => {
+      const antes = await otro.hget(HOY, campo);
+      await otro.hset(HOY, campo, 'x');
+      return () => (antes == null ? otro.hdel(HOY, campo) : otro.hset(HOY, campo, antes));
+    },
+  };
+  const combinaciones = casos.flatMap((c) => Object.keys(romper).map((falla) => ({ ...c, falla })))
+    .filter((c) => c.falla.includes('bitácora') || ['alta', 'estudio'].includes(c.ev.tipo));
+  it.each(combinaciones)('$nombre, y $falla: no escribe nada y el reintento lo completa', async ({ antes, ev, falla }) => {
+    await sync(...antes); await sync(ev);
+    const esperado = await foto();
+    await otro.flushdb();
+    await sync(...antes);
+    const reparar = await romper[falla](ev.tipo === 'alta' ? 'altas' : 'estudios');
+    const rota = await foto();
+    expect((await mandar([ev])).status).toBe(500);
+    expect(await foto()).toEqual(rota);
+    await reparar();
+    expect(await sync(ev)).toMatchObject({ aplicados: 1 });
+    expect(await foto()).toEqual(esperado);
+  });
+
+  const PAR = `duplicado:${[vecina.id, suPar.id].sort().join('|')}`;
+  it.each([
+    ['la cola de duplicados', async () => { await otro.set('duplicados', 'x'); return () => otro.del('duplicados'); }],
+    ['el par', async () => { await otro.set(PAR, 'x'); return () => otro.del(PAR); }],
+    ['el contador de duplicados', async () => { await otro.hset(HOY, 'duplicados', 'x'); return () => otro.hdel(HOY, 'duplicados'); }],
+  ])('si falla encolar el par por %s, la búsqueda sigue pendiente y repetirla no cuenta doble', async (_, daniar) => {
+    const ev = alta(suPar);
+    await sync(alta(vecina));
+    const reparar = await daniar();
+    expect((await mandar([ev])).status).toBe(500);
+    expect((await mandar([ev])).status).toBe(500);
+    expect(await otro.smembers('duplicados:por-buscar')).toEqual([suPar.id]);
+    await reparar();
+    expect((await sync(ev)).posiblesDuplicados).toMatchObject([{ con: vecina.id }]);
+    await preparar();
+    expect(await otro.exists('duplicados:por-buscar')).toBe(0);
+    expect(await otro.zcard('duplicados')).toBe(1);
+    expect(await otro.hget(PAR, 'puntaje')).not.toBeNull();
+    expect(await otro.hget(HOY, 'duplicados')).toBe('1');
+  });
+
   it('una corrección con la misma llave y otro contenido no se vuelve a evaluar: deja rastro, no un conflicto falso', async () => {
     const ev = act(vecina.id, { edad: 46 });
     await sync(alta(vecina), ev);
     expect(await sync({ ...ev, actualizacion: { ...(ev.actualizacion as object), campos: { edad: 50 } } })).toMatchObject({ aplicados: 0, repetidos: 1, conflictos: [] });
     expect(await get('/api/conflictos')).toEqual([]);
     expect((await bitacoraDe(ev.llave)).map((c) => c.includes('reenvio-distinto'))).toEqual([false, true]);
+  });
+});
+
+describe('resultado del patólogo', () => {
+  const pap = estudio(vecina.id, { tipo: 'papanicolaou', resultado: 'pendiente' });
+  const interpretar = () => post(`/api/estudios/${pap.id}/interpretacion`, { resultado: 'anormal', clasificacion: 'HSIL', patologo: 'Pat-1' });
+  const avisar = () => post(`/api/estudios/${pap.id}/avisado`, { autor: 'enf-1' });
+  const pasos = [
+    { nombre: 'interpretación anormal', antes: async () => { await sync(alta(vecina), est(pap)); }, paso: interpretar, tipo: 'interpretacion' },
+    { nombre: 'aviso a la paciente', antes: async () => { await sync(alta(vecina), est(pap)); await interpretar(); }, paso: avisar, tipo: 'avisado' },
+  ];
+  const sinLlaves = async () => { const f = await foto(); return { ...f, eventos: f.eventos.map((x: string) => x.replace(/llave \S+/, '')), ...Object.fromEntries(Object.keys(f).filter((k) => k.startsWith('sync:envio')).map((k) => [k, undefined])) }; };
+
+  it.each(pasos)('$nombre: una caída en cualquier escritura deja todo o nada', async ({ antes, paso }) => {
+    await antes();
+    const nada = await sinLlaves();
+    expect((await paso()).status).toBe(200);
+    const todo = await sinLlaves();
+    expect(await otro.zcard('seguimiento')).toBe(1);
+    expect(await otro.zcard('patologia:pendientes')).toBe(0);
+    let n = 1;
+    for (; ; n++) {
+      await otro.flushdb();
+      await antes();
+      const revivir = caerEn(n);
+      const r = await paso();
+      if (!revivir()) break;
+      expect(r.status).toBe(500);
+      expect([JSON.stringify(nada), JSON.stringify(todo)], `caída en la escritura ${n}`).toContain(JSON.stringify(await sinLlaves()));
+      expect([200, 409]).toContain((await paso()).status);
+      expect(await sinLlaves(), `caída en la escritura ${n}`).toEqual(todo);
+    }
+    expect(n).toBeGreaterThan(1);
+  });
+
+  it.each(pasos)('$nombre: si la bitácora no acepta la entrada, el estudio no cambia', async ({ antes, paso }) => {
+    await antes();
+    const intacto = await foto();
+    await otro.rename('eventos', 'aparte');
+    await otro.set('eventos', 'dañada');
+    expect((await paso()).status).toBe(500);
+    await otro.del('eventos');
+    await otro.rename('aparte', 'eventos');
+    expect(await foto()).toEqual(intacto);
+    expect((await paso()).status).toBe(200);
+  });
+
+  it.each(pasos)('$nombre: si la conexión reenvía el comando ya aplicado responde 200, no «ya estaba»', async ({ antes, paso, tipo }) => {
+    await antes();
+    let listo = false;
+    (valkey as any).sendCommand = (cmd: any, stream: any) => {
+      if (listo || cmd.name !== 'eval') return enviarOriginal(cmd, stream);
+      listo = true;
+      (otro as any).call(cmd.name, ...cmd.args).then(() => enviarOriginal(cmd, stream));
+      return cmd.promise;
+    };
+    try { expect((await paso()).status).toBe(200); } finally { (valkey as any).sendCommand = enviarOriginal; }
+    expect((await get('/api/bitacora')).filter((x: any) => x.tipo === tipo)).toHaveLength(1);
+  });
+});
+
+describe('respuesta perdida de un alta', () => {
+  it('el reintento repite el aviso mientras el par siga en la cola, y deja de darlo al resolverse', async () => {
+    const ev = alta(suPar);
+    await sync(alta(vecina));
+    const primera = await sync(ev);
+    expect(primera.posiblesDuplicados).toHaveLength(1);
+    const { con, razones } = primera.posiblesDuplicados[0];
+    expect((await sync(ev)).posiblesDuplicados).toMatchObject([{ pacienteId: suPar.id, con, razones }]);
+    await post('/api/duplicados/resolver', { a: vecina.id, b: suPar.id, decision: 'separar' });
+    expect((await sync(ev)).posiblesDuplicados).toEqual([]);
   });
 });
 
