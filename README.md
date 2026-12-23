@@ -1,6 +1,6 @@
 <h1><img src="docs/diseno/mascota-saluda.svg" width="120" align="middle" alt="Mascota de Expediente Rosa: un expediente rosa que saluda"> Expediente Rosa</h1>
 
-> **No usar con datos reales.** Es una demo con pacientes ficticias: la API no tiene login y Valkey no tiene contraseña. No la publiques en internet. Los detalles están en [`SECURITY.md`](SECURITY.md).
+> **No usar con datos reales.** Es una demo con pacientes ficticias: las cuentas de la demo son públicas y en desarrollo Valkey no tiene contraseña. No la publiques en internet. Los detalles están en [`SECURITY.md`](SECURITY.md).
 
 Expediente digital por paciente para las jornadas de tamizaje de cáncer de mama y cervicouterino de EIRA Movimiento Rosa A.C. Responde al Reto 1 de EIRA en el Nerdearla Vibeathon CDMX, 21 de noviembre de 2026.
 
@@ -70,6 +70,7 @@ La primera vez el contenedor de la API instala dependencias y tarda alrededor de
 
 ```bash
 cd api && pnpm install
+docker compose exec api pnpm usuario demo   # cuentas de la demo
 pnpm seed
 ```
 
@@ -80,13 +81,15 @@ Se puede correr varias veces: la segunda, la API responde todo como repetido. Pa
 Para revisar a mano:
 
 ```bash
-curl http://localhost:8787/api/estadisticas
-curl 'http://localhost:8787/api/buscar?nombre=Eulalia&apellidoPaterno=Garsia&apellidoMaterno=Luna&edad=67'
+TOKEN=$(curl -s -X POST localhost:8787/api/sesion -H 'content-type: application/json' \
+  -d '{"usuario":"coordinacion","contrasena":"demo-eira-2026"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+curl -H "authorization: Bearer $TOKEN" http://localhost:8787/api/estadisticas
+curl -H "authorization: Bearer $TOKEN" 'http://localhost:8787/api/buscar?nombre=Eulalia&apellidoPaterno=Garsia&apellidoMaterno=Luna&edad=67'
 ```
 
 ### 3. Panel web
 
-Abre http://localhost:8787/panel. Escribe tu nombre y elige el área: Coordinación (tablero, seguimiento y bitácora) o Patología (muestras por interpretar; la cédula es opcional). No es un login: solo registra quién hace cada cosa en la bitácora.
+Abre http://localhost:8787/panel. Entra con `coordinacion` (tablero, seguimiento y bitácora) o `patologia` (muestras por interpretar), contraseña `demo-eira-2026`. En la app de iPhone, `enfermera`, `medico` o `coordinacion` con la misma contraseña. El rol sale de la cuenta y su nombre queda en la bitácora.
 
 ### 4. App de iPhone
 
@@ -96,7 +99,7 @@ cd ios && xcodegen && open ExpedienteRosa.xcodeproj
 
 Elige el simulador iPhone 17 y corre el esquema `ExpedienteRosa`. En el simulador la app llega sola a la API en `http://localhost:8787/api`.
 
-Para probar sin señal en el simulador: pestaña Jornada, activa «Simular sin señal». Da de alta pacientes o agrega estudios y el contador de pendientes sube. Apaga el interruptor y toca «Sincronizar»: el contador baja a cero y `curl http://localhost:8787/api/estadisticas` muestra los registros nuevos. Si sincronizas otra vez, el servidor responde que todo era repetido.
+Para probar sin señal en el simulador: pestaña Jornada, activa «Simular sin señal». Da de alta pacientes o agrega estudios y el contador de pendientes sube. Apaga el interruptor y toca «Sincronizar»: el contador baja a cero y `/api/estadisticas` muestra los registros nuevos. Si sincronizas otra vez, el servidor responde que todo era repetido.
 
 Para un iPhone físico:
 
@@ -157,7 +160,7 @@ Guarda esa llave: lo que se cifró con ella no se puede leer con otra.
 - **Datos mínimos.** Nombre, apellidos, edad o fecha de nacimiento y comunidad. No se piden dirección, teléfono ni CURP.
 - **Consentimiento firmado.** La Ley Federal de Protección de Datos Personales en Posesión de los Particulares (DOF, 20 de marzo de 2025) pide consentimiento expreso y por escrito para datos de salud. La paciente firma en la pantalla y sin firma no se guarda. El trazo se queda en el teléfono; al servidor va la fecha del consentimiento.
 - **IA en el teléfono y en la Mac.** Leer hojas, explicar coincidencias y resumir el historial no manda datos de salud a ningún servicio en la nube. El asistente del panel usa el modelo de Apple en la misma Mac que la API.
-- **Roles.** Enfermería captura y no ve resultados. Médico ve el historial y agrega estudios. Coordinación revisa duplicados, conflictos, seguimiento y bitácora. Patología solo ve las muestras por interpretar. En esta versión el rol se elige sin login.
+- **Roles.** Enfermería captura y no ve resultados. Médico ve el historial y agrega estudios. Coordinación revisa duplicados, conflictos, seguimiento y bitácora. Patología solo ve las muestras por interpretar. El rol sale de la cuenta con la que se entra; qué parte del expediente ve cada rol todavía lo decide la app, no el servidor.
 - **Nunca se fusiona solo.** El servidor propone posibles duplicados; unir dos expedientes lo decide una persona, y la ficha unida queda marcada, no se borra.
 - **Bitácora sin datos clínicos.** Registra quién hizo qué, cuándo, desde qué dispositivo y el folio de la paciente, sin resultados, clasificaciones, notas ni valores de campos. De las consultas al asistente guarda solo quién preguntó, sin la pregunta ni la respuesta.
 - **Cifrado en reposo** de notas y consentimiento con `CLAVE_DATOS`.

@@ -4,12 +4,13 @@
 
 Expediente Rosa está en desarrollo. Esta versión es una demo con pacientes ficticias y **no debe guardar datos de personas reales**. Hoy:
 
-- La API no pide login. El rol lo elige quien abre la app o el panel.
-- Valkey corre sin contraseña. `docker-compose.yml` no publica su puerto; no lo publiques.
+- La API pide login, pero el código todavía no lo revisa una persona ajena a quien lo escribió, y las cuentas de la demo tienen una contraseña pública.
+- Dentro de cada ruta, el servidor no filtra qué parte del expediente ve cada rol.
+- En desarrollo Valkey corre sin contraseña. `docker-compose.yml` no publica su puerto; no lo publiques.
 - El cifrado de campos es opcional y no cubre nombres ni resultados.
-- No hay despliegue de producción, respaldos ni restauración probada.
+- Hay una configuración de producción ([`docs/despliegue.md`](docs/despliegue.md)), pero no respaldos ni restauración probada.
 
-No expongas la API a internet ni con un túnel. En una red compartida, cualquiera que llegue al puerto 8787 puede leer y cambiar todo.
+No expongas la API a internet ni con un túnel. En una red compartida, quien llegue al puerto 8787 puede entrar con las cuentas de la demo.
 
 ## Reportar un problema
 

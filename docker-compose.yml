@@ -14,7 +14,7 @@ services:
       VALKEY_URL: redis://valkey:6379
       PORT: "8787"
       CLAVE_DATOS: ${CLAVE_DATOS:-}
-    # La API no tiene login: por defecto solo responde en esta máquina.
+    # Es una demo con contraseñas públicas: por defecto solo responde en esta máquina.
     # Para probar con un teléfono en la misma red: API_BIND=0.0.0.0 docker compose up -d
     ports: ["${API_BIND:-127.0.0.1}:8787:8787"]
     volumes: [./api:/api, /api/node_modules, ./panel:/panel:ro]

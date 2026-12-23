@@ -4,7 +4,8 @@ import { z } from 'zod';
 
 const Produccion = z.object({
   VALKEY_URL: z.string({ error: 'falta' }).refine((u) => {
-    try { return new URL(u).password.length >= 16; } catch { return false; }
+    // Decodificadas, como las usa el cliente: `%21` es un carácter, no tres.
+    try { const { username, password } = new URL(u); return username !== '' && decodeURIComponent(password).length >= 16; } catch { return false; }
   }, 'tiene que traer usuario y una contraseña de 16 caracteres o más: redis://api:<contraseña>@valkey:6379'),
   CLAVE_DATOS: z.string({ error: 'falta: son 32 bytes en base64 (openssl rand -base64 32)' })
     .refine((b) => Buffer.from(b, 'base64').length === 32, 'tiene que ser de 32 bytes en base64 (openssl rand -base64 32)'),

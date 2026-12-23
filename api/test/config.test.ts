@@ -17,6 +17,8 @@ describe('configuración de producción', () => {
     ['CLAVE_DATOS corta', { CLAVE_DATOS: 'Y29ydGE=' }, 'CLAVE_DATOS'],
     ['sin VALKEY_URL', { VALKEY_URL: undefined }, 'VALKEY_URL'],
     ['Valkey sin contraseña', { VALKEY_URL: 'redis://valkey:6379' }, 'VALKEY_URL'],
+    ['Valkey sin usuario', { VALKEY_URL: 'redis://:una-contrasena-bien-larga@valkey:6379' }, 'VALKEY_URL'],
+    ['contraseña corta escrita con %', { VALKEY_URL: 'redis://api:%21%21%21%21%21%21@valkey:6379' }, 'VALKEY_URL'],
     ['Valkey con contraseña corta', { VALKEY_URL: 'redis://api:corta@valkey:6379' }, 'VALKEY_URL'],
   ])('rechaza %s', (_n, cambio, campo) => {
     const p = problemasDeConfig({ ...buena, ...cambio } as NodeJS.ProcessEnv);
