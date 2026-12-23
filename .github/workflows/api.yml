@@ -52,3 +52,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm tipos
       - run: pnpm test
+
+  produccion:
+    name: imagen de producción
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: ./scripts/probar-produccion.sh

@@ -1,0 +1,9 @@
+*
+!api
+!panel
+api/node_modules
+api/dist
+api/test
+api/.pnpm-store
+**/.env*
+**/.DS_Store
