@@ -74,7 +74,8 @@ export const llavesBusqueda = (p: DatosPaciente): string[] => (p.apellidoMaterno
 
 // Los mismos nombres salen miles de veces en una búsqueda: se recuerda cómo suenan. No es estado, siempre da lo mismo.
 const sonidos = new Map<string, string>();
-function comoSuena(s = ''): string {
+function comoSuena(texto?: string | null): string {
+  const s = texto ?? '';
   let x = sonidos.get(s);
   if (x === undefined) {
     if (sonidos.size >= 20_000) sonidos.clear();

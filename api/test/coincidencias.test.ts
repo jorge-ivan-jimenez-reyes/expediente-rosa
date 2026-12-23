@@ -46,6 +46,11 @@ describe('coincidencias: comparar', () => {
     expect(comparar(b, a)).toEqual({ puntaje, razones });
     expect(puntaje >= UMBRAL_POSIBLE).toBe(posible);
   });
+  it('un dato en null cuenta como vacío', () => {
+    const p = { nombre: 'Rosa', apellidoPaterno: 'Ramírez', edad: 40 }, nula = { ...p, nombre: null as unknown as string };
+    expect(comparar(nula, p)).toEqual(comparar({ ...p, nombre: '' }, p));
+    expect(comparar(p, nula)).toEqual(comparar(p, { ...p, nombre: '' }));
+  });
   it('un nombre que coincide con algo interno de JavaScript no truena', () => {
     for (const nombre of ['Constructor', 'Valueof Ana', 'Tostring']) {
       const p = { nombre, apellidoPaterno: 'Ramírez', apellidoMaterno: 'Ortiz', edad: 40, comunidad: 'Tuxpan' };
