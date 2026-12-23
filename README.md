@@ -129,6 +129,9 @@ Dos grupos de la app van aparte:
 ```bash
 # contra una API de pruebas con las cuentas de la demo; deja pacientes ficticias en ella
 TEST_RUNNER_API_PRUEBAS=http://localhost:8787/api xcodebuild test -scheme ExpedienteRosa -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:ExpedienteRosaTests/SyncTests
+# y la restauración de un respaldo: agrega TEST_RUNNER_VALKEY_PRUEBAS. Regresa la base entera, así que va contra un Valkey desechable:
+#   docker run -d --rm -p 127.0.0.1:6414:6379 valkey/valkey-bundle:8 valkey-server --save '' --enable-debug-command yes
+# TEST_RUNNER_VALKEY_PRUEBAS=127.0.0.1:6414
 # con el modelo de Apple, en un iPhone con Apple Intelligence: el simulador dice que lo tiene y a veces falla
 xcodebuild test -scheme ExpedienteRosa -testPlan ModeloReal -destination 'platform=iOS Simulator,name=iPhone 17'
 ```

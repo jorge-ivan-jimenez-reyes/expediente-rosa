@@ -226,6 +226,121 @@ final class SyncTests: XCTestCase {
         let suyos = try await real.conflictos().filter { $0.pacienteId == p.id }
         XCTAssertEqual(suyos.count, 1)
     }
+
+    /// Diez firmas del tamaño máximo no caben en un envío (2 MB): el teléfono parte el lote y llegan todas.
+    func testDiezFirmasDelTamanoMaximoContraLaAPI() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["API_PRUEBAS"] == nil, "sin API_PRUEBAS")
+        try await entrarAlReal()
+        let s = Sincronizador(contexto: try nuevoContexto(), api: real, autor: "tel-d", vigilarRed: false)
+        await s.bajarOrganizacion()
+        let texto = try XCTUnwrap(s.organizacion.consentimiento), comunidad = "Prueba-XCTest-\(UUID().uuidString.prefix(6))"
+        let trazo = (0..<FirmaCapturada.maxPuntos).map { i in [Double(i) / 5000 + 0.0000123456789, 0.123456789012345678] }
+        for i in 0..<10 {
+            try s.repositorio.alta(NuevaPaciente(nombre: "Firma \(i)", apellidoPaterno: "Prueba", edad: 50, comunidad: comunidad),
+                                   firma: FirmaCapturada(dibujo: Data([1]), metodo: .dedo, trazos: [trazo]), texto: texto)
+        }
+        let r = try await s.sincronizar()
+        XCTAssertEqual(s.rechazados.map(\.motivo), []); XCTAssertEqual(s.pendientes, 0); XCTAssertEqual(r.aplicados, 20)
+        let lista = try await real.pacientes(comunidad: comunidad).lista
+        XCTAssertEqual(lista?.count, 10)
+    }
+
+    /// El servidor vuelve a un respaldo anterior a una captura ya confirmada: el teléfono la manda de nuevo y queda una sola vez.
+    /// Regresa la base de `VALKEY_PRUEBAS` (host:puerto) con un RDB real, así que solo va contra un Valkey desechable
+    /// arrancado con `--save '' --enable-debug-command yes`.
+    func testUnRespaldoRestauradoRecibeDeNuevoLoConfirmadoUnaSolaVez() async throws {
+        let entorno = ProcessInfo.processInfo.environment
+        try XCTSkipIf(entorno["API_PRUEBAS"] == nil || entorno["VALKEY_PRUEBAS"] == nil, "sin API_PRUEBAS y VALKEY_PRUEBAS")
+        let valkey = try ValkeyDePrueba(try XCTUnwrap(entorno["VALKEY_PRUEBAS"]))
+        try await entrarAlReal()
+        let comunidad = "Prueba-XCTest-\(UUID().uuidString.prefix(6))"
+        let s = Sincronizador(contexto: try nuevoContexto(), api: real, autor: "tel-r", vigilarRed: false)
+        await s.bajarOrganizacion()
+        let texto = try XCTUnwrap(s.organizacion.consentimiento)
+
+        let antes = try s.repositorio.alta(NuevaPaciente(nombre: "Amparo", apellidoPaterno: "Quiroz", edad: 44, comunidad: comunidad), firma: firma, texto: texto)
+        try await s.sincronizar()
+        XCTAssertEqual(try valkey.manda("SAVE"), "OK")   // el respaldo
+
+        let despues = try s.repositorio.alta(NuevaPaciente(nombre: "Leonila", apellidoPaterno: "Barragán", edad: 58, comunidad: comunidad), firma: firma, texto: texto)
+        try s.repositorio.agregarEstudio(NuevoEstudio(tipo: .mastografia, resultado: .anormal, clasificacion: "BI-RADS 4"), a: despues)
+        try await s.sincronizar()
+        XCTAssertEqual(s.pendientes, 0)
+        let confirmada = try await real.paciente(id: despues.id)
+        XCTAssertNotNil(confirmada)
+
+        // Lo mismo que scripts/restaurar.sh: carga el respaldo, pone otra época, cierra sesiones y suspende cuentas.
+        let epoca = try valkey.manda("GET", "epoca")
+        XCTAssertEqual(try valkey.manda("DEBUG", "RELOAD", "NOSAVE"), "OK")
+        XCTAssertEqual(try valkey.manda("GET", "epoca"), epoca)
+        let nueva = UUID().uuidString.lowercased()
+        _ = try valkey.manda("EVAL", """
+            for _,k in ipairs(redis.call('KEYS','sesion:*')) do redis.call('DEL',k) end
+            for _,k in ipairs(redis.call('KEYS','usuario:*')) do redis.call('HSET',k,'suspendida','prueba') redis.call('HDEL',k,'generacion') end
+            redis.call('SET','epoca',ARGV[1]) return 'ok'
+            """, "0", nueva)
+
+        // Con la sesión cerrada no se pierde ni se da por mandado nada.
+        do { try await s.sincronizar(); XCTAssertNotNil(s.fallaDecisiones) } catch { XCTAssertEqual(error as? ErrorSync, .sesionVencida) }
+        XCTAssertTrue(s.necesitaEntrar)
+
+        _ = try valkey.manda("EVAL", "for _,k in ipairs(redis.call('KEYS','usuario:*')) do redis.call('HDEL',k,'suspendida') redis.call('HSET',k,'generacion',ARGV[1]) end return 'ok'", "0", nueva)
+        try await entrarAlReal()
+        s.api = real
+        let perdida = try await real.paciente(id: despues.id)
+        XCTAssertNil(perdida, "el respaldo no la tenía")
+
+        let r = try await s.sincronizar()
+        XCTAssertNil(s.fallaDecisiones); XCTAssertEqual(s.pendientes, 0); XCTAssertEqual(s.rechazados.map(\.motivo), [])
+        XCTAssertEqual(r.aplicados, 4, "alta, firma, estudio y la visita de ese día"); XCTAssertEqual(r.repetidos, 2, "lo que el respaldo sí tenía"); XCTAssertEqual(r.conflictos, 0)
+        XCTAssertNotNil(s.aviso)
+
+        let otraVez = try await s.sincronizar()
+        XCTAssertEqual(otraVez.confirmados, 0)
+        let lista = try await real.pacientes(comunidad: comunidad).lista ?? []
+        XCTAssertEqual(lista.map(\.id).sorted(), [antes.id, despues.id].sorted())
+        let recuperada = try await real.paciente(id: despues.id)
+        XCTAssertEqual(recuperada?.estudios?.count, 1)
+        XCTAssertEqual(try valkey.manda("ZCARD", "paciente:\(despues.id):visitas"), "1")
+        XCTAssertEqual(try valkey.manda("ZCARD", "paciente:\(despues.id):consentimientos"), "1")
+        XCTAssertEqual(try valkey.manda("GET", "epoca"), nueva)
+    }
+}
+
+/// Lo mínimo del protocolo de Valkey para hacer de quien restaura el servidor.
+private final class ValkeyDePrueba {
+    private let entrada: InputStream, salida: OutputStream
+
+    init(_ destino: String) throws {
+        let partes = destino.split(separator: ":").map(String.init)
+        guard partes.count == 2, ["127.0.0.1", "localhost"].contains(partes[0]), let puerto = Int(partes[1]) else { throw URLError(.badURL) }
+        var i: InputStream?, o: OutputStream?
+        Stream.getStreamsToHost(withName: partes[0], port: puerto, inputStream: &i, outputStream: &o)
+        guard let i, let o else { throw URLError(.cannotConnectToHost) }
+        (entrada, salida) = (i, o); i.open(); o.open()
+    }
+
+    deinit { entrada.close(); salida.close() }
+
+    func manda(_ partes: String...) throws -> String? {
+        let datos = Array(("*\(partes.count)\r\n" + partes.map { "$\($0.utf8.count)\r\n\($0)\r\n" }.joined()).utf8)
+        guard salida.write(datos, maxLength: datos.count) == datos.count else { throw URLError(.cannotConnectToHost) }
+        let r = try linea()
+        switch r.first {
+        case "+", ":": return String(r.dropFirst())
+        case "$": return r == "$-1" ? nil : try linea()
+        default: throw NSError(domain: r, code: 1)
+        }
+    }
+
+    private func linea() throws -> String {
+        var bytes: [UInt8] = [], b: UInt8 = 0
+        while bytes.suffix(2) != [13, 10] {
+            guard entrada.read(&b, maxLength: 1) == 1 else { throw URLError(.networkConnectionLost) }
+            bytes.append(b)
+        }
+        return String(decoding: bytes.dropLast(2), as: UTF8.self)
+    }
 }
 
 
