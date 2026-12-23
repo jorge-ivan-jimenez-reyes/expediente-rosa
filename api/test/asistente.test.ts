@@ -3,6 +3,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { armar, interpretar, revisar, LIMITE_CONTEXTO, type Fuente } from '../src/asistente';
+import { comoRol } from './ayuda';
 
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_ASISTENTE ?? 'redis://localhost:6379/10';
 process.env.ASISTENTE_BIN = '/no/existe/asistente';
@@ -123,7 +124,8 @@ describe('revisar lo que redacta el modelo', () => {
 });
 
 describe('POST /api/asistente sin modelo', async () => {
-  const { default: app, valkey, cerrar } = await import('../src/index');
+  const { default: raiz, valkey, cerrar } = await import('../src/index');
+  const app = comoRol(raiz, valkey, 'coordinacion', 'Ana (coordinación)');
   const pid = randomUUID();
   beforeAll(async () => {
     expect(process.env.VALKEY_URL).toMatch(/\/10$/); // nunca borrar la DB de la demo

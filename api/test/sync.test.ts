@@ -2,11 +2,13 @@
 // de la demo (DB 0). Requiere `docker compose up valkey`.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { comoRol } from './ayuda';
 
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379/15';
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
 
-const { default: app, valkey, cerrar, DIAS_SEGUIMIENTO } = await import('../src/index');
+const { default: raiz, valkey, cerrar, DIAS_SEGUIMIENTO } = await import('../src/index');
+const app = comoRol(raiz, valkey, 'coordinacion');
 
 const DIA = 24 * 60 * 60 * 1000;
 const fechaHace = (dias: number) => new Date(Date.now() - dias * DIA).toISOString().slice(0, 10);

@@ -47,7 +47,7 @@ struct JornadaView: View {
             }
             .background(Tema.fondo)
             .navigationTitle("Jornada")
-            .toolbar { ToolbarItem(placement: .topBarLeading) { SelectorRol() } }
+            .toolbar { ToolbarItem(placement: .topBarLeading) { MenuCuenta() } }
             .sensoryFeedback(.success, trigger: exito)
         }
     }
@@ -252,39 +252,35 @@ struct JornadaView: View {
     }
 }
 
-/// Control de acceso explicado en una tarjeta. Tocar un rol lo elige (igual que el selector de arriba).
+/// Control de acceso explicado en una tarjeta. El rol sale de la cuenta con la que se entró;
+/// aquí solo se ve cuál es el tuyo y qué puede cada quien.
 struct QuienVeQue: View {
     @AppStorage("rol") private var rol: Rol = .enfermeria
     @AppStorage("nombre") private var nombre = ""
 
     var body: some View {
         Tarjeta(espacio: Tema.Espacio.xs) {
-            Text("Quién ve qué").font(.seccion).padding(.bottom, Tema.Espacio.xs)
-            CampoTexto(titulo: "Tu nombre (va en la bitácora)", texto: $nombre)
+            Text("Quién ve qué").font(.seccion)
+            Text("Entraste como \(nombre). Lo que registres va con tu nombre en la bitácora.")
+                .font(.nota).foregroundStyle(.secondary)
                 .padding(.bottom, Tema.Espacio.s)
             ForEach(Rol.allCases) { r in
-                Button {
-                    withAnimation(Tema.resorte) { rol = r }
-                } label: {
-                    HStack(alignment: .center, spacing: Tema.Espacio.m) {
-                        Image(systemName: r.icono).foregroundStyle(Tema.rosa).frame(width: 24)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(r.nombre).font(.cuerpo.weight(.semibold)).foregroundStyle(.primary)
-                            Text(r.permisos).font(.nota).foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                        if rol == r { Image(systemName: "checkmark").font(.nota.weight(.bold)).foregroundStyle(Tema.rosa) }
+                HStack(alignment: .center, spacing: Tema.Espacio.m) {
+                    Image(systemName: r.icono).foregroundStyle(Tema.rosa).frame(width: 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(r.nombre).font(.cuerpo.weight(.semibold))
+                        Text(r.permisos).font(.nota).foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, Tema.Espacio.s).padding(.vertical, Tema.Espacio.s)
-                    .frame(minHeight: Tema.toque)
-                    .background(rol == r ? Tema.rosaSuave : .clear, in: .rect(cornerRadius: Tema.Radio.campo))
-                    .contentShape(.rect)
+                    Spacer(minLength: 0)
+                    if rol == r { Text("Tú").font(.nota.weight(.bold)).foregroundStyle(Tema.rosa) }
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, Tema.Espacio.s).padding(.vertical, Tema.Espacio.s)
+                .frame(minHeight: Tema.toque)
+                .background(rol == r ? Tema.rosaSuave : .clear, in: .rect(cornerRadius: Tema.Radio.campo))
+                .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(rol == r ? .isSelected : [])
             }
         }
-        .sensoryFeedback(.selection, trigger: rol)
     }
 }
 

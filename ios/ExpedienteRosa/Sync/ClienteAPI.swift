@@ -8,6 +8,8 @@ enum ErrorSync: LocalizedError, Equatable {
     case respuestaIncompleta         // el servidor no confirmó todos los eventos del lote
     case enCurso                     // ya hay una sincronización corriendo
     case parInvalido                 // el par de duplicados no trae las dos pacientes
+    case sesionVencida               // 401: la sesión venció o la cuenta se dio de baja
+    case noEntro(String)             // usuario o contraseña equivocados, demasiados intentos…
 
     var errorDescription: String? {
         switch self {
@@ -17,6 +19,8 @@ enum ErrorSync: LocalizedError, Equatable {
         case .respuestaIncompleta: "El servidor no confirmó todos los registros; se reintenta después."
         case .enCurso: "Ya se está sincronizando."
         case .parInvalido: "El par de duplicados está incompleto."
+        case .sesionVencida: "La sesión ya no vale; vuelve a entrar. Tus registros siguen guardados en el teléfono."
+        case .noEntro(let m): m
         }
     }
 }
@@ -26,9 +30,34 @@ struct ClienteAPI: Sendable {
     var base: URL
     var sesion: URLSession
     var espera: TimeInterval
+    /// Token de la sesión (Llavero). Se lee en cada petición para tomar el más nuevo.
+    var token: @Sendable () -> String?
 
-    init(base: URL = Config.apiURL, sesion: URLSession = .shared, espera: TimeInterval = 30) {
-        self.base = base; self.sesion = sesion; self.espera = espera
+    init(base: URL = Config.apiURL, sesion: URLSession = .shared, espera: TimeInterval = 30,
+         token: @escaping @Sendable () -> String? = { Sesion.token }) {
+        self.base = base; self.sesion = sesion; self.espera = espera; self.token = token
+    }
+
+    // MARK: - Sesión
+
+    struct Entrada: Decodable, Sendable { var token: String; var cuenta: Cuenta }
+
+    /// POST /api/sesion. Errores con el texto del servidor, listo para mostrar.
+    func entrar(usuario: String, contrasena: String) async throws -> Entrada {
+        struct Cuerpo: Encodable { var usuario: String; var contrasena: String }
+        do {
+            return try await pedir(Entrada.self, ruta: "sesion", metodo: "POST", cuerpo: Cuerpo(usuario: usuario, contrasena: contrasena))
+        } catch ErrorSync.rechazado(_, let cuerpo) {
+            struct Mensaje: Decodable { var error: String }
+            let m = (try? JSONDecoder().decode(Mensaje.self, from: Data(cuerpo.utf8)))?.error
+            throw ErrorSync.noEntro(m ?? "No se pudo entrar. Inténtalo otra vez.")
+        }
+    }
+
+    /// DELETE /api/sesion. Si no hay señal no importa: el token se borra igual del teléfono.
+    func salir() async {
+        struct Ok: Decodable { var ok: Bool }
+        _ = try? await pedir(Ok.self, ruta: "sesion", metodo: "DELETE")
     }
 
     /// true si la API y Valkey contestan.
@@ -85,12 +114,13 @@ struct ClienteAPI: Sendable {
     }
 
     /// POST /api/conflictos/:id/resolver. Devuelve la versión nueva de la paciente si se aceptó.
+    /// Quién decidió lo pone el servidor, de la cuenta.
     @discardableResult
-    func resolverConflicto(id: String, aceptar: Bool, autor: String? = nil) async throws -> Int? {
-        struct Cuerpo: Encodable { var decision: String; var autor: String? }
+    func resolverConflicto(id: String, aceptar: Bool) async throws -> Int? {
+        struct Cuerpo: Encodable { var decision: String }
         struct Respuesta: Decodable { var ok: Bool; var version: Int? }
         let r = try await pedir(Respuesta.self, ruta: "conflictos/\(id)/resolver", metodo: "POST",
-                                cuerpo: Cuerpo(decision: aceptar ? "aceptar" : "rechazar", autor: autor))
+                                cuerpo: Cuerpo(decision: aceptar ? "aceptar" : "rechazar"))
         return r.version
     }
 
@@ -122,6 +152,7 @@ struct ClienteAPI: Sendable {
         if !consulta.isEmpty { url.append(queryItems: consulta) }
         var req = URLRequest(url: url, timeoutInterval: espera)
         req.httpMethod = metodo
+        if let t = token() { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
         if let cuerpo {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONEncoder().encode(cuerpo)
@@ -133,6 +164,8 @@ struct ClienteAPI: Sendable {
             throw ErrorSync.sinServidor(e.localizedDescription)
         }
         let codigo = (respuesta as? HTTPURLResponse)?.statusCode ?? 0
+        // 401 al entrar es contraseña mala; en cualquier otra ruta, la sesión ya no vale.
+        if codigo == 401 && !(ruta == "sesion" && metodo == "POST") { throw ErrorSync.sesionVencida }
         guard (200..<300).contains(codigo) else {
             throw ErrorSync.rechazado(codigo, String(decoding: datos.prefix(300), as: UTF8.self))
         }

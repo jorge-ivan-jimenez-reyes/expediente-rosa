@@ -5,6 +5,9 @@
 // Uso:  pnpm seed                         (API en http://localhost:8787/api)
 //       API_URL=https://otra/api pnpm seed
 //
+// Entra con una cuenta de coordinación: por defecto la de la demo (`pnpm usuario demo`);
+// en otro servidor, SEED_USUARIO y SEED_CONTRASENA.
+//
 // Es repetible: los IDs y las llaves son fijos, así que correrlo dos veces no duplica nada
 // (la segunda vez la API responde todo como «repetidos»).
 import { createHash } from 'node:crypto';
@@ -13,6 +16,17 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const API_URL = (process.env.API_URL ?? 'http://localhost:8787/api').replace(/\/$/, '');
+const login = await fetch(`${API_URL}/sesion`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ usuario: process.env.SEED_USUARIO ?? 'coordinacion', contrasena: process.env.SEED_CONTRASENA ?? 'demo-eira-2026' }),
+});
+if (!login.ok) {
+  console.error(`No se pudo entrar (${login.status}): ${await login.text()}. ¿Corriste «pnpm usuario demo»?`);
+  process.exit(1);
+}
+const { token } = (await login.json()) as { token: string };
+const conSesion = { authorization: `Bearer ${token}` };
 const archivo = process.env.SEED_ARCHIVO ? resolve(process.env.SEED_ARCHIVO) : resolve(dirname(fileURLToPath(import.meta.url)), '../../seed/pacientes.json');
 
 type EstudioSeed = { id: string; tipo: string; fecha: string; resultado: string; nota?: string; registradoPor: string };
@@ -60,7 +74,7 @@ for (const [comunidad, lista] of porComunidad) {
   const dispositivo = `seed-${String(lista[0].creadaPor)}`;
   const res = await fetch(`${API_URL}/sync`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...conSesion },
     body: JSON.stringify({ dispositivo, eventos }),
   });
   if (!res.ok) {
@@ -74,7 +88,7 @@ for (const [comunidad, lista] of porComunidad) {
 console.log(`Total: aplicados ${total.aplicados}, repetidos ${total.repetidos}, posibles duplicados ${total.posiblesDuplicados}`);
 
 // Revisa que los pares esperados estén en la cola de duplicados y que madre/hija no.
-const cola = (await (await fetch(`${API_URL}/duplicados`)).json()) as { a: { id: string } | null; b: { id: string } | null }[];
+const cola = (await (await fetch(`${API_URL}/duplicados`, { headers: conSesion })).json()) as { a: { id: string } | null; b: { id: string } | null }[];
 const enCola = new Set(cola.map((d) => [d.a?.id, d.b?.id].sort().join('|')));
 const grupos = new Map<string, string[]>();
 for (const p of pacientes) if (p._grupo) grupos.set(p._grupo, [...(grupos.get(p._grupo) ?? []), p.id]);

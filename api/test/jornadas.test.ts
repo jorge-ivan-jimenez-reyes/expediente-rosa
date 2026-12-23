@@ -2,10 +2,12 @@
 // Valkey real en la DB 12 (se limpia al empezar y al terminar).
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { comoRol } from './ayuda';
 
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_JORNADAS ?? 'redis://localhost:6379/12';
 
-const { default: app, valkey, cerrar } = await import('../src/index');
+const { default: raiz, valkey, cerrar } = await import('../src/index');
+const app = comoRol(raiz, valkey, 'coordinacion', 'Coord Prueba');
 
 const DIA = 24 * 60 * 60 * 1000;
 const hoyCDMX = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' }).format(new Date());
@@ -38,7 +40,6 @@ describe('jornadas programadas', () => {
     expect((await json('POST', '/api/jornadas', { comunidad: 'X', estado: 'Oaxaca', fecha: '2026-02-30', autor: 'a' })).status).toBe(400);
     expect((await json('POST', '/api/jornadas', { comunidad: 'X', estado: 'Oaxaca', fecha: '25/11/2026', autor: 'a' })).status).toBe(400);
     expect((await json('POST', '/api/jornadas', { comunidad: '', estado: 'Oaxaca', fecha: hoy, autor: 'a' })).status).toBe(400);
-    expect((await json('POST', '/api/jornadas', { comunidad: 'X', estado: 'Oaxaca', fecha: hoy })).status).toBe(400);
     expect((await app.request('/api/jornadas?dias=0')).status).toBe(400);
   });
 
@@ -97,7 +98,7 @@ describe('jornadas programadas', () => {
     expect((await get(`/api/jornadas?desde=${masDias(hoy, 5)}&dias=14`)).map((x: any) => x.id)).toEqual([ids.lejos]);
   });
 
-  it('cancela con autor en query o body; 404 si no existe', async () => {
+  it('cancela y firma con la cuenta, aunque el cliente mande otro autor; 404 si no existe', async () => {
     expect((await json('DELETE', `/api/jornadas/${ids.lejos}?autor=Coord%20Query`)).status).toBe(200);
     expect((await json('DELETE', `/api/jornadas/${ids.cerca}`, { autor: 'Coord Body' })).status).toBe(200);
     expect((await json('DELETE', `/api/jornadas/${ids.cerca}`, { autor: 'Coord Body' })).status).toBe(404);
@@ -105,8 +106,8 @@ describe('jornadas programadas', () => {
     expect(await valkey.exists(`jornada:${ids.cerca}`)).toBe(0);
     const canc = (await get('/api/bitacora?limite=10')).filter((f: any) => f.tipo === 'jornada-cancelada');
     expect(canc.map((f: any) => [f.autor, f.jornadaId, f.comunidad])).toEqual([
-      ['Coord Body', ids.cerca, 'San Martín Peras'],
-      ['Coord Query', ids.lejos, 'Metlatónoc'],
+      ['Coord Prueba', ids.cerca, 'San Martín Peras'],
+      ['Coord Prueba', ids.lejos, 'Metlatónoc'],
     ]);
   });
 });

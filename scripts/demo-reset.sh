@@ -23,7 +23,8 @@ fi
 for _ in $(seq 1 40); do curl -sf "$API/salud" >/dev/null && break; sleep 0.5; done
 curl -sf "$API/salud" >/dev/null || { echo "La API no respondió; revisa /tmp/eira-api.log"; exit 1; }
 
-echo "3/5 Cargando las pacientes ficticias"
+echo "3/5 Cuentas de la demo (contraseña demo-eira-2026) y pacientes ficticias"
+(cd api && npx tsx scripts/usuario.ts demo >/dev/null)
 # Por defecto, el ejemplo mínimo de la demo (Eulalia 2025 + Petra 2026). Con SEED=completo, las 40 pacientes.
 if [[ "${SEED:-minimo}" == "completo" ]]; then
   (cd api && API_URL="$API" npx tsx scripts/seed.ts >/dev/null)
@@ -44,5 +45,6 @@ else
   echo "5/5 (app sin tocar; usa --app para reinstalarla)"
 fi
 
-curl -s "$API/resumen" | python3 -c "import json,sys;d=json.load(sys.stdin);print('Listo:',d['personasUnicas'],'personas,',d['estudios']['total'],'estudios,',d['pendientesPatologia'],'papanicolaous en laboratorio')"
-curl -s "$API/jornadas" | python3 -c "import json,sys;[print('  jornada',j['fecha'],j['comunidad'],'·',j['pacientesPrevias'],'pacientes') for j in json.load(sys.stdin)]"
+TOKEN=$(curl -sf -X POST -H 'content-type: application/json' -d '{"usuario":"coordinacion","contrasena":"demo-eira-2026"}' "$API/sesion" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
+curl -s -H "authorization: Bearer $TOKEN" "$API/resumen" | python3 -c "import json,sys;d=json.load(sys.stdin);print('Listo:',d['personasUnicas'],'personas,',d['estudios']['total'],'estudios,',d['pendientesPatologia'],'papanicolaous en laboratorio')"
+curl -s -H "authorization: Bearer $TOKEN" "$API/jornadas" | python3 -c "import json,sys;[print('  jornada',j['fecha'],j['comunidad'],'·',j['pacientesPrevias'],'pacientes') for j in json.load(sys.stdin)]"
