@@ -7,19 +7,17 @@
 // Visitas, firmas, estudios, avisos, separaciones y conflictos pasan por la API de verdad, en este mismo proceso.
 // Las altas se escriben directo: buscarle parecidas a cada una de 60,000 tomaría horas y llenaría la cola de
 // homónimas. `--comprobar` escribe las mismas pacientes por los dos caminos y compara la base completa.
-// Solo escribe en una base vacía.
+// Solo escribe en una base sin ninguna llave, y lo comprueba antes de crear cuentas o cualquier otra cosa. Las
+// contraseñas y la CLAVE_DATOS nacen al azar en cada corrida (ver banco.ts).
+//
+//   … pnpm carga:generar --bitacora-hoy    (a una base ya generada le pone toda la bitácora con fecha de hoy)
+// La bitácora queda repartida en los tres años, como en una organización de verdad. El asistente lee completo lo
+// del día, así que su peor caso es otro: el que deja --bitacora-hoy.
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type Valkey from 'iovalkey';
-
-// Ficticia y pública: los datos también. Sin llave, lo guardado pesaría menos que en producción.
-export const CLAVE_CARGA = createHash('sha256').update('datos ficticios de la prueba de carga').digest('base64');
-export const CONTRASENA_CARGA = 'carga-ficticia-2026';
-export const CUENTAS = [
-  { login: 'carga-enf', rol: 'enfermeria', nombre: 'Enfermera de carga' }, { login: 'carga-med', rol: 'medico', nombre: 'Médico de carga' },
-  { login: 'carga-coord', rol: 'coordinacion', nombre: 'Coordinación de carga' }, { login: 'carga-pat', rol: 'patologia', nombre: 'Patología de carga' },
-] as const;
+import Valkey from 'iovalkey';
+import { apartarVacia, CUENTAS, crearCuentas, exigirDePrueba, MARCA, opcion, type Ev, type Marca } from './banco';
 
 /** mulberry32: la misma semilla da los mismos datos. */
 export function azar(semilla: number) {
@@ -49,7 +47,6 @@ const NOMBRES: [string, number][] = [
 ];
 const ESTADOS = ['Oaxaca', 'Jalisco', 'Puebla', 'Veracruz', 'Chiapas', 'Guerrero'];
 
-export type Ev = { llave: string; tipo: string } & Record<string, any>;
 export type Ficha = Record<string, any> & { id: string; comunidad: string; creada: string };
 
 export function fabrica(semilla: number, total: number, texto = { version: 'ejemplo-1', huellaTexto: 'a'.repeat(64) }) {
@@ -144,20 +141,25 @@ async function escribirAltas(valkey: Valkey, altas: { llave: string; p: Ficha }[
 }
 
 /** La API de este proceso, con la base y la llave de la prueba. */
-export async function abrir(url: string) {
-  Object.assign(process.env, { NODE_ENV: 'test', VALKEY_URL: url, CLAVE_DATOS: CLAVE_CARGA, ASISTENTE_BIN: '/no-existe', ORGANIZACION: 'ejemplo' });
+export async function abrir(url: string, { clave }: Marca) {
+  Object.assign(process.env, { NODE_ENV: 'test', VALKEY_URL: url, CLAVE_DATOS: clave, ASISTENTE_BIN: '/no-existe', ORGANIZACION: 'ejemplo' });
   const api = await import('../src/index');
-  const { crearUsuario, entrar } = await import('../src/sesion');
-  const tokens = {} as Record<(typeof CUENTAS)[number]['rol'], string>;
-  for (const c of CUENTAS) {
-    await crearUsuario(api.valkey, { ...c, contrasena: CONTRASENA_CARGA });
-    const r = await entrar(api.valkey, c.login, CONTRASENA_CARGA, 'carga');
+  const { entrar } = await import('../src/sesion');
+  const tokens = {} as Record<(typeof CUENTAS)[number]['rol'], string>, cuentas = await crearCuentas(api.valkey);
+  for (const { rol } of CUENTAS) {
+    const r = await entrar(api.valkey, cuentas[rol].usuario, cuentas[rol].contrasena, 'carga');
     if (!r.ok) throw new Error('no se pudo entrar');
-    tokens[c.rol] = r.token;
+    tokens[rol] = r.token;
   }
   const pedir = async (rol: keyof typeof tokens, ruta: string, cuerpo?: unknown) => {
     const x = await api.default.request(`/api${ruta}`, { method: cuerpo ? 'POST' : 'GET', headers: { 'content-type': 'application/json', authorization: `Bearer ${tokens[rol]}` }, body: cuerpo ? JSON.stringify(cuerpo) : undefined });
     return { status: x.status, datos: await x.json() as any };
+  };
+  /** Lo que aquí se manda siempre es válido: si algo no se guardó, la base no tiene lo que se anuncia. */
+  const hacer = async (...a: Parameters<typeof pedir>) => {
+    const { status, datos } = await pedir(...a);
+    if (status !== 200 && status !== 201) throw new Error(`${a[1].replace(/[0-9a-f]{8}-[0-9a-f-]+/, ':id')} contestó ${status}: ${JSON.stringify(datos).slice(0, 300)}`);
+    return datos;
   };
   const subir = async (eventos: Ev[], rol: 'medico' | 'enfermeria' | 'coordinacion' = 'medico') => {
     const { status, datos } = await pedir(rol, '/sync', { protocolo: 1, dispositivo: 'carga', eventos });
@@ -165,7 +167,7 @@ export async function abrir(url: string) {
     if (malos.length) throw new Error(`/sync ${status}: ${JSON.stringify(malos[0])}`);
     return datos.resultados as { estado: string; conflictoId?: string }[];
   };
-  return { ...api, tokens, pedir, subir };
+  return { ...api, tokens, pedir, hacer, subir };
 }
 
 /** `n` a la vez; con más, las latencias se suman en vez de ganar tiempo. */
@@ -175,18 +177,44 @@ export async function enParalelo<T>(n: number, xs: T[], fn: (x: T, i: number) =>
 }
 export const trozos = <T>(xs: T[], n: number) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, (i + 1) * n));
 
+/** Vuelve a escribir la bitácora con otra fecha en cada renglón, en orden. Ninguno se pierde ni cambia de contenido. */
+export async function fecharBitacora(valkey: Valkey, cuando: (campos: Record<string, string>) => number) {
+  const filas: [cuando: number, id: string][] = [];
+  for (let desde = '-'; ;) {
+    const lote = (await valkey.xrange('eventos', desde, '+', 'COUNT', 5000)) as [string, string[]][];
+    for (const [id, c] of lote) filas.push([Math.floor(cuando(Object.fromEntries(Array.from({ length: c.length / 2 }, (_, i) => [c[2 * i], c[2 * i + 1]])))), id]);
+    if (lote.length < 5000) break;
+    desde = `(${lote[lote.length - 1][0]}`;
+  }
+  filas.sort((a, b) => a[0] - b[0]);
+  await valkey.del('eventos:otra-fecha');
+  let ms = 0, n = 0;
+  for (const lote of trozos(filas, 1000)) {
+    const leer = valkey.pipeline(), escribir = valkey.pipeline();
+    for (const [, id] of lote) leer.xrange('eventos', id, id);
+    const leidas = await leer.exec(); sinError(leidas);
+    lote.forEach(([t], i) => { n = t === ms ? n + 1 : 0; ms = t; escribir.xadd('eventos:otra-fecha', `${t}-${n}`, ...(leidas![i][1] as [string, string[]][])[0][1]); });
+    sinError(await escribir.exec());
+  }
+  if (await valkey.xlen('eventos:otra-fecha') !== filas.length) throw new Error('la bitácora no quedó completa');
+  await valkey.rename('eventos:otra-fecha', 'eventos');
+  return filas.length;
+}
+
 export async function generar(o: { url: string; pacientes?: number; semilla?: number; avisar?: (texto: string) => void }) {
   const { pacientes: total = 60000, semilla = 1, avisar = () => {} } = o, escala = total / 60000;
-  const api = await abrir(o.url), { valkey } = api, { version, parrafos } = api.ORGANIZACION.consentimiento;
+  const previa = new Valkey(o.url), marca = await apartarVacia(previa).finally(() => previa.disconnect());
+  const api = await abrir(o.url, marca), { valkey } = api, { version, parrafos } = api.ORGANIZACION.consentimiento;
   const f = fabrica(semilla, total, { version, huellaTexto: createHash('sha256').update(parrafos.join('\n')).digest('hex') });
-  if (await valkey.exists('pacientes')) throw new Error('esa base ya tiene pacientes: usa una vacía');
+  // Cuándo se habría mandado cada evento, por su llave: de ahí salen las marcas que siguen vivas y la fecha de la bitácora.
+  const enviado = new Map<string, number>();
   const t0 = performance.now(), paso = (texto: string) => avisar(`${((performance.now() - t0) / 1000).toFixed(0).padStart(5)} s  ${texto}`);
 
   // De más viejas a más nuevas, y al final las gemelas: cada una hace un par con la suya.
   const gemelas = Math.round(1000 * escala), fichas = Array.from({ length: total - gemelas }, (_, i) => f.ficha(i / total));
   const pares = Array.from({ length: gemelas }, () => { const a = f.uno(fichas); return { a, b: f.gemela(a) }; });
   const todas = [...fichas, ...pares.map((x) => x.b)];
-  await enParalelo(4, trozos(todas, 500), (lote) => escribirAltas(valkey, lote.map((p) => ({ llave: f.uuid(), p }))));
+  await enParalelo(4, trozos(todas, 500), (lote) => escribirAltas(valkey, lote.map((p) => { const llave = f.uuid(); enviado.set(llave, Date.parse(p.creada)); return { llave, p }; })));
   const { comparar } = await import('../src/coincidencias');
   await enParalelo(20, pares, async ({ a, b }) => {
     const c = comparar(b as any, a as any), llave = `duplicado:${[a.id, b.id].sort().join('|')}`;
@@ -200,21 +228,25 @@ export async function generar(o: { url: string; pacientes?: number; semilla?: nu
     return [...f.visita(p, t, i % 6 === 1 ? 2 : 1, true), ...(vuelve ? f.visita(p, Math.min(f.FIN, t + 380 * 864e5), 1, false) : [])];
   }), 60).map((x) => x.flat());
   await enParalelo(24, lotes, (lote) => api.subir(lote));
-  const eventos = lotes.flat();
+  const eventos = lotes.flat(), fechaDe = (e: Ev) => Date.parse(e.visita?.fecha ?? e.consentimiento?.aceptado ?? e.estudio?.fecha);
+  const deEstudio = new Map<string, number>();
+  for (const e of eventos) { enviado.set(e.llave, fechaDe(e)); if (e.estudio) deEstudio.set(e.estudio.id, fechaDe(e)); }
   paso(`${eventos.length} eventos por /sync`);
 
   // Lo de hace más de un mes ya se avisó o se atendió; de cada cien, dos se quedaron olvidados.
   const viejo = new Date(f.FIN - 30 * 864e5).toISOString().slice(0, 10);
   const viejos = eventos.filter((e) => e.tipo === 'estudio' && e.estudio.fecha < viejo && f.r() < 0.98).map((e) => e.estudio.id as string);
-  await enParalelo(48, viejos, async (id) => { await api.pedir('enfermeria', `/estudios/${id}/avisado`, {}); });
-  const pendientes = new Set(await valkey.zrange('seguimiento', 0, -1));
-  await enParalelo(48, viejos.filter((id) => pendientes.has(id)), async (id) => { await api.pedir('medico', `/seguimiento/${id}/atendido`, {}); });
-  paso(`${viejos.length} estudios avisados`);
+  await enParalelo(48, viejos, (id) => api.hacer('enfermeria', `/estudios/${id}/avisado`, {}));
+  // Se atiende como en el panel: con la paciente y el plazo que se vieron en la lista.
+  const enLista = new Map((await api.hacer('medico', '/seguimiento') as any[]).map((x) => [x.estudioId as string, { pacienteId: x.paciente.id, fechaLimite: x.fechaLimite }]));
+  const porAtender = viejos.filter((id) => enLista.has(id));
+  await enParalelo(48, porAtender, (id) => api.hacer('medico', `/seguimiento/${id}/atendido`, enLista.get(id)));
+  paso(`${viejos.length} estudios avisados y ${porAtender.length} atendidos`);
 
   // Tres mil separaciones ya decididas y los 500 conflictos: mitad correcciones, mitad registros.
   await enParalelo(24, Array.from({ length: Math.round(3000 * escala) }), async () => {
     const a = f.uno(fichas), b = f.uno(fichas);
-    if (a !== b) await api.pedir('coordinacion', '/duplicados/resolver', { a: a.id, b: b.id, decision: 'separar' });
+    if (a !== b) await api.hacer('coordinacion', '/duplicados/resolver', { a: a.id, b: b.id, decision: 'separar' });
   });
   const estudios = eventos.filter((e) => e.tipo === 'estudio' || e.tipo === 'consentimiento');
   const choques = Array.from({ length: Math.round(500 * escala) }, (_, i): Ev => {
@@ -223,29 +255,26 @@ export async function generar(o: { url: string; pacientes?: number; semilla?: nu
     return e.tipo === 'estudio' ? f.ev('estudio', { estudio: { ...e.estudio, nota: 'otra nota' } }) : f.ev('consentimiento', { consentimiento: { ...e.consentimiento, firma: f.firma() } });
   });
   for (const lote of trozos(choques, 50)) await api.subir(lote);
-  for (let i = 0; i < 20; i++) await api.pedir('coordinacion', '/jornadas', { comunidad: f.COMUNIDADES[i].nombre, estado: f.COMUNIDADES[i].estado, fecha: new Date(Date.now() + (i + 1) * 864e5).toISOString().slice(0, 10) });
+  for (let i = 0; i < 20; i++) await api.hacer('coordinacion', '/jornadas', { comunidad: f.COMUNIDADES[i].nombre, estado: f.COMUNIDADES[i].estado, fecha: new Date(Date.now() + (i + 1) * 864e5).toISOString().slice(0, 10) });
 
-  // Las marcas de envío duran 30 días: en una base de tres años solo quedan las del último mes.
-  const altasViejas = new Set(todas.filter((p) => p.creada < viejo).map((p) => p.id));
-  const marcas = eventos.filter((e) => altasViejas.has(e.visita?.pacienteId ?? e.estudio?.pacienteId ?? e.consentimiento?.pacienteId)).map((e) => `sync:envio:${e.llave}`);
-  for (const t of trozos(marcas, 1000)) await valkey.unlink(...t);
-  for (let c = '0', n = 0; n === 0 || c !== '0'; n++) { // las de las altas, cuya llave no se guardó
-    const [sigue, filas] = await valkey.scan(c, 'MATCH', 'sync:envio:*', 'COUNT', 2000);
-    c = sigue;
-    const p = valkey.pipeline(); for (const k of filas) if (!marcas.length || parseInt(k.slice(-2), 16) % 32) p.unlink(k); await p.exec();
-  }
-  paso('marcas de más de 30 días borradas');
-  // Todo se acaba de escribir, pero no es el trabajo de hoy: el asistente lee completo lo del día.
-  for (let desde = '-'; ;) {
-    const filas = (await valkey.xrange('eventos', desde, '+', 'COUNT', 2000)) as [string, string[]][], p = valkey.pipeline();
-    for (const [id, c] of filas) { const [ms, n] = id.split('-'); p.xadd('eventos:ayer', `${Number(ms) - 2 * 864e5}-${n}`, ...c); }
+  // Las marcas de envío duran 30 días desde que se mandó cada evento: en una base de tres años quedan las del último mes,
+  // cada una con lo que le falta. Las de `choques` se acaban de mandar.
+  const MES = 30 * 864e5;
+  let marcas = 0;
+  for (const t of trozos([...enviado], 2000)) {
+    const p = valkey.pipeline();
+    for (const [llave, cuando] of t) { const queda = cuando + MES - f.FIN; if (queda <= 0) p.unlink(`sync:envio:${llave}`); else { marcas++; p.expire(`sync:envio:${llave}`, Math.max(3600, Math.round(queda / 1000))); } }
     sinError(await p.exec());
-    if (filas.length < 2000) break;
-    desde = `(${filas[filas.length - 1][0]}`;
   }
-  await valkey.rename('eventos:ayer', 'eventos');
-  paso('bitácora con fecha de antier');
-  const res = { pacientes: todas.length, eventos: eventos.length, estudios: eventos.filter((e) => e.tipo === 'estudio').length, pares: await valkey.zcard('duplicados'), conflictos: await valkey.zcard('conflictos'), seguimiento: await valkey.zcard('seguimiento'), patologia: await valkey.zcard('patologia:pendientes'), decisiones: await valkey.xlen('decisiones'), bitacora: await valkey.xlen('eventos'), llaves: await valkey.dbsize() };
+  paso(`${marcas} marcas de los últimos 30 días`);
+  // Todo se acaba de escribir, pero no es el trabajo de hoy: cada renglón toma la fecha de lo que cuenta.
+  await fecharBitacora(valkey, (c) => {
+    const cuando = enviado.get(c.llave) ?? (deEstudio.has(c.estudioId) ? deEstudio.get(c.estudioId)! + (c.tipo === 'avisado' ? 5 : 8) * 864e5 : f.INICIO + f.r() * (f.FIN - f.INICIO));
+    return Math.min(f.FIN, cuando);
+  });
+  paso('bitácora repartida en los tres años');
+  const res = { pacientes: todas.length, eventos: eventos.length, estudios: eventos.filter((e) => e.tipo === 'estudio').length, pares: await valkey.zcard('duplicados'), conflictos: await valkey.zcard('conflictos'), seguimiento: await valkey.zcard('seguimiento'), patologia: await valkey.zcard('patologia:pendientes'), decisiones: await valkey.xlen('decisiones'), bitacora: await valkey.xlen('eventos'), marcas, llaves: await valkey.dbsize() };
+  await valkey.hset(MARCA, { lista: '1', pacientes: todas.length, semilla }); // hasta aquí, nadie mide ni tumba esta base
   await api.cerrar();
   return res;
 }
@@ -253,18 +282,19 @@ export async function generar(o: { url: string; pacientes?: number; semilla?: nu
 /** Las mismas altas, directo y por la API, en dos bases vacías; se comparan completas. */
 async function comprobar(url: string, cuantas = 300) {
   const base = new URL(url), [directa, porApi] = ['14', '15'].map((n) => { base.pathname = n; return base.href; });
-  const { default: Cliente } = await import('iovalkey');
-  const uno = new Cliente(directa), otro = new Cliente(porApi);
-  if (await uno.dbsize() || await otro.dbsize()) throw new Error('--comprobar usa las bases 14 y 15, y alguna no está vacía');
+  const uno = new Valkey(directa), otro = new Valkey(porApi);
+  let mias = false;
   try {
-    const api = await abrir(porApi), f = fabrica(9, cuantas), altas = Array.from({ length: cuantas }, (_, i) => ({ llave: f.uuid(), p: f.ficha(i / cuantas) }));
+    if (await uno.dbsize() || await otro.dbsize()) throw new Error('--comprobar usa las bases 14 y 15, y alguna no está vacía');
+    const marca = await apartarVacia(uno); await apartarVacia(otro, marca.clave); mias = true;
+    const api = await abrir(porApi, marca), f = fabrica(9, cuantas), altas = Array.from({ length: cuantas }, (_, i) => ({ llave: f.uuid(), p: f.ficha(i / cuantas) }));
     await escribirAltas(uno, altas);
     for (const lote of trozos(altas, 100)) await api.subir(lote.map(({ llave, p }) => ({ llave, tipo: 'alta', paciente: p })), 'coordinacion');
     const { descifrar } = await import('../src/cifrado');
     const foto = async (v: Valkey) => {
       const out: Record<string, string> = {};
       for (const k of (await v.keys('*')).sort()) {
-        if (/^(usuario|sesion|dispositivo|limite|curso|duplicado|duplicados)(:|$)|^epoca$/.test(k)) continue;
+        if (/^(banco|usuario|sesion|dispositivo|limite|curso|duplicado|duplicados)(:|$)|^epoca$/.test(k)) continue;
         const t = await v.type(k);
         out[k] = JSON.stringify(t === 'string' ? await v.get(k) : t === 'set' ? (await v.smembers(k)).sort()
           : t === 'stream' ? ((await v.xrange(k, '-', '+')) as [string, string[]][]).map(([, c]) => Array.from({ length: c.length / 2 }, (_, i) => `${c[2 * i]}=${c[2 * i + 1]}`).sort().join(' ')).sort()
@@ -278,14 +308,18 @@ async function comprobar(url: string, cuantas = 300) {
     for (const k of distintas.slice(0, 3)) console.log(k, '\n  directa', a[k]?.slice(0, 400), '\n  API    ', b[k]?.slice(0, 400));
     process.exitCode = distintas.length ? 1 : 0;
     await api.cerrar();
-  } finally { await uno.flushdb(); await otro.flushdb(); await uno.quit(); await otro.quit(); }
+  } finally { if (mias) { await uno.flushdb(); await otro.flushdb(); } await uno.quit(); await otro.quit(); }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const arg = (n: string) => { const i = process.argv.indexOf(`--${n}`); return i < 0 ? undefined : process.argv[i + 1]; };
   const url = process.env.VALKEY_URL;
   if (!url) { console.error('Falta VALKEY_URL: la base que se va a llenar.'); process.exit(2); }
-  if (process.argv.includes('--comprobar')) await comprobar(url);
-  else console.log(JSON.stringify(await generar({ url, pacientes: Number(arg('pacientes') ?? 60000), semilla: Number(arg('semilla') ?? 1), avisar: console.error }), null, 2));
+  try {
+    if (process.argv.includes('--comprobar')) await comprobar(url);
+    else if (process.argv.includes('--bitacora-hoy')) {
+      const db = new Valkey(url);
+      try { await exigirDePrueba(db, { lista: true }); const ahora = Date.now(); console.log(JSON.stringify({ bitacoraConFechaDeHoy: await fecharBitacora(db, () => ahora) })); } finally { db.disconnect(); }
+    } else console.log(JSON.stringify(await generar({ url, pacientes: Number(opcion('pacientes') ?? 60000), semilla: Number(opcion('semilla') ?? 1), avisar: console.error }), null, 2));
+  } catch (e) { console.error(`NO TERMINÓ: ${(e as Error).message}`); process.exit(1); }
   process.exit();
 }

@@ -1,5 +1,6 @@
 // Cuánta memoria ocupa cada tipo de llave y si la base cabe en el `maxmemory` de despliegue/valkey.conf.
 //   VALKEY_URL=redis://127.0.0.1:6418 pnpm carga:memoria
+// Solo lee. La cuenta es lineal, con lo que ocupa hoy cada paciente: firmas, reintentos y bitácora crecen por su lado.
 import { readFileSync } from 'node:fs';
 import Valkey from 'iovalkey';
 
@@ -25,4 +26,6 @@ for (const [f, { n, bytes }] of [...por].sort((a, b) => b[1].bytes - a[1].bytes)
 const [, cifra, unidad] = /^maxmemory (\d+)(mb|gb)/m.exec(readFileSync(new URL('../../despliegue/valkey.conf', import.meta.url), 'utf8'))!;
 const tope = Number(cifra) * (unidad === 'gb' ? 1024 : 1);
 console.log(`\nTotal ${(usada / MB).toFixed(0)} MB (RSS ${(dato('used_memory_rss') / MB).toFixed(0)}) · ${pacientes} pacientes, ${Math.round(usada / pacientes)} B cada una · tope de producción ${tope} MB: ${usada / MB < tope ? `cabe, al ${Math.round((usada / MB / tope) * 100)}%` : 'NO CABE'}`);
+// El tope no es la meta: al pasar del 75% ya hay que hacer algo (docs/despliegue.md).
+for (const mb of new Set([tope, 1024])) console.log(`Con maxmemory ${mb} MB: ${Math.floor((mb * MB * 0.75) / (usada / pacientes)).toLocaleString('es-MX')} pacientes al 75%, ${Math.floor((mb * MB) / (usada / pacientes)).toLocaleString('es-MX')} con la memoria agotada`);
 await db.quit();
