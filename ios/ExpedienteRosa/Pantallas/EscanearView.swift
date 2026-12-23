@@ -64,8 +64,16 @@ struct EscanearView: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cerrar") { cerrar() } } }
             .safeAreaInset(edge: .bottom) {
                 if let p = hoja?.paciente {
-                    BotonPrincipal(titulo: "Buscar paciente", icono: "magnifyingglass") { alConfirmar(p) }
-                        .padding(.horizontal, Tema.Espacio.l).padding(.bottom, Tema.Espacio.s)
+                    VStack(alignment: .leading, spacing: Tema.Espacio.s) {
+                        if let falta = hoja?.noSeGuarda {
+                            Label(falta, systemImage: "exclamationmark.triangle.fill")
+                                .font(.nota).foregroundStyle(Tema.ambar)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        BotonPrincipal(titulo: "Buscar paciente", icono: "magnifyingglass") { alConfirmar(p) }
+                    }
+                    .padding(.horizontal, Tema.Espacio.l).padding(.vertical, Tema.Espacio.s)
+                    .background(.bar)
                 }
             }
             .onChange(of: foto) { _, nueva in Task { await cargar(nueva) } }

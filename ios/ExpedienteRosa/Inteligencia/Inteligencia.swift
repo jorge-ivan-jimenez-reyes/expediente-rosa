@@ -14,6 +14,17 @@ struct HojaLeida: Sendable, Hashable {
     var estudios: [EstudioDeHoja]
     /// true si los datos de la paciente los separó Foundation Models.
     var conModelo = false
+
+    /// Lo que se leyó y no pasa al expediente. Se dice antes de seguir.
+    var noSeGuarda: String? {
+        var partes: [String] = []
+        if !estudios.isEmpty {
+            partes.append((estudios.count == 1 ? "No se va a guardar el estudio de esta hoja." : "No se van a guardar los \(estudios.count) estudios de esta hoja.")
+                          + " Conserva el papel y avísale al médico para que los registre.")
+        }
+        if paciente?.nacimiento != nil { partes.append("De la fecha de nacimiento solo pasa la edad: si es nueva, escríbela en el alta.") }
+        return partes.isEmpty ? nil : partes.joined(separator: "\n")
+    }
 }
 
 enum ErrorInteligencia: Error, LocalizedError {
