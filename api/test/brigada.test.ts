@@ -143,7 +143,7 @@ describe('CLAVE_DATOS equivocada', () => {
   it.each([['otra llave', randomBytes(32).toString('base64')], ['sin llave', undefined]])('%s: ninguna ruta pierde la nota ni el consentimiento', async (_n, mala) => {
     const [a, b] = ['Irene', 'Olga'].map((nombre) => paciente({ nombre, apellidoPaterno: 'Luna' }));
     const conNota = (pid: string, etapa: string) => estudio(pid, { etapa, nota: `nota de ${etapa}` });
-    const porAvisar = conNota(a.id, 'interpretado'), porInterpretar = conNota(a.id, 'en-laboratorio'), otro = conNota(a.id, 'en-laboratorio'), deOlga = conNota(b.id, 'tomado');
+    const porAvisar = { ...conNota(a.id, 'interpretado'), resultado: 'normal' }, porInterpretar = conNota(a.id, 'en-laboratorio'), otro = conNota(a.id, 'en-laboratorio'), deOlga = conNota(b.id, 'tomado');
     const cambio = (comunidad: string) => ({ llave: randomUUID(), tipo: 'actualizacion', actualizacion: { pacienteId: a.id, campos: { comunidad }, versionBase: 1, autor: 'enf-1' } });
     await sync([alta(a), alta(b), est(porAvisar), est(porInterpretar), est(otro), est(deOlga), cambio('Uno'), cambio('Dos')]);
 
