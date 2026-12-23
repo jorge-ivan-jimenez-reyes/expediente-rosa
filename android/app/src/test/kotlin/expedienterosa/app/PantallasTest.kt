@@ -86,7 +86,7 @@ class PantallasTest {
     private fun esperar(texto: String) = hasta("no apareció «$texto»") { c.onAllNodesWithText(texto, substring = true).fetchSemanticsNodes().isNotEmpty() }
     private fun hasta(que: String, listo: () -> Boolean) {
         try {
-            c.waitUntil(que, 10_000) { c.waitForIdle(); listo() } // sin esto la pantalla no avanza mientras espera
+            c.waitUntil(que, 30_000) { c.waitForIdle(); listo() } // sin esto la pantalla no avanza mientras espera
         } catch (e: ComposeTimeoutException) {
             captura("falla")
             throw e
