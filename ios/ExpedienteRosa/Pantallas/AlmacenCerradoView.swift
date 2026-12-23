@@ -44,3 +44,35 @@ struct AlmacenCerradoView: View {
         .sensoryFeedback(.error, trigger: intentos)
     }
 }
+
+/// Lo guardado abre, pero no se pudo pedir que quede cifrado con el teléfono bloqueado. Se dice antes de capturar.
+struct SinProteccionView: View {
+    var falla: String
+    var reintentar: () -> Void
+    var seguir: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Tema.Espacio.l) {
+                Image(systemName: "lock.open.trianglebadge.exclamationmark")
+                    .font(.largeTitle).foregroundStyle(Tema.rojo)
+                    .accessibilityHidden(true)
+                Text("Este teléfono no pudo proteger lo guardado").font(.largeTitle.bold())
+                Text("Si alguien lo toma bloqueado, podría leer los datos de las pacientes.").font(.cuerpo)
+                Tarjeta {
+                    Label("Usa otro teléfono si puedes y avisa a coordinación.", systemImage: "phone")
+                    Label("No borres la app: se borraría lo que falta mandar.", systemImage: "trash.slash")
+                }
+                .font(.cuerpo)
+                Text(falla).font(.nota.monospaced()).foregroundStyle(Tema.secundario)
+                Button("Seguir en este teléfono", action: seguir).font(.cuerpo).frame(minHeight: Tema.toque).tint(Tema.rosa)
+            }
+            .padding(Tema.Espacio.l)
+        }
+        .anchoLegible()
+        .safeAreaInset(edge: .bottom) {
+            BotonPrincipal(titulo: "Intentar otra vez", icono: "arrow.clockwise", accion: reintentar)
+                .padding(.horizontal, Tema.Espacio.l).padding(.bottom, Tema.Espacio.s)
+        }
+    }
+}

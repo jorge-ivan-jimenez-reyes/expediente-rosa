@@ -30,14 +30,21 @@ final class Almacen {
     private(set) var falla: String?
     private let url: URL
 
-    init(url: URL = ModelConfiguration().url) {
-        self.url = url
+    /// Por qué no se pudo asegurar que lo guardado quede cifrado con el teléfono bloqueado. nil si se pudo.
+    private(set) var sinProteccion: String?
+    private let cifrar: (_ ruta: String) throws -> Void
+
+    init(url: URL = ModelConfiguration().url, cifrar: @escaping (_ ruta: String) throws -> Void = Almacen.cifrar) {
+        self.url = url; self.cifrar = cifrar
         abrir()
     }
 
     /// Se puede repetir: con el teléfono bloqueado o sin espacio falla, y después abre.
     func abrir() {
-        guard contenedor == nil else { return }
+        guard contenedor == nil else {
+            if sinProteccion != nil { proteger() }
+            return
+        }
         do {
             contenedor = try ModelContainer(for: Schema(versionedSchema: EsquemaV2.self), migrationPlan: PlanMigracion.self,
                                             configurations: ModelConfiguration(url: url))
@@ -55,14 +62,19 @@ final class Almacen {
     /// los archivos que SQLite crea después.
     private func proteger() {
         let carpeta = url.deletingLastPathComponent()
-        let archivos = ((try? FileManager.default.contentsOfDirectory(atPath: carpeta.path)) ?? [])
-            .filter { $0.contains(url.deletingPathExtension().lastPathComponent) }
-        for ruta in [carpeta.path] + archivos.map({ carpeta.appending(path: $0).path }) {
-            do {
-                try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: ruta)
-            } catch {
-                Logger(subsystem: Config.identificador, category: "Almacen").error("Sin protección: \(error.localizedDescription)")
+        var fallas: [String] = []
+        do {
+            let archivos = try FileManager.default.contentsOfDirectory(atPath: carpeta.path)
+                .filter { $0.contains(url.deletingPathExtension().lastPathComponent) }
+            for ruta in [carpeta.path] + archivos.map({ carpeta.appending(path: $0).path }) {
+                do { try cifrar(ruta) } catch { fallas.append(error.localizedDescription) }
             }
-        }
+        } catch { fallas.append(error.localizedDescription) }
+        sinProteccion = fallas.first
+        if let sinProteccion { Logger(subsystem: Config.identificador, category: "Almacen").error("Sin protección: \(sinProteccion)") }
+    }
+
+    nonisolated static func cifrar(_ ruta: String) throws {
+        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: ruta)
     }
 }
