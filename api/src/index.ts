@@ -11,8 +11,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
 import { cifrar, descifrar, cifradoActivo } from './cifrado';
 import { guardarVector, hayModuloSearch, crearIndice, knn, llaveVector } from './busqueda';
-import { existsSync } from 'node:fs';
-import { armar, revisar, llamarModelo, type Fuente, type BitacoraA } from './asistente';
+import { armar, revisar, usarModelo, type Fuente, type BitacoraA } from './asistente';
 
 export const valkey = new Valkey(process.env.VALKEY_URL ?? 'redis://localhost:6379');
 
@@ -1019,9 +1018,8 @@ app.delete('/jornadas/:id', async (c) => {
 });
 
 // --- Asistente de coordinación ------------------------------------------------
-// Las cifras se calculan aquí (asistente.ts); el modelo de Apple, en la Mac, solo
-// redacta. Sin binario o sin Apple Intelligence responde una redacción fija con
-// las mismas cifras.
+// Las cifras y la redacción fija salen de asistente.ts. Con ASISTENTE_MODELO=1, el modelo
+// de Apple, en la Mac, las redacta; si falla o cambia algo, responde la redacción fija.
 export const ASISTENTE_BIN = process.env.ASISTENTE_BIN
   ? resolve(process.env.ASISTENTE_BIN)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../asistente/.build/release/asistente');
@@ -1081,19 +1079,19 @@ app.post('/asistente', async (c) => {
   if (!body.success) return c.json({ error: body.error.issues }, 400);
   const { pregunta, comunidad, autor } = body.data;
   const a = armar(pregunta, await fuenteAsistente(), comunidad || undefined);
-  const r = await llamarModelo(ASISTENTE_BIN, { pregunta, contexto: a.contexto });
+  const r = await usarModelo(ASISTENTE_BIN, { pregunta, contexto: a.contexto });
   let respuesta = a.sinModelo, motor: 'apple' | 'sin-modelo' = 'sin-modelo', motivo: string | undefined;
-  if (r.ok) {
-    const rev = revisar(r.respuesta, a.contexto);
+  if (r?.ok) {
+    const rev = revisar(r.respuesta, a.sinModelo);
     if (rev.ok) { respuesta = r.respuesta; motor = 'apple'; }
-    else { motivo = `el modelo escribió un dato que no estaba en las cifras (${rev.motivo})`; console.warn('[asistente] descartada:', rev.motivo); }
-  } else {
+    else { motivo = `la redacción del modelo no coincide con los datos (${rev.motivo})`; console.warn('[asistente] descartada:', rev.motivo); }
+  } else if (r) {
     motivo = r.codigo === 3 || r.error === 'sin binario' ? 'sin Apple Intelligence en este servidor'
       : r.codigo === 4 ? 'el modelo no quiso responder' : r.error === 'tiempo agotado' ? 'el modelo tardó más de 45 s' : `el modelo falló (${r.error})`;
   }
   // Bitácora: quién consultó. Nunca la pregunta ni la respuesta.
   if (process.env.ASISTENTE_BITACORA !== '0') await bitacora({ tipo: 'consulta-asistente', autor: autor || 'coordinacion' });
-  return c.json({ respuesta, motor, ...(motivo ? { motivo } : {}), ms: r.ms, datosUsados: a.datos });
+  return c.json({ respuesta, motor, ...(motivo ? { motivo } : {}), ms: r?.ms ?? 0, datosUsados: a.datos });
 });
 
 export async function cerrar() {
@@ -1113,11 +1111,11 @@ raiz.use('/panel/*', serveStatic({ root: PANEL_DIR, rewriteRequestPath: (p) => p
 if (process.env.NODE_ENV !== 'test') {
   cifradoActivo(); // carga la llave al arrancar: avisa en el log si falta CLAVE_DATOS
   preparar().then((m) => console.log(`[busqueda] motor: ${m}`)).catch((e) => console.error('[preparar]', e));
-  // Precalienta el modelo de Apple en segundo plano: la primera respuesta en frío tarda ~20–30 s.
-  if (existsSync(ASISTENTE_BIN)) {
-    llamarModelo(ASISTENTE_BIN, { calentar: true }, 60_000)
-      .then((r) => console.log(r.ok ? `[asistente] modelo de Apple listo (${r.ms} ms)` : `[asistente] sin modelo: ${r.error}`));
-  } else console.log(`[asistente] sin binario en ${ASISTENTE_BIN}: responde con cifras directas`);
+  // Si el modelo está activado, lo precalienta en segundo plano: la primera respuesta en frío tarda ~20–30 s.
+  usarModelo(ASISTENTE_BIN, { calentar: true }, 60_000).then((r) => console.log(
+    !r ? '[asistente] responde con cifras directas (ASISTENTE_MODELO=1 activa el modelo de Apple)'
+      : r.ok ? `[asistente] modelo de Apple listo (${r.ms} ms)`
+        : `[asistente] sin modelo: ${r.error}${r.error === 'sin binario' ? ` en ${ASISTENTE_BIN}` : ''}`));
   serve({ fetch: raiz.fetch, port: Number(process.env.PORT ?? 8787), hostname: '::' }, (i) => console.log(`API en http://localhost:${i.port}/api · panel en /panel`));
 }
 export default raiz;
