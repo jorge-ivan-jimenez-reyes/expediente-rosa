@@ -87,7 +87,8 @@ async function sembrar() {
 beforeAll(async () => { await valkey.flushdb(); });
 beforeEach(async () => {
   const llaves = (await valkey.keys('*')).filter((k) => !/^(usuario|sesion):/.test(k));
-  if (llaves.length) await valkey.del(...llaves);
+  // En transacción: con valkey-search 1.0.3 un DEL suelto de una llave indexada no contesta nunca.
+  if (llaves.length) await valkey.multi().del(...llaves).exec();
 });
 afterAll(async () => { await valkey.flushdb(); await cerrar(); });
 

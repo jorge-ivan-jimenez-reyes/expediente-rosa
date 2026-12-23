@@ -51,6 +51,12 @@ export async function crearIndice(valkey: Valkey) {
     'comunidad', 'TAG', 'v', 'VECTOR', 'HNSW', '6', 'TYPE', 'FLOAT32', 'DIM', String(DIM), 'DISTANCE_METRIC', 'COSINE');
 }
 
+// Un índice recién creado se llena en segundo plano y, hasta terminar, FT.SEARCH contesta vacío.
+export async function indiceListo(valkey: Valkey): Promise<boolean> {
+  const info = ((await valkey.call('FT.INFO', INDICE)) as unknown[]).map(String);
+  return info[info.indexOf('state') + 1] === 'ready';
+}
+
 // KNN con filtro opcional por comunidad. Devuelve ids y distancia coseno (0 = idéntico).
 export async function knn(valkey: Valkey, q: DatosPaciente, k: number, comunidad?: string) {
   const filtro = comunidad ? `@comunidad:{${tag(comunidad)}}` : '*';
