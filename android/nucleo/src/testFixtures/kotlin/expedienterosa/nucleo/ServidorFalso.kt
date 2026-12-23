@@ -100,7 +100,7 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
         fun coordinacion() = cuenta.rol == "coordinacion"
         return when {
             ruta == "/sesion" -> 200 to """{"ok":true}""".also { sesiones.remove(token) }
-            ruta == "/sync" -> sincronizar(p.texto)
+            ruta == "/sync" -> sincronizar(p.texto, cuenta)
             ruta == "/pacientes" -> {
                 val clave = claveComunidad(consulta["comunidad"].orEmpty())
                 val lista = JsonArray(pacientes.values.filter { "fusionadaEn" !in it && claveComunidad(it.texto("comunidad")!!) == clave }.map { completa(it, cuenta) }).toString()
@@ -178,10 +178,16 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
         )
     }
 
-    private fun sincronizar(texto: String): Pair<Int, String> {
+    private fun sincronizar(texto: String, cuenta: Cuenta): Pair<Int, String> {
         val peticion = runCatching { JsonContrato.parseToJsonElement(texto).jsonObject }.getOrNull() ?: return 400 to """{"error":"no es JSON"}"""
         if (peticion["protocolo"]?.jsonPrimitive?.intOrNull != PROTOCOLO) return 426 to """{"error":"Actualiza","minimo":1,"maximo":1}"""
-        val resultados = peticion["eventos"]!!.jsonArray.map { aplicar(it.jsonObject) }
+        val resultados = peticion["eventos"]!!.jsonArray.map { it.jsonObject }.map { evento ->
+            val r = aplicar(evento)
+            // Lo que enfermería afirma de un papanicolaou queda por confirmar.
+            val e = evento["estudio"]?.jsonObject?.takeIf { it.texto("tipo") == "papanicolaou" && cuenta.rol == "enfermeria" }
+            val afirma = e != null && (e.texto("resultado") ?: "pendiente") != "pendiente"
+            if (afirma && r.texto("estado") in setOf("aplicado", "repetido")) JsonObject(r + ("porConfirmar" to JsonPrimitive(true))) else r
+        }
         return 200 to buildJsonObject {
             put("protocolo", 1); put("epoca", epoca)
             put("resultados", JsonArray(resultados)); put("posiblesDuplicados", buildJsonArray { })

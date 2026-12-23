@@ -176,6 +176,8 @@ data class ResultadoEvento(
     val motivo: String? = null,
     val reintentable: Boolean = false,
     val redirigidoA: String? = null,
+    /** Traía el resultado de un papanicolaou que esta cuenta no puede afirmar: lo tiene que leer patología. */
+    val porConfirmar: Boolean = false,
 )
 
 @Serializable

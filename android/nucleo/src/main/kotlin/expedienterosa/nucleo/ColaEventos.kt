@@ -33,11 +33,7 @@ class ColaEventos(
     private val reloj: Clock,
     private val enviar: (cuerpo: String) -> RespuestaSync,
 ) {
-    /** Con qué cuenta se sube. Se lee al empezar: alguien puede salir antes de que conteste el servidor. */
-    private var rol: Rol? = null
-
     fun sincronizar(): ResultadoCola {
-        rol = almacen.leer<Cuenta>(Ajuste.CUENTA)?.rolApp
         var total = ResultadoCola()
         var desde = 0L
         var epocas = 0
@@ -148,9 +144,8 @@ class ColaEventos(
                 val puesta = siguiente.copy(actualizacion = siguiente.actualizacion.copy(versionBase = base + 1))
                 almacen.reemplazar(e.llave, e.copy(json = JsonContrato.encodeToString<Evento>(puesta)))
             }
-        } else if (evento.tipo == "estudio" && rol == Rol.ENFERMERIA) {
-            val estudio = (leerEvento(evento.json) as? Evento.DeEstudio)?.estudio ?: return
-            if (estudio.quedaPorConfirmar) almacen.escribir(Ajuste.POR_CONFIRMAR, almacen.conjunto(Ajuste.POR_CONFIRMAR) + estudio.id)
+        } else if (r.porConfirmar) {
+            evento.registroId?.let { almacen.escribir(Ajuste.POR_CONFIRMAR, almacen.conjunto(Ajuste.POR_CONFIRMAR) + it) }
         }
     }
 
@@ -216,11 +211,6 @@ internal fun Almacen.registrarEpoca(nueva: String?): Boolean {
     }
     return true
 }
-
-/** Lo que dice SPEC.md, «Qué se acepta de un teléfono»: subido por enfermería, el servidor lo deja pendiente. */
-private val Estudio.quedaPorConfirmar: Boolean
-    get() = tipo == TipoEstudio.PAPANICOLAOU &&
-        (resultado != ResultadoEstudio.PENDIENTE || clasificacion != null || conducta != null || etapa == Etapa.INTERPRETADO || etapa == Etapa.AVISADO)
 
 /**
  * Sin las uniones ya no se sabe de quién es lo que bajó: un estudio de Beatriz pudo quedar en la ficha de Ana. Lo
