@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { createMiddleware } from 'hono/factory';
 import { streamSSE } from 'hono/streaming';
@@ -399,6 +400,12 @@ app.use('*', async (c, next) => {
   await next();
 });
 
+// Tope de cada cuerpo. Va después de pedir sesión: a quien no ha entrado solo se le lee POST /sesion.
+// /sync lleva hasta 500 eventos y el más grande, un estudio con nota de 500 caracteres, pesa unos 2 KB.
+const tope = (maxSize: number) => bodyLimit({ maxSize, onError: (c) => c.json({ error: 'Lo que mandaste es demasiado grande.' }, 413) });
+const TOPE_SYNC = tope(500 * 4096), TOPE = tope(16 * 1024);
+app.use('*', (c, next) => (c.req.path === '/api/sync' ? TOPE_SYNC : TOPE)(c, next));
+
 /** Solo estas cuentas pasan. El rol sale de la cuenta, nunca del cliente. */
 const solo = (...roles: Rol[]) => createMiddleware<Entorno>(async (c, next) => {
   if (!roles.includes(c.get('cuenta').rol)) return c.json({ error: 'Tu cuenta no tiene acceso a esto.' }, 403);
@@ -414,6 +421,8 @@ app.get('/salud', async (c) => c.json({ ok: true, valkey: await valkey.ping(), c
 
 const Entrar = z.object({ usuario: z.string().trim().min(1).max(80), contrasena: z.string().min(1).max(200) });
 app.post('/sesion', async (c) => {
+  // Un formulario de otro sitio puede mandar text/plain, pero no JSON: así no le abre a nadie una sesión ajena.
+  if (!/^application\/json\s*(;|$)/i.test(c.req.header('content-type') ?? '')) return c.json({ error: 'Manda el usuario y la contraseña como JSON.' }, 415);
   const body = Entrar.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: 'Escribe tu usuario y tu contraseña.' }, 400);
   const origen = origenDe(c.env?.incoming?.socket.remoteAddress, c.req.header('x-forwarded-for'));

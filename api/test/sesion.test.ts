@@ -143,6 +143,63 @@ describe('permisos por rol', () => {
   });
 });
 
+describe('cuerpos', () => {
+  const KB = 1024;
+  /** Manda el cuerpo en trozos, sin Content-Length, y cuenta cuántos alcanzó a leer la API. */
+  async function mandarEnTrozos(ruta: string, megas: number, token = 'nadie') {
+    let leidos = 0;
+    const body = new ReadableStream({
+      pull(ctl) { if (leidos++ < megas) ctl.enqueue(new Uint8Array(KB * KB).fill(97)); else ctl.close(); },
+    }, { highWaterMark: 0 });
+    const r = await raiz.request(ruta, conToken(token, { method: 'POST', headers: { 'content-type': 'application/json' }, body, duplex: 'half' } as RequestInit));
+    return { r, leidos };
+  }
+
+  it('entrar no lee más de 16 KB, venga o no el tamaño', async () => {
+    const { r, leidos } = await mandarEnTrozos('/api/sesion', 50);
+    expect(r.status).toBe(413);
+    expect((await r.json() as { error: string }).error).toBe('Lo que mandaste es demasiado grande.');
+    expect(leidos).toBeLessThanOrEqual(2);
+    const p = json({ usuario: 'x', contrasena: 'a'.repeat(17 * KB) });
+    const conTamano = await raiz.request('/api/sesion', { ...p, headers: { ...p.headers, 'content-length': String(p.body.length) } });
+    expect(conTamano.status).toBe(413);
+  });
+
+  it('sin sesión no se lee nada del cuerpo', async () => {
+    const { r, leidos } = await mandarEnTrozos('/api/sync', 50);
+    expect(r.status).toBe(401);
+    expect(leidos).toBe(0);
+  });
+
+  it('con sesión, sync acepta 500 estudios con la nota más larga y rechaza más de 2 MB', async () => {
+    const { token } = await cuenta('enfermeria');
+    const eventos = Array.from({ length: 500 }, () => ({
+      llave: randomUUID(), tipo: 'estudio',
+      estudio: { id: randomUUID(), pacienteId: randomUUID(), visitaId: randomUUID(), tipo: 'mastografia', fecha: '2026-12-01', resultado: 'normal', nota: '\u2014'.repeat(500), clasificacion: 'á'.repeat(100), registradoPor: 'Rosa Pérez' },
+    }));
+    expect((await raiz.request('/api/sync', conToken(token, json({ dispositivo: 'ios-1', eventos })))).status).toBe(200);
+    const { r, leidos } = await mandarEnTrozos('/api/sync', 50, token);
+    expect(r.status).toBe(413);
+    expect(leidos).toBeLessThanOrEqual(4);
+  });
+
+  it('las demás rutas no aceptan más de 16 KB', async () => {
+    const { token } = await cuenta('coordinacion');
+    expect((await mandarEnTrozos('/api/asistente', 5, token)).r.status).toBe(413);
+  });
+
+  it('entrar exige JSON: un formulario de otro sitio no puede iniciar una sesión ajena', async () => {
+    const { login } = await cuenta('coordinacion');
+    const manda = (tipo?: string) => raiz.request('/api/sesion', { ...json({ usuario: login, contrasena: CLAVE }), headers: tipo ? { 'content-type': tipo } : {} });
+    for (const tipo of ['text/plain', 'application/x-www-form-urlencoded', 'text/plain; x=application/json', undefined]) {
+      const r = await manda(tipo);
+      expect(r.status, tipo).toBe(415);
+      expect(r.headers.get('set-cookie')).toBeNull();
+    }
+    expect((await manda('Application/JSON; charset=utf-8')).status).toBe(200);
+  });
+});
+
 describe('revocar sesiones', () => {
   const estado = async (token: string) => (await raiz.request('/api/sesion', conToken(token))).status;
   const alta = (login: string, contrasena = CLAVE) => crearUsuario(valkey, { login, rol: 'enfermeria', nombre: 'Otra', contrasena });
