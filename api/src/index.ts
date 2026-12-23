@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { createMiddleware } from 'hono/factory';
 import { streamSSE } from 'hono/streaming';
@@ -11,11 +12,11 @@ import { fileURLToPath } from 'node:url';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { problemasDeConfig } from './config';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
-import { cifrar, descifrar, cifradoActivo } from './cifrado';
+import { cifrar, descifrar, sePuedeDescifrar, cifradoActivo } from './cifrado';
 import { guardarVector, hayModuloSearch, crearIndice, knn, llaveVector } from './busqueda';
 import { existsSync } from 'node:fs';
 import { armar, revisar, llamarModelo, type Fuente, type BitacoraA } from './asistente';
-import { entrar, salir, cuentaDeToken, origenDe, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
+import { entrar, salir, cuentaDeToken, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
 
 // Antes de abrir la conexión: con una configuración insegura el proceso no llega a escuchar.
 const problemas = problemasDeConfig(process.env);
@@ -408,6 +409,12 @@ app.use('*', async (c, next) => {
   await next();
 });
 
+// Tope de cada cuerpo. Va después de pedir sesión: a quien no ha entrado solo se le lee POST /sesion.
+// /sync lleva hasta 500 eventos y el más grande, un estudio con nota de 500 caracteres, pesa unos 2 KB.
+const tope = (maxSize: number) => bodyLimit({ maxSize, onError: (c) => c.json({ error: 'Lo que mandaste es demasiado grande.' }, 413) });
+const TOPE_SYNC = tope(500 * 4096), TOPE = tope(16 * 1024);
+app.use('*', (c, next) => (c.req.path === '/api/sync' ? TOPE_SYNC : TOPE)(c, next));
+
 /** Solo estas cuentas pasan. El rol sale de la cuenta, nunca del cliente. */
 const solo = (...roles: Rol[]) => createMiddleware<Entorno>(async (c, next) => {
   if (!roles.includes(c.get('cuenta').rol)) return c.json({ error: 'Tu cuenta no tiene acceso a esto.' }, 403);
@@ -418,22 +425,28 @@ const BRIGADA: Rol[] = ['enfermeria', 'medico', 'coordinacion'];
 const COORD: Rol[] = ['coordinacion'];
 /** Quién firma en la bitácora: la persona de la cuenta, no lo que mande el cliente. */
 const quien = (c: { get: (k: 'cuenta') => Cuenta }) => c.get('cuenta').nombre;
+/** Lo mismo para la bitácora, con el login: dos personas pueden llamarse igual. */
+const firma = (c: { get: (k: 'cuenta') => Cuenta }) => ({ autor: quien(c), login: c.get('cuenta').login });
 
 app.get('/salud', async (c) => c.json({ ok: true, valkey: await valkey.ping(), cifrado: cifradoActivo(), version: process.env.VERSION ?? 'desarrollo' }));
 
 const Entrar = z.object({ usuario: z.string().trim().min(1).max(80), contrasena: z.string().min(1).max(200) });
 app.post('/sesion', async (c) => {
+  // Un formulario de otro sitio puede mandar text/plain, pero no JSON: así no le abre a nadie una sesión ajena.
+  if (!/^application\/json\s*(;|$)/i.test(c.req.header('content-type') ?? '')) return c.json({ error: 'Manda el usuario y la contraseña como JSON.' }, 415);
   const body = Entrar.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: 'Escribe tu usuario y tu contraseña.' }, 400);
   const origen = origenDe(c.env?.incoming?.socket.remoteAddress, c.req.header('x-forwarded-for'));
-  const r = await entrar(valkey, body.data.usuario, body.data.contrasena, origen);
+  const r = await entrar(valkey, body.data.usuario, body.data.contrasena, origen, getCookie(c, cookieDispositivo(body.data.usuario)));
+  // Coordinación se entera en la bitácora. Ni la IP ni lo que teclearon: solo qué cuenta.
+  if (!r.ok && r.bloqueada) await bitacora({ tipo: 'cuenta-bloqueada', cuenta: r.bloqueada });
   if (!r.ok) return r.motivo === 'demasiados-intentos'
     ? c.json({ error: 'Demasiados intentos. Espera 15 minutos o pídele a coordinación que revise tu cuenta.' }, 429)
     : c.json({ error: 'El usuario o la contraseña no coinciden.' }, 401);
-  setCookie(c, COOKIE, r.token, {
-    httpOnly: true, sameSite: 'Strict', path: '/api', maxAge: DIAS_SESION * 86400,
-    secure: process.env.NODE_ENV === 'production',
-  });
+  const segura = { httpOnly: true, sameSite: 'Strict', secure: process.env.NODE_ENV === 'production' } as const;
+  setCookie(c, COOKIE, r.token, { ...segura, path: '/api', maxAge: DIAS_SESION * 86400 });
+  // Sigue ahí después de salir: solo sirve para tener un límite de intentos propio, no para entrar.
+  setCookie(c, cookieDispositivo(r.cuenta.login), r.dispositivo, { ...segura, path: '/api/sesion', maxAge: DIAS_DISPOSITIVO * 86400 });
   return c.json({ token: r.token, cuenta: r.cuenta, venceEnDias: DIAS_SESION });
 });
 app.get('/sesion', (c) => c.json(c.get('cuenta')));
@@ -536,7 +549,7 @@ app.post('/duplicados/resolver', solo(...COORD), async (c) => {
     await valkey.multi().sadd(K.distintas(a), b).sadd(K.distintas(b), a).exec();
   }
   await valkey.multi().zrem(K.duplicados, K.par(a, b)).del(K.par(a, b)).exec();
-  await bitacora({ tipo: `duplicado-${decision}`, pacienteId: a, otraPacienteId: b, autor: quien(c) });
+  await bitacora({ tipo: `duplicado-${decision}`, pacienteId: a, otraPacienteId: b, ...firma(c) });
   return c.json({ ok: true });
 });
 
@@ -569,7 +582,7 @@ app.post('/seguimiento/:estudioId/atendido', solo('medico', 'coordinacion'), asy
   const quitado = await valkey.zrem(K.seguimiento, id);
   if (!quitado) return c.json({ error: 'no está en seguimiento' }, 404);
   await valkey.del(K.segEstudio(id));
-  await bitacora({ tipo: 'seguimiento-atendido', pacienteId: pacienteId ?? undefined, estudioId: id, autor: quien(c) });
+  await bitacora({ tipo: 'seguimiento-atendido', pacienteId: pacienteId ?? undefined, estudioId: id, ...firma(c) });
   return c.json({ ok: true });
 });
 
@@ -707,7 +720,7 @@ app.post('/conflictos/:id/resolver', solo(...COORD), async (c) => {
     version = p.version;
   }
   await valkey.multi().zrem(K.conflictos, id).hset(K.conflicto(id), { estado: body.data.decision, resuelto: new Date().toISOString() }).expire(K.conflicto(id), 60 * 60 * 24 * 30).exec();
-  await bitacora({ tipo: `conflicto-${body.data.decision}`, pacienteId: h.pacienteId, conflictoId: id, campos: Object.keys(JSON.parse(h.propuesto)).join(','), autor: quien(c), version });
+  await bitacora({ tipo: `conflicto-${body.data.decision}`, pacienteId: h.pacienteId, conflictoId: id, campos: Object.keys(JSON.parse(h.propuesto)).join(','), ...firma(c), version });
   return c.json({ ok: true, ...(version ? { version } : {}) });
 });
 
@@ -730,6 +743,8 @@ app.get('/bitacora', solo(...COORD), async (c) => {
         cuando: new Date(Number(sid.split('-')[0])).toISOString(),
         tipo: f.tipo,
         autor: f.autor ?? null,
+        ...(f.login ? { login: f.login } : {}),
+        ...(f.cuenta ? { cuenta: f.cuenta } : {}),
         dispositivo: f.dispositivo ?? null,
         pacienteId: f.pacienteId ?? f.a ?? null,
         ...(f.otraPacienteId ?? f.b ? { otraPacienteId: f.otraPacienteId ?? f.b } : {}),
@@ -829,16 +844,19 @@ for i, v in ipairs(xs) do
 end
 return 0`;
 
-type Cambio = { error: 'no-existe' | 'conflicto'; etapa?: TEtapa } | { estudio: TEstudioGuardado; antes: TEstudioGuardado };
-async function cambiarEstudio(id: string, fn: (e: TEstudioGuardado) => TEstudioGuardado | { conflicto: TEtapa }): Promise<Cambio> {
+type Cambio = { error: 'no-existe' | 'conflicto' | 'llave'; etapa?: TEtapa } | { estudio: TEstudioGuardado };
+/** `fn` dice qué campos cambian. La nota guardada no se descifra: si no viene otra, se queda byte por byte. */
+async function cambiarEstudio(id: string, fn: (e: TEstudioGuardado) => Partial<TEstudioGuardado> | { conflicto: TEtapa }): Promise<Cambio> {
   for (let intento = 0; intento < 5; intento++) {
     const u = await ubicarEstudio(id);
     if (!u) return { error: 'no-existe' };
-    const antes = leerEstudio(u.crudo);
-    const nuevo = fn(antes);
-    if ('conflicto' in nuevo) return { error: 'conflicto', etapa: nuevo.conflicto };
-    const ok = await valkey.eval(SCRIPT_CAMBIAR_ESTUDIO, 2, K.estudios(u.pacienteId), K.patologia, u.crudo, serializarEstudio(nuevo), id);
-    if (ok === 1) return { estudio: nuevo, antes };
+    const cambios = fn(u.e);
+    if ('conflicto' in cambios) return { error: 'conflicto', etapa: cambios.conflicto };
+    // Una nota nueva reemplaza a la anterior, pero no a una que esta llave no puede abrir.
+    if (cambios.nota && u.e.nota && !sePuedeDescifrar(u.e.nota)) return { error: 'llave' };
+    const nuevo = JSON.stringify({ ...u.e, ...cambios, ...(cambios.nota ? { nota: cifrar(cambios.nota) } : {}) });
+    const ok = await valkey.eval(SCRIPT_CAMBIAR_ESTUDIO, 2, K.estudios(u.pacienteId), K.patologia, u.crudo, nuevo, id);
+    if (ok === 1) return { estudio: leerEstudio(nuevo) };
   }
   return { error: 'conflicto' };
 }
@@ -889,12 +907,12 @@ app.post('/estudios/:id/interpretacion', solo('patologia'), async (c) => {
   const r = await cambiarEstudio(c.req.param('id'), (e) => {
     if (e.etapa === 'interpretado' || e.etapa === 'avisado') return { conflicto: e.etapa };
     return {
-      ...e, resultado, etapa: 'interpretado', interpretadoPor: patologo, interpretadoEn: ahora,
+      resultado, etapa: 'interpretado', interpretadoPor: patologo, interpretadoEn: ahora,
       ...(clasificacion ? { clasificacion } : {}), ...(nota ? { nota } : {}), ...(cedula ? { cedula } : {}),
     };
   });
-  if ('error' in r) return r.error === 'no-existe'
-    ? c.json({ error: 'no existe' }, 404)
+  if ('error' in r) return r.error === 'no-existe' ? c.json({ error: 'no existe' }, 404)
+    : r.error === 'llave' ? c.json({ error: 'Este estudio ya tiene una nota que la CLAVE_DATOS actual no puede abrir. No se guardó nada.' }, 503)
     : c.json({ error: 'ya estaba interpretado', etapa: r.etapa }, 409);
   const e = r.estudio;
   // Anormal o Bethesda distinta de «Negativa» → seguimiento a 15 días desde hoy.
@@ -903,7 +921,7 @@ app.post('/estudios/:id/interpretacion', solo('patologia'), async (c) => {
     const motivo = bethesdaNegativa(clasificacion) ? 'resultado anormal' : `Bethesda ${clasificacion}`;
     await registrarSeguimiento(e, { plazo: '15-dias', motivo }, ahora);
   }
-  await bitacora({ tipo: 'interpretacion', pacienteId: e.pacienteId, estudioId: e.id, autor: patologo });
+  await bitacora({ tipo: 'interpretacion', pacienteId: e.pacienteId, estudioId: e.id, ...firma(c) });
   return c.json({ ok: true, seguimiento, estudio: e });
 });
 
@@ -911,12 +929,12 @@ app.post('/estudios/:id/avisado', solo(...BRIGADA), async (c) => {
   const autor = quien(c);
   const r = await cambiarEstudio(c.req.param('id'), (e) => {
     if (e.etapa !== 'interpretado') return { conflicto: e.etapa ?? etapaDe(e) };
-    return { ...e, etapa: 'avisado', avisadoPor: autor, avisadoEn: new Date().toISOString() };
+    return { etapa: 'avisado', avisadoPor: autor, avisadoEn: new Date().toISOString() };
   });
   if ('error' in r) return r.error === 'no-existe'
     ? c.json({ error: 'no existe' }, 404)
     : c.json({ error: r.etapa === 'avisado' ? 'ya estaba avisado' : 'todavía no hay resultado', etapa: r.etapa }, 409);
-  await bitacora({ tipo: 'avisado', pacienteId: r.estudio.pacienteId, estudioId: r.estudio.id, autor });
+  await bitacora({ tipo: 'avisado', pacienteId: r.estudio.pacienteId, estudioId: r.estudio.id, ...firma(c) });
   return c.json({ ok: true, estudio: r.estudio });
 });
 
@@ -1044,7 +1062,7 @@ app.post('/jornadas', solo(...COORD), async (c) => {
   if (nota) campos.nota = nota;
   await valkey.multi().hset(K.jornadaProgramada(j.id), campos).zadd(K.jornadas, epochDia(fecha), j.id).exec();
   // Bitácora: quién programó y a dónde. Ni pacientes ni datos clínicos.
-  await bitacora({ tipo: 'jornada-programada', autor, jornadaId: j.id, comunidad });
+  await bitacora({ tipo: 'jornada-programada', ...firma(c), jornadaId: j.id, comunidad });
   return c.json(j, 201);
 });
 
@@ -1076,11 +1094,10 @@ app.get('/jornadas', solo(...TODOS), async (c) => {
 
 app.delete('/jornadas/:id', solo(...COORD), async (c) => {
   const id = c.req.param('id');
-  const autor = quien(c);
   const comunidad = await valkey.hget(K.jornadaProgramada(id), 'comunidad');
   const [[, quitado]] = (await valkey.multi().zrem(K.jornadas, id).del(K.jornadaProgramada(id)).exec()) as [[unknown, number], ...unknown[]];
   if (!quitado && !comunidad) return c.json({ error: 'no existe' }, 404);
-  await bitacora({ tipo: 'jornada-cancelada', autor, jornadaId: id, comunidad: comunidad ?? undefined });
+  await bitacora({ tipo: 'jornada-cancelada', ...firma(c), jornadaId: id, comunidad: comunidad ?? undefined });
   return c.json({ ok: true });
 });
 
@@ -1125,7 +1142,7 @@ export async function fuenteAsistente(): Promise<Fuente> {
       pacienteId, estudioId: f.estudioId ?? f.estudio ?? null, comunidad: f.comunidad ?? null,
       folio: pacienteId ? porId.get(pacienteId)?.folio ?? null : null,
     };
-  });
+  }).filter((b) => b.tipo !== 'cuenta-bloqueada'); // el asistente habla del trabajo de las brigadas
 
   const inicio = epochDia(hoy());
   const ids = await valkey.zrangebyscore(K.jornadas, inicio, `(${inicio + 30 * DIA_MS}`);
@@ -1157,7 +1174,7 @@ app.post('/asistente', solo(...COORD), async (c) => {
       : r.codigo === 4 ? 'el modelo no quiso responder' : r.error === 'tiempo agotado' ? 'el modelo tardó más de 45 s' : `el modelo falló (${r.error})`;
   }
   // Bitácora: quién consultó. Nunca la pregunta ni la respuesta.
-  if (process.env.ASISTENTE_BITACORA !== '0') await bitacora({ tipo: 'consulta-asistente', autor: quien(c) });
+  if (process.env.ASISTENTE_BITACORA !== '0') await bitacora({ tipo: 'consulta-asistente', ...firma(c) });
   return c.json({ respuesta, motor, ...(motivo ? { motivo } : {}), ms: r.ms, datosUsados: a.datos });
 });
 
