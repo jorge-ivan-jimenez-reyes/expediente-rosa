@@ -43,6 +43,10 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: org.eira.expedienterosa
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        # Las hojas de ejemplo son para la demo: no van en la app que se entrega.
+        Release:
+          EXCLUDED_SOURCE_FILE_NAMES: "hoja?.png eulalia-*.jpg eira-*.jpg"
   ExpedienteRosaTests:
     type: bundle.unit-test
     platform: iOS
@@ -59,4 +63,9 @@ schemes:
         ExpedienteRosa: all
         ExpedienteRosaTests: [test]
     test:
-      targets: [ExpedienteRosaTests]
+      testPlans:
+        # La de siempre: sin red y sin modelo de lenguaje, el resultado es el mismo en cada corrida.
+        - path: ExpedienteRosa.xctestplan
+          defaultPlan: true
+        # Contra Foundation Models real: xcodebuild test -testPlan ModeloReal …
+        - path: ModeloReal.xctestplan
