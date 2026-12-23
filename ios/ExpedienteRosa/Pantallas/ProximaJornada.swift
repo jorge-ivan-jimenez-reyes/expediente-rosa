@@ -13,11 +13,11 @@ struct ProximaJornada: View {
         let lista = sync.proximasJornadas
         if let primera = lista.first {
             Tarjeta {
-                Text("Próxima jornada").font(.nota.weight(.semibold)).foregroundStyle(.secondary)
+                Text("Próxima jornada").font(.nota.weight(.semibold)).foregroundStyle(Tema.secundario)
                 fila(primera, principal: true)
                 if lista.count > 1 {
                     Divider().padding(.vertical, Tema.Espacio.xs)
-                    Text("Después").font(.nota.weight(.semibold)).foregroundStyle(.secondary)
+                    Text("Después").font(.nota.weight(.semibold)).foregroundStyle(Tema.secundario)
                     ForEach(lista.dropFirst().prefix(4)) { fila($0, principal: false) }
                 }
                 if let e = sync.errorJornadas, sync.enLinea, !sync.preparandoProximas {
@@ -46,7 +46,7 @@ struct ProximaJornada: View {
                             .font(principal ? .titulo : .seccion)
                             .foregroundStyle(.primary)
                         Text([j.estado, Self.enPalabras(j)].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.nota).foregroundStyle(.secondary)
+                            .font(.nota).foregroundStyle(Tema.secundario)
                     }
                     Spacer(minLength: 0)
                     if actual {
@@ -81,7 +81,7 @@ struct ProximaJornada: View {
                 ProgressView().controlSize(.small)
                 Text("Bajando pacientes…")
             }
-            .font(.nota).foregroundStyle(.secondary)
+            .font(.nota).foregroundStyle(Tema.secundario)
         } else {
             Label(sync.enLinea ? "Falta bajarla" : "Falta bajarla: necesita señal", systemImage: "clock.fill")
                 .font(.nota).foregroundStyle(Tema.ambar)
