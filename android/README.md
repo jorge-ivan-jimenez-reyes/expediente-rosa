@@ -51,7 +51,7 @@ cd android
 | Núcleo | `android/probar.sh` | Solo Docker |
 | Núcleo, Room, sincronización y pantallas | `./gradlew :nucleo:test :app:testDebugUnitTest` | SDK |
 | Núcleo contra una API de verdad: reenvíos, conflictos, uniones, cursor y permisos | `./gradlew :nucleo:apiReal -Papi=http://127.0.0.1:8787/api` | JDK y una API de pruebas con las cuentas de la demo |
-| Camino real: modo avión, matar la app, volver la señal, llegó una sola vez | `android/probar-emulador.sh` | Emulador o teléfono, y una API de pruebas |
+| Camino real: modo avión, matar la app, volver la señal, llegó una sola vez | `android/probar-emulador.sh` | Emulador o teléfono, y una API de pruebas. También corre en el CI |
 
 Las pruebas de pantallas dejan una captura de cada una en `app/build/capturas/`. `./gradlew :nucleo:servidorFalso` levanta un servidor que cumple el contrato en el puerto 8815, para usar la app a mano. Solo datos ficticios.
 

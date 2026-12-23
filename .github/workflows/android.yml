@@ -37,6 +37,40 @@ jobs:
       # El JDK y el SDK de Android ya vienen en la máquina; Gradle baja la plataforma que falte.
       - run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
       - run: ./gradlew --no-daemon --console=plain :app:testDebugUnitTest :app:lintDebug
-      # Las instrumentadas solo se compilan: aquí no hay emulador.
+      # Las instrumentadas aquí solo se compilan: corren en `emulador`.
       - run: ./gradlew --no-daemon --console=plain :app:assembleDebug :app:assembleDebugAndroidTest
       - run: ./gradlew --no-daemon --console=plain :app:assembleRelease -Prosa.api=https://ejemplo.invalid/api
+
+  # Teléfonos contra la API de este mismo commit: primero el núcleo y luego la app en un emulador, con modo
+  # avión y muerte del proceso. Cuentas de la demo y datos ficticios; todo vive y muere en esta máquina.
+  emulador:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      IMAGEN: system-images;android-34;google_apis;x86_64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      - name: API y Valkey
+        run: |
+          docker compose up -d
+          curl -s --retry 60 --retry-delay 2 --retry-all-errors http://127.0.0.1:8787/api/salud
+          docker compose exec -T api pnpm -s usuario demo
+      - name: Núcleo contra la API
+        working-directory: android
+        run: ./gradlew --no-daemon --console=plain :nucleo:apiReal -Papi=http://127.0.0.1:8787/api
+      - name: Emulador
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sdk=$ANDROID_HOME/cmdline-tools/latest/bin
+          yes | $sdk/sdkmanager --install emulator platform-tools "$IMAGEN" > /dev/null
+          echo no | $sdk/avdmanager create avd -n prueba -k "$IMAGEN"
+          nohup $ANDROID_HOME/emulator/emulator -avd prueba -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulador.log 2>&1 &
+          timeout 600 $ANDROID_HOME/platform-tools/adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+      - name: Camino real
+        run: API=http://10.0.2.2:8787/api USUARIO=enfermera CONTRASENA=demo-rosa-2026 android/probar-emulador.sh
+      - if: failure()
+        run: tail -30 emulador.log; docker compose logs --tail 40 api; $ANDROID_HOME/platform-tools/adb logcat -d -t 200 '*:E'
