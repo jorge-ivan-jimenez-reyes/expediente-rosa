@@ -218,6 +218,17 @@ final class R7Tests: XCTestCase {
         XCTAssertEqual(servidor.base.pacientes["p-1"]?["municipio"] as? String, "Tonila")
     }
 
+    func testUnaFechaQueNoExisteNoSeGuarda() async throws {
+        enServidor()
+        let s = try telefono()
+        let p = try await bajada(s)
+        XCTAssertThrowsError(try s.repositorio.actualizar(p, campos: ["nacimiento": "1975-02-31"]))
+        XCTAssertThrowsError(try s.repositorio.actualizar(p, campos: ["nacimiento": "28-02-1975"]))
+        XCTAssertTrue(try cola(s).isEmpty)
+        try s.repositorio.actualizar(p, campos: ["nacimiento": "1976-02-29"])
+        XCTAssertEqual(p.nacimiento, "1976-02-29")
+    }
+
     /// La segunda se hizo viendo un valor que el servidor nunca aceptó: no entra sola, la decide coordinación.
     func testSobreUnaQueNoSeAceptoDecideCoordinacion() async throws {
         enServidor()

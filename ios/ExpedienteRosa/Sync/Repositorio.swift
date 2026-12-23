@@ -16,7 +16,7 @@ struct Repositorio {
             case .faltaNombre: "Faltan el nombre o el apellido paterno."
             case .faltaComunidad: "Falta la comunidad."
             case .faltaEdad: "Falta la edad o la fecha de nacimiento."
-            case .nacimientoInvalido: "La fecha de nacimiento debe ser AAAA-MM-DD."
+            case .nacimientoInvalido: "La fecha de nacimiento debe ser AAAA-MM-DD y existir en el calendario."
             case .edadInvalida: "La edad debe estar entre 0 y 120."
             case .notaLarga: "La nota no puede pasar de 500 caracteres."
             case .sinCambios: "No hay cambios que guardar."
@@ -79,7 +79,7 @@ struct Repositorio {
         guard !nombre.isEmpty, !paterno.isEmpty else { throw Falla.faltaNombre }
         guard !comunidad.isEmpty else { throw Falla.faltaComunidad }
         let nacimiento = p.nacimiento?.limpio.nilSiVacio
-        if let nacimiento, nacimiento.wholeMatch(of: /\d{4}-\d{2}-\d{2}/) == nil { throw Falla.nacimientoInvalido }
+        if let nacimiento, FechasIA.normalizar(nacimiento) != nacimiento { throw Falla.nacimientoInvalido }
         if let edad = p.edad, !(0...120).contains(edad) { throw Falla.edadInvalida }
         guard nacimiento != nil || p.edad != nil else { throw Falla.faltaEdad }
         let municipio = p.municipio?.limpio.nilSiVacio, entidad = p.entidadNacimiento?.limpio.nilSiVacio, externo = p.idExterno?.limpio.nilSiVacio
@@ -196,7 +196,7 @@ struct Repositorio {
             case (_, .texto(let t)):
                 let t = t.limpio
                 guard !t.isEmpty else { throw Falla.campoVacio(k) }   // la API no deja borrar un campo
-                if k == "nacimiento", t.wholeMatch(of: /\d{4}-\d{2}-\d{2}/) == nil { throw Falla.nacimientoInvalido }
+                if k == "nacimiento", FechasIA.normalizar(t) != t { throw Falla.nacimientoInvalido }
                 limpios[k] = .texto(t)
             }
         }

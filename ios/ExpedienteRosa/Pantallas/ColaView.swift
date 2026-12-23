@@ -80,12 +80,14 @@ struct ColaView: View {
                     .font(.nota).foregroundStyle(Tema.secundario)
                 ForEach(sync.perdidos) { r in
                     let quien = sync.nombre(de: r) ?? "Paciente que no está en este teléfono"
+                    let iguales = sync.perdidos.count { $0.pacienteId == r.pacienteId && Dia.texto($0.fecha) == Dia.texto(r.fecha) }
                     Divider()
                     VStack(alignment: .leading, spacing: 2) {
                         Text(quien).font(.cuerpo.weight(.semibold))
                         Group {
                             Text(r.folio.map { "Folio \($0)" } ?? "Sin folio guardado")
                             Text("Estudio del \(Fechas.dia(r.fecha, .dateTime.day().month(.abbreviated).year()))")
+                            if iguales > 1 { Text("De ese día se perdieron \(iguales) estudios suyos. Registra los \(iguales) antes de quitar estos avisos.") }
                             Text("Lo capturó \(r.capturo ?? "una cuenta que no se apuntó") y lo subió \(r.subio ?? "una cuenta que no se apuntó")")
                             Text(r.porRevisar ? "Pérdida sin confirmar: el servidor se restauró otra vez y falta volver a comprobarla. Se hace al sincronizar."
                                  : r.enConflicto ? "Había chocado con otro estudio. Coordinación tiene que ver si sigue en Conflictos; si no está, hay que registrarlo otra vez."
