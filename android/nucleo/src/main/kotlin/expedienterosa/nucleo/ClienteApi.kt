@@ -34,14 +34,14 @@ class ClienteApi(
     }
 
     @Serializable private data class Credenciales(val usuario: String, val contrasena: String)
-    @Serializable private data class ErrorServidor(val error: String)
+    @Serializable private data class ErrorServidor(val error: String, val reiniciar: Boolean = false)
     @Serializable private data class Resolver(val a: String, val b: String, val decision: String)
 
     private class Respuesta(val codigo: Int, val cuerpo: ByteArray, val etag: String?)
 
     fun entrar(usuario: String, contrasena: String): Entrada {
         val r = pedir("POST", "/sesion", JsonContrato.encodeToString(Credenciales(usuario, contrasena)), sesion = false)
-        if (r.codigo in 400..499) throw Falla(TipoFalla.SIN_PERMISO, mensajeDe(r) ?: "No se pudo entrar. Inténtalo otra vez.")
+        if (r.codigo in 400..499) throw Falla(TipoFalla.SIN_PERMISO, errorDe(r)?.error ?: "No se pudo entrar. Inténtalo otra vez.")
         return leer(Entrada.serializer(), r)
     }
 
@@ -84,8 +84,12 @@ class ClienteApi(
 
     fun paciente(id: String): PacienteRemota = leer(PacienteRemota.serializer(), pedir("GET", "/pacientes/${codificar(id)}"))
 
-    fun decisiones(desde: String?): PaginaDecisiones =
-        leer(PaginaDecisiones.serializer(), pedir("GET", "/decisiones?limite=500" + desde?.let { "&desde=${codificar(it)}" }.orEmpty()))
+    /** `null` si el servidor ya no reconoce ese cursor y hay que empezar de cero. */
+    fun decisiones(desde: String?): PaginaDecisiones? {
+        val r = pedir("GET", "/decisiones?limite=500" + desde?.let { "&desde=${codificar(it)}" }.orEmpty())
+        if (r.codigo == 400 && desde != null && errorDe(r)?.reiniciar == true) return null
+        return leer(PaginaDecisiones.serializer(), r)
+    }
 
     fun jornadas(desde: String, dias: Int): List<Jornada> =
         leer(ListSerializer(Jornada.serializer()), pedir("GET", "/jornadas?desde=${codificar(desde)}&dias=$dias"))
@@ -115,7 +119,7 @@ class ClienteApi(
             401 -> TipoFalla.SESION_VENCIDA
             403 -> TipoFalla.SIN_PERMISO
             404 -> TipoFalla.NO_EXISTE
-            409 -> throw Falla(TipoFalla.CHOCA, mensajeDe(r))
+            409 -> throw Falla(TipoFalla.CHOCA, errorDe(r)?.error)
             426 -> TipoFalla.APP_VIEJA
             429 -> TipoFalla.ESPERAR
             in 500..599 -> TipoFalla.SERVIDOR_CON_PROBLEMAS
@@ -124,8 +128,8 @@ class ClienteApi(
         throw Falla(tipo)
     }
 
-    private fun mensajeDe(r: Respuesta): String? =
-        runCatching { JsonContrato.decodeFromString<ErrorServidor>(r.cuerpo.decodeToString()).error }.getOrNull()
+    private fun errorDe(r: Respuesta): ErrorServidor? =
+        runCatching { JsonContrato.decodeFromString<ErrorServidor>(r.cuerpo.decodeToString()) }.getOrNull()
 
     private fun pedir(
         metodo: String, ruta: String, cuerpo: String? = null, etag: String? = null, sesion: Boolean = true,

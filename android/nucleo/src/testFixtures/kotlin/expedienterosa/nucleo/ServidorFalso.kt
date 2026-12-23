@@ -29,7 +29,7 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
     private class Guardado(val contenido: JsonObject, val resultado: JsonObject)
     data class Cuerpo(val metodo: String, val ruta: String, val texto: String)
 
-    private val http = HttpServer.create(InetSocketAddress("0.0.0.0", puerto), 0)
+    private val http = HttpServer.create(InetSocketAddress("127.0.0.1", puerto), 0)
     private val hilos = Executors.newCachedThreadPool()
     val url get() = "http://127.0.0.1:${http.address.port}/api"
 
@@ -112,9 +112,12 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
             ruta == "/decisiones" -> {
                 val desde = consulta["desde"]
                 val limite = consulta["limite"]?.toInt() ?: 500
-                val resto = if (desde == null) decisiones.toList() else decisiones.drop(decisiones.indexOfFirst { it.cursor == desde } + 1)
-                val pagina = resto.take(limite)
-                200 to JsonContrato.encodeToString(PaginaDecisiones(epoca, pagina, pagina.lastOrNull()?.cursor ?: desde, resto.size > pagina.size))
+                val conocido = desde == null || desde == "0-0" || decisiones.any { it.cursor == desde }
+                if (!conocido) 400 to """{"error":"Ese cursor no es de esta lista.","reiniciar":true}""" else {
+                    val resto = decisiones.drop(decisiones.indexOfFirst { it.cursor == desde } + 1)
+                    val pagina = resto.take(limite)
+                    200 to JsonContrato.encodeToString(PaginaDecisiones(epoca, pagina, pagina.lastOrNull()?.cursor ?: desde ?: "0-0", resto.size > pagina.size))
+                }
             }
             ruta == "/jornadas" -> 200 to JsonContrato.encodeToString(jornadas.toList())
             ruta == "/duplicados" -> if (!coordinacion()) 403 to """{"error":"no"}""" else {

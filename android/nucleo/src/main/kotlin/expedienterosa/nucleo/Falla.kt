@@ -17,6 +17,8 @@ enum class TipoFalla(val mensaje: String, val queHacer: String = SE_REINTENTA) {
     NO_EXISTE("El servidor no lo encontró."),
     /** 400 o 413: algo de lo que se mandó no se pudo leer. */
     NO_SE_ACEPTO("El servidor no aceptó lo que se mandó.", "Avisa a coordinación."),
+    /** Sin espacio, casi siempre. Lo que ya estaba guardado no se toca. */
+    TELEFONO_LLENO("No se pudo guardar en el teléfono.", "Libera espacio e inténtalo otra vez. Lo que ya estaba guardado sigue aquí."),
     /** 409: alguien decidió otra cosa antes. */
     CHOCA("Alguien decidió otra cosa antes.", "Vale la decisión que ya estaba en el servidor."),
 }

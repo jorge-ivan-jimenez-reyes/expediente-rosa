@@ -28,11 +28,12 @@ class Sincronizador(
         try {
             val token = token()
             cola = mandarYDecidir(token)
-            cola.interrupcion?.let { return PuestaAlDia(cola, it) }
+            // Una app vieja sigue bajando a las pacientes, y al final dice que hay que actualizarla.
+            cola.interrupcion?.let { if (it.tipo != TipoFalla.APP_VIEJA) return PuestaAlDia(cola, it) }
             bajarFaltantes(token)
             bajarComunidades(token)
             bajarOrganizacion()
-            PuestaAlDia(cola)
+            PuestaAlDia(cola, cola.interrupcion)
         } catch (f: Falla) {
             PuestaAlDia(cola, f)
         }
@@ -68,7 +69,12 @@ class Sincronizador(
                 total.aplicados + r.aplicados, total.repetidos + r.repetidos, total.conflictos + r.conflictos, r.noMandados,
                 total.posiblesDuplicados + r.posiblesDuplicados, total.cambioEpoca || r.cambioEpoca, r.interrupcion,
             )
-            if (r.interrupcion != null || !bajarDecisiones(token)) return total
+            if (r.interrupcion != null) return total
+            try {
+                if (!bajarDecisiones(token)) return total
+            } catch (f: Falla) {
+                return total.copy(interrupcion = f) // lo mandado ya llegó y se tiene que decir
+            }
             total = total.copy(cambioEpoca = true)
         }
         return total
@@ -76,6 +82,7 @@ class Sincronizador(
 
     /** Devuelve si la base cambió. */
     private fun bajarDecisiones(token: String): Boolean {
+        var deCero = false
         while (true) {
             val cursor = almacen.ajuste(Ajuste.CURSOR)
             val pagina = try {
@@ -84,15 +91,25 @@ class Sincronizador(
                 // Un servidor sin esta ruta todavía recibe lo capturado.
                 if (f.tipo == TipoFalla.NO_EXISTE) return false else throw f
             }
+            if (pagina == null) {
+                if (deCero) throw Falla(TipoFalla.NO_SE_ACEPTO)
+                deCero = true
+                guardar(token) { almacen.ponerAjuste(Ajuste.CURSOR, null) }
+                continue
+            }
+            // Una que esta versión no conoce no se salta: el cursor se queda antes de ella hasta actualizar la app.
+            val conocidas = pagina.decisiones.takeWhile { it.tipo == "unir" || it.tipo == "separar" }
+            val entera = conocidas.size == pagina.decisiones.size
             val cambio = guardar(token) {
                 val cambio = almacen.registrarEpoca(pagina.epoca)
                 if (!cambio) {
-                    pagina.decisiones.forEach(::aplicar)
-                    pagina.cursor?.let { almacen.ponerAjuste(Ajuste.CURSOR, it) }
+                    conocidas.forEach(::aplicar)
+                    (if (entera) pagina.cursor else conocidas.lastOrNull()?.cursor)?.let { almacen.ponerAjuste(Ajuste.CURSOR, it) }
                 }
                 cambio
             }
             if (cambio) return true
+            if (!entera) throw Falla(TipoFalla.APP_VIEJA)
             if (!pagina.hayMas || pagina.cursor == cursor) return false
         }
     }

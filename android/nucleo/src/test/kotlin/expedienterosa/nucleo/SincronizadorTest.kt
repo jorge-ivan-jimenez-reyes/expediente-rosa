@@ -128,6 +128,51 @@ class SincronizadorTest {
         assertEquals(a.id, enfermera.almacen.ficha(b.id)!!.fusionadaEn)
     }
 
+    @Test fun `un cursor que el servidor ya no reconoce se olvida y se empieza de cero`() {
+        val (a, b) = enfermera.alta("Ana") to enfermera.alta("Beatriz")
+        enfermera.sync.ponerAlDia()
+        servidor.decisiones += Decision("7-0", "unir", a.id, b.id)
+        enfermera.almacen.ponerAjuste(Ajuste.CURSOR, "99-0")
+        assertNull(enfermera.sync.ponerAlDia().falla)
+        assertEquals("7-0", enfermera.almacen.ajuste(Ajuste.CURSOR))
+        assertEquals(a.id, enfermera.almacen.ficha(b.id)?.fusionadaEn)
+    }
+
+    @Test fun `si el servidor rechaza hasta el principio de la lista, avisa y no da vueltas`() {
+        servidor.enVezDe = { if (it.ruta.startsWith("/decisiones")) 400 to """{"error":"x","reiniciar":true}""" else null }
+        enfermera.almacen.ponerAjuste(Ajuste.CURSOR, "99-0")
+        assertEquals(TipoFalla.NO_SE_ACEPTO, enfermera.sync.ponerAlDia().falla?.tipo)
+        assertEquals(2, servidor.pedidos.count { it.ruta.startsWith("/decisiones") })
+    }
+
+    @Test fun `una decisión desconocida no se salta, pide actualizar y no detiene lo demás`() {
+        val (a, b) = enfermera.alta("Ana") to enfermera.alta("Beatriz")
+        val (c, d) = enfermera.alta("Carmen") to enfermera.alta("Dora")
+        enfermera.almacen.ponerAjuste(Ajuste.COMUNIDAD, "Comunidad Ficticia")
+        enfermera.sync.ponerAlDia()
+        servidor.decidir("unir", a.id, b.id)
+        servidor.decisiones += Decision("2-0", "deshacer", a.id, b.id)
+        servidor.decisiones += Decision("3-0", "unir", c.id, d.id)
+        enfermera.captura.visita(a.id)
+        servidor.pedidos.clear()
+        val r = enfermera.sync.ponerAlDia()
+        assertEquals(TipoFalla.APP_VIEJA, r.falla?.tipo)
+        assertEquals(1, r.cola.aplicados) // lo capturado sí llegó, y se dice
+        assertEquals("1-0", enfermera.almacen.ajuste(Ajuste.CURSOR))
+        assertEquals(a.id, enfermera.almacen.ficha(b.id)?.fusionadaEn)
+        assertNull(enfermera.almacen.ficha(d.id)?.fusionadaEn) // lo que sigue espera su turno
+        assertTrue(servidor.pedidos.any { it.ruta.startsWith("/pacientes?") })
+        assertEquals(TipoFalla.APP_VIEJA, enfermera.sync.ponerAlDia().falla?.tipo)
+    }
+
+    @Test fun `si la señal se va después de mandar, se dice cuántos llegaron`() {
+        enfermera.alta()
+        servidor.enVezDe = { if (it.ruta.startsWith("/decisiones")) 503 to "" else null }
+        val r = enfermera.sync.ponerAlDia()
+        assertEquals(TipoFalla.SERVIDOR_CON_PROBLEMAS, r.falla?.tipo)
+        assertEquals(2, r.cola.aplicados)
+    }
+
     @Test fun `al restaurar un respaldo viejo se recupera lo que no tenía`() {
         enfermera.alta("Antes")
         enfermera.sync.ponerAlDia()
