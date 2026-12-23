@@ -57,7 +57,7 @@ describe('sync', () => {
     const r = await sync([alta(b)]);
     expect(r.posiblesDuplicados).toHaveLength(1);
     expect(r.posiblesDuplicados[0]).toMatchObject({ pacienteId: b.id, con: a.id });
-    const cola = await get('/api/duplicados');
+    const { pares: cola } = await get('/api/duplicados');
     expect(cola.some((d: any) => [d.a.id, d.b.id].sort().join() === [a.id, b.id].sort().join())).toBe(true);
   });
 
@@ -86,7 +86,7 @@ describe('sync', () => {
     expect(r.posiblesDuplicados).toHaveLength(1);
     await post('/api/duplicados/resolver', { a: madre.id, b: otra.id, decision: 'separar' });
     expect(await valkey.sismember(`distintas:${madre.id}`, otra.id)).toBe(1);
-    expect((await get('/api/duplicados')).some((d: any) => d.a.id === madre.id || d.b.id === madre.id)).toBe(false);
+    expect((await get('/api/duplicados')).pares.some((d: any) => d.a.id === madre.id || d.b.id === madre.id)).toBe(false);
   });
 });
 

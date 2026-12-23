@@ -17,6 +17,7 @@ import { EventoV1, motivoDe, PROTOCOLO, Sync, SyncV1, type Actualizacion, type C
 import { ajustarEstudio, conEtapa, etapaDe, type TEstudio, type TEstudioGuardado, type TEtapa } from './estudio';
 import { estaPendiente, vista } from './vista';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
+import { deCursor, paginaDuplicados } from './duplicados';
 import { clave, claveComunidad } from './texto';
 import { leerOrganizacion } from './organizacion';
 import { decidirSeguimiento, estaIncompleto, type Seguimiento } from './reglas';
@@ -84,6 +85,11 @@ const K = {
 export const DIAS_SEGUIMIENTO = 15;
 const DIA_MS = 24 * 60 * 60 * 1000;
 const fechaMs = (f: string) => { const t = Date.parse(f); return Number.isNaN(t) ? Date.now() : t; };
+/** Lo que contestó un pipeline. Si un comando falló se lanza: un dato que no se pudo leer no es un cero. */
+const sinErrores = (filas: [Error | null, unknown][] | null) => {
+  if (!filas) throw new Error('Valkey no contestó el lote');
+  return filas.map(([error, valor]) => { if (error) throw error; return valor; });
+};
 const chunk2 = (xs: string[]) => Array.from({ length: xs.length / 2 }, (_, i) => [xs[2 * i], xs[2 * i + 1]] as const);
 // Las jornadas son en México: el «día» se corta a medianoche de la CDMX.
 const hoy = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' }).format(new Date());
@@ -837,15 +843,19 @@ app.get('/pacientes/:id', solo(...TODOS), async (c) => {
 });
 
 // Cola de revisión para la coordinadora: ella decide, nunca el sistema solo.
+const Paginado = z.object({ limite: z.coerce.number().int().min(1).max(500).default(50), cursor: z.string().max(2000).optional() });
 app.get('/duplicados', solo(...COORD), async (c) => {
-  const pares = await valkey.zrevrange(K.duplicados, 0, 50);
-  const out = [];
-  for (const llave of pares) {
-    const d = await valkey.hgetall(llave);
-    const [a, b] = [await leerPaciente(d.a), await leerPaciente(d.b)];
-    out.push({ llave, puntaje: Number(d.puntaje), razones: d.razones, a: a && ver(c, 'paciente', a), b: b && ver(c, 'paciente', b) });
+  const q = Paginado.safeParse(c.req.query());
+  if (!q.success) return c.json({ error: q.error.issues }, 400);
+  const cursor = q.data.cursor ? deCursor(q.data.cursor) : undefined;
+  if (cursor === null) return c.json({ error: 'Ese cursor no sirve. Vuelve a empezar desde la primera página.' }, 400);
+  const pagina = await paginaDuplicados(valkey, K.duplicados, q.data.limite, cursor);
+  const pares = [];
+  for (const { a: idA, b: idB, ...par } of pagina.pares) {
+    const [a, b] = [await leerPaciente(idA), await leerPaciente(idB)];
+    pares.push({ ...par, a: a && ver(c, 'paciente', a), b: b && ver(c, 'paciente', b) });
   }
-  return c.json(out);
+  return c.json({ ...pagina, pares });
 });
 
 const Resolver = z.object({ a: z.string(), b: z.string(), decision: z.enum(['unir', 'separar']) });
@@ -1154,12 +1164,12 @@ async function cargarExpedientes(ids: string[]): Promise<Expediente[]> {
   if (!ids.length) return [];
   const p1 = valkey.pipeline();
   for (const id of ids) p1.hgetall(K.paciente(id)).lrange(K.estudios(id), 0, -1).zrange(K.visitas(id), 0, -1);
-  const r1 = ((await p1.exec()) ?? []).map(([, v]) => v);
+  const r1 = sinErrores(await p1.exec());
   const crudos = ids.map((_, i) => ({ h: r1[3 * i] as Record<string, string>, est: r1[3 * i + 1] as string[], vids: r1[3 * i + 2] as string[] }))
     .filter((x) => x.h?.id && !x.h.fusionadaEn);
   const p2 = valkey.pipeline();
   for (const x of crudos) for (const v of x.vids) p2.hgetall(K.visita(v));
-  const visitas = ((await p2.exec()) ?? []).map(([, v]) => v as Record<string, string>);
+  const visitas = sinErrores(await p2.exec()) as Record<string, string>[];
   let i = 0;
   return crudos.map((x) => {
     const vs = x.vids.map(() => visitas[i++]).filter((v) => v?.id) as unknown as TVisita[];
@@ -1393,7 +1403,7 @@ app.get('/resumen', solo(...COORD), async (c) => {
 async function contarPacientes() {
   const p = valkey.pipeline();
   for (const id of await valkey.smembers(K.todas)) p.hexists(K.paciente(id), 'fusionadaEn');
-  return ((await p.exec()) ?? []).filter(([, unida]) => unida === 0).length;
+  return sinErrores(await p.exec()).filter((unida) => unida === 0).length;
 }
 app.get('/estadisticas', solo(...COORD), async (c) => c.json({
   pacientes: await contarPacientes(),

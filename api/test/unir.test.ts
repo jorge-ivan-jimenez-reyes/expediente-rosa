@@ -492,6 +492,87 @@ describe('cola de duplicados al unir', () => {
   });
 });
 
+describe('GET /duplicados por páginas', () => {
+  // Pares escritos directo en la cola: 130, y de 30 en 30 con el mismo puntaje.
+  const N = 130;
+  const parDe = (i: number) => { const n = String(i).padStart(3, '0'); return { a: `ficha-a-${n}`, b: `ficha-b-${n}`, llave: `duplicado:ficha-a-${n}|ficha-b-${n}`, puntaje: 1 - Math.floor(i / 30) * 0.03 }; };
+  async function poner(...is: number[]) {
+    const m = otro.multi();
+    for (const { a, b, llave, puntaje } of is.map(parDe)) {
+      for (const id of [a, b]) m.hset(`paciente:${id}`, { id, folio: id, nombre: 'Rosa', apellidoPaterno: 'Ficticia', comunidad: 'Tuxpan', creada: '2026-11-21' });
+      m.hset(llave, { a, b, puntaje: puntaje.toFixed(3), razones: 'nombre parecido' }).zadd('duplicados', puntaje, llave);
+    }
+    await m.exec();
+  }
+  const quitar = async (i: number) => { const { llave } = parDe(i); await otro.multi().zrem('duplicados', llave).del(llave).exec(); };
+  const pagina = (cursor: string | null, limite?: number) => get(`/api/duplicados?${new URLSearchParams({ ...(limite ? { limite: String(limite) } : {}), ...(cursor ? { cursor } : {}) })}`);
+  async function recorrer(limite: number, entrePaginas: (n: number, vistos: string[]) => Promise<unknown> = async () => {}) {
+    const vistos: string[] = [];
+    let cursor: string | null = null, n = 0;
+    do {
+      const r: any = await pagina(cursor, limite);
+      expect(r.pares.length).toBeLessThanOrEqual(limite);
+      vistos.push(...r.pares.map((p: any) => p.llave));
+      cursor = r.siguiente;
+      await entrePaginas(++n, vistos);
+    } while (cursor && n < 200);
+    return vistos;
+  }
+  const todos = Array.from({ length: N }, (_, i) => i);
+
+  it('sin límite trae 50, dice cuántos hay y el puntaje más alto va primero', async () => {
+    await poner(...todos);
+    const r = await get('/api/duplicados');
+    expect([r.pares.length, r.total]).toEqual([50, N]);
+    expect(r.siguiente).toEqual(expect.any(String));
+    expect(r.pares[0]).toMatchObject({ puntaje: 1, razones: 'nombre parecido', a: { folio: expect.any(String) }, b: { folio: expect.any(String) } });
+    const puntajes = r.pares.map((p: any) => p.puntaje);
+    expect(puntajes).toEqual([...puntajes].sort((x, y) => y - x));
+  });
+
+  it.each([1, 7, 50, 130, 500])('de %i en %i salen todos una sola vez, con todo y empates', async (limite) => {
+    await poner(...todos);
+    const vistos = await recorrer(limite);
+    expect(vistos).toHaveLength(N);
+    expect(new Set(vistos).size).toBe(N);
+  });
+
+  it('una cola vacía no tiene siguiente', async () => {
+    expect(await pagina(null)).toEqual({ pares: [], total: 0, siguiente: null });
+  });
+
+  it('si se resuelven pares entre páginas, incluido el último que se vio, no se salta ni se repite ninguno', async () => {
+    await poner(...todos);
+    const quitados = new Set<string>();
+    const vistos = await recorrer(20, async (_, van) => {
+      const ultimo = van[van.length - 1], otroMas = van[van.length - 5];
+      for (const llave of [ultimo, otroMas]) { quitados.add(llave); await otro.zrem('duplicados', llave); await otro.del(llave); }
+    });
+    expect(new Set(vistos).size).toBe(vistos.length);
+    expect(vistos).toHaveLength(N);
+    expect((await pagina(null)).total).toBe(N - quitados.size);
+  });
+
+  it('si entran pares entre páginas, los que ya estaban salen todos y ninguno se repite', async () => {
+    await poner(...todos.filter((i) => i % 2 === 0));
+    const vistos = await recorrer(10, async (n) => { await poner(...todos.filter((i) => i % 2 === 1).slice((n - 1) * 5, n * 5)); });
+    expect(new Set(vistos).size).toBe(vistos.length);
+    expect(vistos).toEqual(expect.arrayContaining(todos.filter((i) => i % 2 === 0).map((i) => parDe(i).llave)));
+  });
+
+  it('si el resto se resolvió, la siguiente página viene vacía y termina', async () => {
+    await poner(...todos);
+    const { siguiente } = await pagina(null, 100);
+    for (const i of todos) await quitar(i);
+    expect(await pagina(siguiente)).toEqual({ pares: [], total: 0, siguiente: null });
+  });
+
+  it('un cursor inventado o un límite fuera de rango es 400', async () => {
+    const malos = ['cursor=nada', `cursor=${Buffer.from('["x","y"]').toString('base64url')}`, `cursor=${Buffer.from('[1]').toString('base64url')}`, 'limite=0', 'limite=501', 'limite=mucho'];
+    for (const q of malos) expect((await coord.request(`/api/duplicados?${q}`)).status, q).toBe(400);
+  });
+});
+
 it('una ficha unida no sale en ninguna lista, tampoco si se unió antes de este cambio', async () => {
   if (await hayModuloSearch(valkey)) await crearIndice(valkey); // vaciar la base se lleva el índice de búsqueda
   const vieja = paciente({ nombre: 'Lupita', ...persona });
@@ -509,4 +590,12 @@ it('una ficha unida no sale en ninguna lista, tampoco si se unió antes de este 
   expect((await get('/api/jornadas'))[0].pacientesPrevias).toBe(1);
   expect((await get('/api/estadisticas')).pacientes).toBe(1);
   expect(await ficha(b)).toMatchObject({ id: b.id, fusionadaEn: a.id });
+});
+
+it('si el conteo de pacientes no se puede leer, contesta error y no una cifra menor', async () => {
+  await sync(alta(a), alta(ajena));
+  expect(await get('/api/estadisticas')).toMatchObject({ pacientes: 2 });
+  await otro.set('paciente:dañada', 'no es una ficha');
+  await otro.sadd('pacientes', 'dañada');
+  expect((await coord.request('/api/estadisticas')).status).toBe(500);
 });

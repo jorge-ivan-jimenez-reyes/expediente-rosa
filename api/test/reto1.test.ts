@@ -111,7 +111,7 @@ describe('campos clínicos del formato de EIRA', () => {
     const rc = await sync([alta(c)]);
     const conA = rc.posiblesDuplicados.find((d: any) => d.con === a.id);
     expect(conA.razones).not.toContain('distinta entidad de nacimiento');
-    const cola = await get('/api/duplicados');
+    const { pares: cola } = await get('/api/duplicados');
     const par = cola.find((d: any) => [d.a.id, d.b.id].sort().join() === [a.id, b.id].sort().join());
     expect(par.puntaje).toBeCloseTo(0.9, 3);
     expect(par.razones).toContain('distinta entidad de nacimiento');
