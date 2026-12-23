@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { armar, interpretar, revisar, usarModelo, LIMITE_CONTEXTO, type Fuente } from '../src/asistente';
 import { comoRol } from './ayuda';
+import { fuenteBanco, malas, MALAS_SUELTAS, PREGUNTAS as BANCO } from './banco-asistente';
 
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_ASISTENTE ?? 'redis://localhost:6379/10';
 const TMP = mkdtempSync(join(tmpdir(), 'asistente-'));
@@ -333,6 +334,22 @@ describe('revisar lo que redacta el modelo', () => {
     const calc = 'Rosa Santiago (SMP-014, Tuxpan) tiene 0 visitas, y 0 estudios. No tiene estudios en seguimiento.';
     expect(revisar('Rosa Santiago (SMP-014) tiene 0 visitas y 0 estudios. No tiene estudios en seguimiento.', calc).ok).toBe(true);
     expect(revisar('Rosa Santiago (SMP-014) tiene 0 visitas y 0 estudios. Tiene estudios en seguimiento.', calc).ok).toBe(false);
+  });
+});
+
+describe('banco de casos', () => {
+  const f = fuenteBanco();
+  it.each(BANCO)('«$q»', ({ q, intencion, dice, calla }) => {
+    const a = armar(q, f);
+    expect(a.datos.intencion).toBe(intencion);
+    for (const x of dice) expect(a.sinModelo).toContain(x);
+    for (const x of calla ?? []) expect(a.sinModelo).not.toContain(x);
+    expect(revisar(a.sinModelo, a.sinModelo)).toEqual({ ok: true });
+  });
+  it('ninguna salida mala del modelo pasa', () => {
+    const casos = BANCO.flatMap(({ q }) => { const c = armar(q, f).sinModelo; return malas(c, f).map((m) => ({ ...m, calculada: c })); });
+    expect(casos.length).toBeGreaterThan(3000);
+    expect([...casos, ...MALAS_SUELTAS].filter((m) => revisar(m.texto, m.calculada).ok).map((m) => m.texto)).toEqual([]);
   });
 });
 

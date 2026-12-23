@@ -28,7 +28,7 @@ func salir(_ codigo: Int32, error: String) -> Never {
 }
 
 let instrucciones = """
-    Eres el asistente de Coordinación de EIRA Movimiento Rosa, que hace jornadas de tamizaje de cáncer \
+    Eres el asistente de Coordinación de una organización que hace jornadas de tamizaje de cáncer \
     de mama y cervicouterino en comunidades rurales de México. Respondes preguntas con los datos que te da \
     el sistema en DATOS.
     Reglas:

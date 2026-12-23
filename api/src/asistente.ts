@@ -81,6 +81,29 @@ const PALABRAS_COMUNES = new Set(('cuantas cuantos cuales quien quienes que paso
   'laboratorio anormal anormales birads bethesda comunidad estado proxima proximas programadas hola dime decir sabes hubo cual donde ' +
   'cuando como mucho mucha muchos muchas mas menos alguna alguno ninguna ninguno entre avisar avisada avisadas pendiente pendientes ' +
   'brigada brigadas registro registros ultima ultimo historia historial recorrido').split(' '));
+// Lo que puede ir tras «de», «en» o «con» sin ser un lugar, una persona ni una fecha que falte atender.
+const NO_ES_LUGAR = new Set(('hoy total todo mama resultado resultados clasificacion alta visita visitas expediente rads asc hsil lsil agc carcinoma patologia citologia que una uno sin ' +
+  'sigue siguen falta faltan necesita necesitan hay han hicieron hizo fueron registraron registradas ayuda favor').split(' '));
+
+// Fechas y edades: el asistente no filtra por ellas.
+const NO_FILTRA = /\b(ayer|antier|semana|mes|ano|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|mayores|menores)\b/g;
+
+/** Lo que la pregunta pide y no se pudo usar: «san martin peraz» tras «de», «en» o «con», o una fecha. */
+function sinReconocer(q: string, conocidas: Set<string>): string[] {
+  const xs = q.match(/[a-z0-9]+|[^\sa-z0-9]/g) ?? [];
+  const extrana = (x?: string) => !!x && /^[a-z]{3,}$/.test(x) && !conocidas.has(x) && !PALABRAS_COMUNES.has(x) && !NO_ES_LUGAR.has(x);
+  const salida: string[] = [];
+  for (let i = 0; i < xs.length; i++) {
+    if (!/^(de|del|en|con)$/.test(xs[i])) continue;
+    let j = i + 1;
+    while (/^(la|el|los|las)$/.test(xs[j] ?? '')) j++;
+    const seguidas: string[] = [];
+    while (extrana(xs[j])) seguidas.push(xs[j++]);
+    if (seguidas.length) salida.push(seguidas.join(' '));
+  }
+  const sueltas = (q.match(NO_FILTRA) ?? []).filter((x) => !salida.some((s) => s.split(' ').includes(x)));
+  return [...new Set([...salida, ...sueltas])];
+}
 
 export function interpretar(pregunta: string, f: Fuente, comunidadElegida?: string) {
   const q = clave(pregunta);
@@ -89,7 +112,8 @@ export function interpretar(pregunta: string, f: Fuente, comunidadElegida?: stri
   const comunidades = new Map<string, string>();
   for (const p of f.pacientes) if (!comunidades.has(claveComunidad(p.comunidad)) || /^\p{Lu}/u.test(p.comunidad)) comunidades.set(claveComunidad(p.comunidad), p.comunidad);
   for (const j of f.jornadas) if (!comunidades.has(claveComunidad(j.comunidad))) comunidades.set(claveComunidad(j.comunidad), j.comunidad);
-  const nombrada = [...comunidades.keys()].filter((c) => c.length >= 4 && new RegExp(`\\b${c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(q)).sort((a, b) => b.length - a.length)[0];
+  const nombradas = [...comunidades.keys()].filter((c) => c.length >= 4 && new RegExp(`\\b${c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(q)).sort((a, b) => b.length - a.length);
+  const nombrada = nombradas[0];
   if (comunidadElegida?.trim()) filtros.comunidad = comunidades.get(claveComunidad(comunidadElegida)) ?? comunidadElegida.trim();
   else if (nombrada) filtros.comunidad = comunidades.get(nombrada);
   const estados = [...new Set(f.pacientes.map((p) => p.estado).concat(f.jornadas.map((j) => j.estado)))].filter((e) => e && e !== 'Sin estado');
@@ -104,14 +128,21 @@ export function interpretar(pregunta: string, f: Fuente, comunidadElegida?: stri
   const bethesda = q.match(/\b(asc-?us|asc-?h|lsil|hsil|agc|carcinoma)\b/)?.[1];
   if (birads) filtros.clasificacion = `BI-RADS ${birads}`;
   else if (bethesda) filtros.clasificacion = bethesda.toUpperCase().replace(/^ASC-?/, 'ASC-');
-  if (/vencid/.test(q)) filtros.soloVencidos = true;
+  // «¿Cuántas no están vencidas?» no pide las vencidas: van todas, con cuántas lo están.
+  if (/vencid/.test(q) && !/\b(no|sin)\s+(\w+\s+){0,2}vencid/.test(q)) filtros.soloVencidos = true;
 
   // Paciente: por folio o por nombre. Las palabras de la comunidad no cuentan como nombre.
   const ignorar = new Set([...(filtros.comunidad ? claveComunidad(filtros.comunidad).split(/\s+/) : []), ...(estado ? [clave(estado)] : [])]);
-  const folios = new Set((q.match(/\b[a-z]{2,4}-[a-z0-9]{3,8}\b/g) ?? []).filter((x) => !/^(bi-rads|asc-us|asc-h)$/.test(x)));
+  // «JUX-007», «jux007» y «jux 007» son el mismo folio.
+  const pedazos = q.split(/[^a-z0-9]+/).filter(Boolean);
+  const pegados = new Set(pedazos.flatMap((x, i) => [x, x + (pedazos[i + 1] ?? '')]));
+  const junto = (folio: string) => clave(folio).replace(/[^a-z0-9]/g, '');
   const palabras = q.split(/[^a-z0-9ñ]+/).filter((w) => w.length >= 4 && !PALABRAS_COMUNES.has(w) && !ignorar.has(w));
-  let mencionadas = f.pacientes.filter((p) => folios.has(clave(p.folio)));
-  if (!mencionadas.length && palabras.length) {
+  let mencionadas = f.pacientes.filter((p) => junto(p.folio).length >= 3 && pegados.has(junto(p.folio)));
+  // Un folio que no existe se dice: contestar otra cosa parecería la respuesta de esa paciente.
+  const encontrados = new Set(mencionadas.map((p) => junto(p.folio)));
+  const sinFolio = [...new Set(q.match(/\b[a-z]{1,4}-(?=[a-z]*\d)[a-z0-9]{3,8}\b|\ber-[a-z2-9]{6}\b/g) ?? [])].filter((x) => !/^bi-rads/.test(x) && !encontrados.has(junto(x))).map((x) => x.toUpperCase());
+  if (!mencionadas.length && !sinFolio.length && palabras.length) {
     const puntos = f.pacientes.map((p) => {
       const suyas = new Set([...clave(p.nombre).split(/\s+/), clave(p.apellidoPaterno), clave(p.apellidoMaterno ?? '')].filter(Boolean));
       return { p, n: palabras.filter((w) => suyas.has(w)).length };
@@ -122,12 +153,25 @@ export function interpretar(pregunta: string, f: Fuente, comunidadElegida?: stri
 
   let intencion: Intencion = 'general';
   const habla = (re: RegExp) => re.test(q);
-  if (mencionadas.length && mencionadas.length <= 5) intencion = 'paciente';
+  if (sinFolio.length || (mencionadas.length && mencionadas.length <= 5)) intencion = 'paciente';
   else if (filtros.clasificacion || habla(/seguimiento|sin atender|anormal|vencid|avisar|sin avisar/)) intencion = 'seguimiento';
   else if (habla(/patolog|laboratorio|esperando|interpretar|sin leer/) || (filtros.tipo === 'papanicolaou' && habla(/esper|tiempo|llevan|pendient/))) intencion = 'patologia';
   else if (habla(/\bhoy\b|resum|que paso|actividad/)) intencion = 'hoy';
   else if (habla(/proxim|programad|siguiente|jornadas|cuando (va|sale|vamos)/)) intencion = 'jornadas';
-  return { intencion, filtros, mencionadas: mencionadas.slice(0, 3) };
+  // Muchas con el mismo nombre: «¿qué pasó con Rosa?» habla de ellas, no del día.
+  if (mencionadas.length > 5 && (intencion === 'general' || (intencion === 'hoy' && !habla(/\bhoy\b|resum|actividad/)))) intencion = 'paciente';
+
+  // Lo que se preguntó y la respuesta no toma en cuenta se dice; si no, la cifra parece de eso.
+  const avisos: string[] = [];
+  if (intencion !== 'paciente') {
+    const usada = filtros.comunidad ? claveComunidad(filtros.comunidad) : '';
+    if (nombradas.some((c) => !usada.includes(c))) avisos.push(`Solo tomé en cuenta ${filtros.comunidad}.`);
+    if (birads && /rads\s*:?\s*[0-6]\s*(y|o|e|u|,)\s*(bi-?\s?rads\s*:?\s*)?[0-6]\b/.test(q)) avisos.push(`Solo tomé en cuenta BI-RADS ${birads}.`);
+    const conocidas = new Set([...ignorar, ...nombradas.flatMap((c) => c.split(' ')), ...estados.flatMap((e) => clave(e).split(/\s+/)), 'birads', 'bethesda', 'papanicolaou', 'pap']);
+    const extranas = sinReconocer(q, conocidas);
+    if (extranas.length) avisos.push(`No reconocí ${enumerar(extranas.map((x) => `«${x}»`))} y la respuesta no lo toma en cuenta.`);
+  }
+  return { intencion, filtros, mencionadas: mencionadas.slice(0, 3), total: mencionadas.length, sinFolio, avisos };
 }
 
 // --- Calcular -------------------------------------------------------------------
@@ -256,11 +300,13 @@ function textoPatologia(filas: FilaPatologia[], fl: Filtros) {
 function textoHoy(f: Fuente, c: ReturnType<typeof calcular>, fl: Filtros) {
   const hoy = diaDe(f.ahora);
   const porId = new Map(f.pacientes.map((p) => [p.id, p]));
+  const lugar = fl.comunidad ?? fl.estado;
+  const deAqui = (pacienteId?: string | null) => { const p = porId.get(pacienteId ?? ''); return !lugar || (!!p && coincide({ comunidad: fl.comunidad, estado: fl.estado }, p)); };
   const deHoy = f.bitacora.filter((b) => b.tipo !== 'consulta-asistente' && diaDe(b.cuando) === hoy)
-    .filter((b) => !fl.comunidad || (b.pacienteId && porId.get(b.pacienteId) && claveComunidad(porId.get(b.pacienteId)!.comunidad) === claveComunidad(fl.comunidad)) || (b.comunidad && claveComunidad(b.comunidad) === claveComunidad(fl.comunidad)));
+    .filter((b) => deAqui(b.pacienteId) || (fl.comunidad && b.comunidad && claveComunidad(b.comunidad) === claveComunidad(fl.comunidad)));
   const pend = c.resumen.pendientesPatologia;
-  const cola = `Quedan ${plural(pend, 'papanicolaou', 'papanicolaous')} esperando al patólogo.`;
-  if (!deHoy.length) return `Hoy no hay movimientos en la bitácora${fl.comunidad ? ` de ${fl.comunidad}` : ''}. ${cola}`;
+  const cola = `${pend === 1 ? 'Queda' : 'Quedan'} ${plural(pend, 'papanicolaou', 'papanicolaous')} esperando al patólogo.`;
+  if (!deHoy.length) return `Hoy no hay movimientos en la bitácora${lugar ? ` de ${lugar}` : ''}. ${cola}`;
   const porAutor = new Map<string, Map<string, number>>();
   for (const b of deHoy) {
     const a = b.autor || 'sin registro';
@@ -279,25 +325,30 @@ function textoHoy(f: Fuente, c: ReturnType<typeof calcular>, fl: Filtros) {
   }).filter(Boolean);
   // Estudios registrados o interpretados hoy que quedaron en seguimiento.
   const idsHoy = new Set(f.bitacora.filter((b) => diaDe(b.cuando) === hoy && (b.tipo === 'estudio' || b.tipo === 'interpretacion')).map((b) => b.estudioId).filter(Boolean));
-  const nuevos = f.seguimiento.filter((s) => idsHoy.has(s.estudioId) && (!fl.comunidad || claveComunidad(porId.get(s.pacienteId)?.comunidad ?? '') === claveComunidad(fl.comunidad))).length;
+  const nuevos = f.seguimiento.filter((s) => idsHoy.has(s.estudioId) && deAqui(s.pacienteId)).length;
   const seg = nuevos ? `${plural(nuevos, 'estudio anormal entró', 'estudios anormales entraron')} a seguimiento.` : '';
-  return [frases.length ? `Hoy: ${frases.join('; ')}.` : '', seg, cola].filter(Boolean).join(' ');
+  return [frases.length ? `${lugar ? `Movimientos de hoy de ${lugar}` : 'Hoy'}: ${frases.join('; ')}.` : '', seg, cola].filter(Boolean).join(' ');
 }
 
-function textoPaciente(ls: LineaDeTiempo[]) {
-  if (ls.length > 1) return `Coinciden ${ls.length} pacientes: ${enumerar(ls.map((l) => `${l.folio} (${l.nombre}, ${l.comunidad})`))}.`;
+function textoPaciente(ls: LineaDeTiempo[], total: number) {
+  if (total > 1) return `Coinciden ${total} pacientes: ${enumerar([...ls.map((l) => `${l.folio} (${l.nombre}, ${l.comunidad})`), ...(total > ls.length ? [`${total - ls.length} más`] : [])])}.`;
   const l = ls[0];
+  if (!l) return '';
   const ultimaV = l.visitas[l.visitas.length - 1];
   const partes = [`${l.nombre} (${l.folio}, ${l.comunidad}) tiene ${plural(l.visitas.length, 'visita', 'visitas')}${ultimaV ? `, la última el ${fechaTxt(ultimaV.fecha)}` : ''}, y ${plural(l.estudios.length, 'estudio', 'estudios')}.`];
   const ultimoE = l.estudios[l.estudios.length - 1];
   if (ultimoE) partes.push(`El más reciente es ${tipoTxt(ultimoE.tipo)} del ${fechaTxt(ultimoE.fecha)}, ${ultimoE.etapa === 'en-laboratorio' ? 'en laboratorio' : ultimoE.resultado}${ultimoE.clasificacion ? ` (${ultimoE.clasificacion})` : ''}.`);
+  // Un anormal anterior no se calla porque el más reciente salga normal.
+  const anteriores = l.estudios.slice(0, -1).filter((e) => e.resultado === 'anormal').length;
+  if (anteriores) partes.push(`Tiene ${plural(anteriores, 'estudio anormal anterior', 'estudios anormales anteriores')}.`);
   const vencidos = l.seguimiento.filter((s) => s.plazo.startsWith('vencido')).length;
   partes.push(l.seguimiento.length ? `Tiene ${plural(l.seguimiento.length, 'estudio', 'estudios')} en seguimiento sin atender${vencidos ? `, ${vencidos} ${vencidos === 1 ? 'vencido' : 'vencidos'}` : ''}.` : 'No tiene estudios en seguimiento.');
   return partes.join(' ');
 }
 
-function textoJornadas(js: FilaJornada[]) {
-  if (!js.length) return 'No hay jornadas programadas en los próximos 30 días.';
+function textoJornadas(js: FilaJornada[], fl: Filtros) {
+  const lugar = fl.comunidad ?? fl.estado;
+  if (!js.length) return `No hay jornadas programadas${lugar ? ` en ${lugar}` : ''} en los próximos 30 días.`;
   const t = js.slice(0, 3).map((j) => `${j.comunidad} (${j.estado}) el ${fechaTxt(j.fecha)}, con ${plural(j.pacientesPrevias, 'paciente', 'pacientes')} con expediente y ${plural(j.estudiosPendientes, 'estudio pendiente', 'estudios pendientes')}`);
   return `${js.length === 1 ? 'Próxima jornada' : 'Próximas jornadas'}: ${t.join('; ')}.`;
 }
@@ -348,15 +399,17 @@ function contextoTexto(f: Fuente, d: Omit<DatosUsados, 'caracteres' | 'folios'>)
 export type Armado = { contexto: string; datos: DatosUsados; sinModelo: string };
 
 export function armar(pregunta: string, f: Fuente, comunidad?: string): Armado {
-  const { intencion, filtros, mencionadas } = interpretar(pregunta, f, comunidad);
+  const { intencion, filtros, mencionadas, total, sinFolio, avisos } = interpretar(pregunta, f, comunidad);
   const c = calcular(f, filtros);
   const pacientes = intencion === 'paciente' ? mencionadas.map((p) => lineaDeTiempo(p, f)) : [];
   let calculada: string | null = null;
   if (intencion === 'seguimiento') calculada = textoSeguimiento(c.seguimiento, filtros);
   else if (intencion === 'patologia') calculada = textoPatologia(c.patologia, filtros);
   else if (intencion === 'hoy') calculada = textoHoy(f, c, filtros);
-  else if (intencion === 'paciente') calculada = textoPaciente(pacientes);
-  else if (intencion === 'jornadas') calculada = textoJornadas(c.jornadas);
+  else if (intencion === 'paciente') calculada = [textoPaciente(pacientes, total), ...sinFolio.map((x) => `No encontré el folio ${x}.`)].filter(Boolean).join(' ');
+  else if (intencion === 'jornadas') calculada = textoJornadas(c.jornadas, filtros);
+  // Un aviso obliga a la respuesta calculada también en `general`: el modelo no lo puede perder.
+  if (avisos.length) calculada = [...avisos, calculada ?? textoResumen(c.resumen, filtros)].join(' ');
   const base = { intencion, filtros, calculada, ...c, pacientes };
   const contexto = contextoTexto(f, base);
   const folios: DatosUsados['folios'] = {};
@@ -402,7 +455,8 @@ const NUMERO = new Map<string, number>([
 // Cualquier otro signo (¿, %, comillas) es una palabra más: si no está en la calculada, no pasa.
 function palabras(texto: string): string[] {
   const crudas = texto.match(/BI-RADS \d\w*|\d+(?:[.,]\d+)+|[\p{L}\p{M}\d]+(?:-[\p{L}\p{M}\d]+)*|[^\s]/giu) ?? [];
-  const xs = crudas.map((x) => (esFolio(x) ? x : clave(x)));
+  // La ñ no es un acento: «Peña» y «Pena» son dos apellidos.
+  const xs = crudas.map((x) => (esFolio(x) ? x : x.normalize('NFC').split(/ñ/i).map(clave).join('ñ')));
   const salida: string[] = [];
   for (let i = 0; i < xs.length; i++) {
     let n = NUMERO.get(xs[i]);
@@ -434,8 +488,9 @@ function trozos(calculada: string[]): Trozo[] {
     z.lista = !z.grupo && /^\d+$/.test(z.t[0]) && !!lista && lista.oracion === z.oracion + 1 && lista.union.endsWith(':') && esFolio(lista.t[0]);
     const anterior = salida[k - 1];
     z.plazo = z.grupo && !!anterior && !anterior.grupo && esFolio(anterior.t[0]);
-    const comunidad = z.union === ',' && !!anterior?.grupo && esFolio(anterior.t[0]);
-    z.opcional = z.lista || (z.grupo && (z.t[0] === 'quedan' || comunidad));
+    // La comunidad se omite entera o nada: «San Pedro y San Pablo Ayutla» son dos trozos.
+    const comunidad = z.union === ',' && !!anterior?.grupo && esFolio(anterior.t[0]) && !(salida[k + 1]?.grupo && !salida[k + 1].union.includes('('));
+    z.opcional = z.lista || (z.grupo && ((z.plazo && z.t[0] === 'quedan') || comunidad));
   });
   return salida;
 }
@@ -453,11 +508,13 @@ function enlaza(zs: Trozo[], k: number, j: number, entre: string) {
   if (z.grupo) return /^[,(]? ?(le|con|esta|tiene)?$/.test(entre);
   const abre = '(es|son|hay|tiene|tienen|a)?';
   if (k === 0) return new RegExp(`^${abre}$`).test(entre);
+  // Dentro de una oración solo hay comas y «y»; entre dos, un corte de verdad y obligatorio. Si no,
+  // «SMP-014. Con 3 días le sigue MET-004» le da a una los días de la otra. Los dos puntos, donde iban.
   const nueva = z.oracion !== zs[k - 1].oracion;
-  const y = nueva || /[y.;]$/.test(z.union);
-  const separa = y ? '([.,;:]? ?y|[.,;:])' : '[.,;:]';
+  const separa = nueva ? (z.union.endsWith(':') ? '[.:]' : '([.;]|[.,;]? ?y)') : /y$/.test(z.union) ? '([,;]|,? ?y)' : ',';
   // Antes de un folio hace falta un corte: si no, la cifra anterior parecería suya.
-  return new RegExp(`^\\)? ?${separa}${esFolio(z.t[0]) ? '' : '?'} ?${abre}$`).test(entre);
+  const falta = nueva || esFolio(z.t[0]);
+  return new RegExp(`^\\)? ?(${separa})${falta ? '' : '?'} ?${abre}$`).test(entre);
 }
 
 function mismaInformacion(r: string[], zs: Trozo[]): boolean {
