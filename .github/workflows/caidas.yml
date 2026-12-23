@@ -35,7 +35,7 @@ jobs:
             exit $mal
           fi
           # Cada API descompuesta tiene que salir con 1 y terminar; si sale con 0, la prueba no ve ese daño.
-          atrapa() { ../.github/caidas.sh always normal 21 4 "$@"; s=$?; [ $s = 1 ] && ! grep -q "NO TERMINÓ" r.err || { echo "!! NO LO ATRAPÓ (salida $s): $1"; mal=1; }; }
+          atrapa() { ../.github/caidas.sh always normal 21 4 "$@" && s=0 || s=$?; [ $s = 1 ] && ! grep -q "NO TERMINÓ" r.err || { echo "!! NO LO ATRAPÓ (salida $s): $1"; mal=1; }; }
           atrapa "unir pierde las firmas" "['del', K.consentimientos(b)]," "['del', K.consentimientos(b)], ['del', K.consentimientos(a)],"
           atrapa "unir sin renglón en decisiones" "      comandoDecision('unir', a, b)," ""
           atrapa "unir no cambia de quién es el seguimiento" "redis.call('HSET', llaveSeguimiento .. id, 'pacienteId', a)" "redis.call('EXISTS', llaveSeguimiento .. id)"
