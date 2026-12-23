@@ -22,8 +22,19 @@ java { targetCompatibility = JavaVersion.VERSION_17 }
 sourceSets.test { resources.srcDir("../../contrato") }
 
 tasks.test {
-    useJUnitPlatform()
+    useJUnitPlatform { excludeTags("api-real") }
     testLogging { events("failed"); setExceptionFormat("short") }
+}
+
+tasks.register<Test>("apiReal") {
+    description = "Teléfonos completos contra una API de pruebas: -Papi=http://127.0.0.1:8787/api, y -Pcontrasena si no es la de la demo"
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    useJUnitPlatform { includeTags("api-real") }
+    providers.gradleProperty("api").orNull?.let { systemProperty("api", it) }
+    systemProperty("contrasena", providers.gradleProperty("contrasena").getOrElse("demo-rosa-2026"))
+    outputs.upToDateWhen { false }
+    testLogging { events("passed", "failed"); setExceptionFormat("full") }
 }
 
 tasks.register<JavaExec>("servidorFalso") {
