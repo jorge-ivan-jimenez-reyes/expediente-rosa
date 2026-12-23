@@ -202,7 +202,7 @@ describe('cuerpos', () => {
     const punto = [1.2345678901234567e-7, 1.2345678901234567e-7];
     const firmado = () => ({ llave: randomUUID(), tipo: 'consentimiento', consentimiento: {
       id: randomUUID(), pacienteId: p, version: 'demo-1', huellaTexto: 'a'.repeat(64), aceptado: '2026-12-01', registradoPor: 'e',
-      firma: { metodo: 'dedo', trazos: Array.from({ length: 200 }, () => Array(25).fill(punto)) } } });
+      firma: { metodo: 'dedo', trazos: [...Array.from({ length: 199 }, () => Array(25).fill(punto)), [...Array(24).fill(punto), [0.5, 0.5]]] } } });
     const mandar = (eventos: object[]) => raiz.request('/api/sync', conToken(token, json({ protocolo: 1, dispositivo: 'ios-1', eventos })));
     expect(JSON.stringify(firmado()).length).toBeLessThan(250_000);
     const ocho = Array.from({ length: 8 }, firmado);

@@ -1069,9 +1069,14 @@ function alDia(ev: z.infer<typeof Evento>): TEvento {
 const pacienteDe = (ev: TEvento) => (ev.tipo === 'estudio' ? ev.estudio : ev.tipo === 'visita' ? ev.visita : ev.tipo === 'consentimiento' ? ev.consentimiento : ev.tipo === 'actualizacion' ? ev.actualizacion : null)?.pacienteId;
 
 type Resultado = { llave: string | null } & (
-  | { estado: 'aplicado' | 'repetido'; redirigidoA?: string }
+  | { estado: 'aplicado' | 'repetido'; redirigidoA?: string; porConfirmar?: true }
   | { estado: 'conflicto'; conflictoId: string; redirigidoA?: string }
   | { estado: 'rechazado'; motivo: string; reintentable: boolean });
+/** Lo que afirmó el teléfono de un papanicolaou no se tomó por bueno: lo tiene que leer patología. */
+async function esperaConfirmar({ id, tipo }: TEstudio) {
+  const e = tipo === 'papanicolaou' ? (await ubicarEstudio(id))?.e : undefined, d = e?.etapa === 'en-laboratorio' ? e.declarado : undefined;
+  return !!(d?.resultado || d?.clasificacion || d?.conducta);
+}
 async function aplicarV1(crudo: unknown, base: Omit<Origen, 'llave'>, rol: Rol, parecidas: Parecida[]): Promise<Resultado> {
   const leido = EventoV1.safeParse(crudo);
   if (!leido.success) {
@@ -1088,7 +1093,8 @@ async function aplicarV1(crudo: unknown, base: Omit<Origen, 'llave'>, rol: Rol, 
     const viva = (await fichaViva(nombrada)).id;
     const destino = viva !== nombrada ? { redirigidoA: viva } : {};
     // También en un reintento: si la primera respuesta se perdió, el teléfono se entera aquí.
-    return r.marca.conflictoId ? { llave, estado: 'conflicto', conflictoId: r.marca.conflictoId, ...destino } : { llave, estado: r.estado, ...destino };
+    return r.marca.conflictoId ? { llave, estado: 'conflicto', conflictoId: r.marca.conflictoId, ...destino }
+      : { llave, estado: r.estado, ...destino, ...(ev.tipo === 'estudio' && await esperaConfirmar(ev.estudio) ? { porConfirmar: true as const } : {}) };
   } catch (e) {
     await valkey.ping(); // sin Valkey fallan todos: se contesta 500 y el teléfono reintenta el lote
     console.error('[sync] un evento no se pudo guardar:', ev.tipo, (e as Error).name);

@@ -58,12 +58,14 @@ export const Visita = z.object({
 });
 const coordenada = z.number().min(0).max(1);
 const Punto = z.tuple([coordenada, coordenada]).meta({ minItems: 2, maxItems: 2 });
+/** Un trazo avanza 0.02 en algún eje, o fue un toque. Se compara con un poco menos, por el redondeo del cliente. */
+const avanza = (t: number[][]) => [0, 1].some((eje) => { const v = t.map((p) => p[eje]); return Math.max(...v) - Math.min(...v) >= 0.0199; });
 export const Firma = z.strictObject({
   metodo: z.enum(['dedo', 'lapiz', 'mouse']),
   trazos: z.array(z.array(Punto)).min(1).max(200)
-    .refine((ts) => ts.some((t) => t.length >= 2), 'ningún trazo tiene dos puntos')
+    .refine((ts) => ts.some(avanza), 'solo hay toques')
     .refine((ts) => ts.reduce((n, t) => n + t.length, 0) <= 5000, 'más de 5,000 puntos')
-    .meta({ contains: { type: 'array', minItems: 2 }, description: 'Hasta 5,000 puntos entre todos los trazos' }),
+    .meta({ contains: { type: 'array', minItems: 2 }, description: 'Hasta 5,000 puntos entre todos los trazos. Al menos un trazo avanza 0.02 en algún eje: un toque no es una firma' }),
 });
 export const Consentimiento = z.strictObject({
   id: z.string().min(1),

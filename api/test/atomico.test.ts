@@ -1090,6 +1090,31 @@ describe('segunda revisión independiente', () => {
     expect(Date.parse((await seguimiento())[0].fechaLimite)).toBeLessThan(Date.now() + 60 * 86_400_000);
   });
 
+  it('dice cuándo el resultado de un papanicolaou quedó por confirmar, también al repetirlo', async () => {
+    const enf = comoRol(app, valkey, 'enfermeria'), p = rosa(), pap = (o: object) => est(estudio(p.id, { tipo: 'papanicolaou', ...o }));
+    const subir = async (...eventos: Ev[]) => ((await (await post(enf, '/api/sync', { protocolo: 1, dispositivo: 'tel-1', eventos })).json()) as any).resultados as any[];
+    const con = pap({ resultado: 'anormal' }), sin = pap({ resultado: 'pendiente', nota: 'algo' });
+    expect((await subir(alta(p), con, sin)).map((r) => r.porConfirmar)).toEqual([undefined, true, undefined]);
+    expect((await subir(conOtraLlave(con)))[0]).toMatchObject({ estado: 'repetido', porConfirmar: true });
+    await post(patologa, `/api/estudios/${(con.estudio as any).id}/interpretacion`, { resultado: 'normal' });
+    expect((await subir(con))[0]).not.toHaveProperty('porConfirmar');
+  });
+
+  it('un toque no es una firma', async () => {
+    const p = rosa(), firma = (...trazos: number[][][]) => con(consentimiento(p.id, { firma: { metodo: 'dedo', trazos } }));
+    await v1(alta(p));
+    expect((await v1(firma([[0.5, 0.5], [0.505, 0.505]], [[0.9, 0.9]])))[0]).toMatchObject({ estado: 'rechazado', motivo: 'dato-invalido:consentimiento.firma.trazos' });
+    expect((await v1(firma([[0.5, 0.5], [0.52, 0.5]])))[0].estado).toBe('aplicado');
+  });
+
+  it('enfermería recibe de qué ficha venía cada estudio y visita', async () => {
+    const a = rosa(), b = ana();
+    await v1(alta(a), alta(b), est(estudio(b.id)), vis(visita(b.id)));
+    await post(coord, '/api/duplicados/resolver', { a: a.id, b: b.id, decision: 'unir' });
+    const x = await (await comoRol(app, valkey, 'enfermeria').request(`/api/pacientes/${a.id}`)).json() as any;
+    expect([x.estudios[0].fichaOriginal, x.visitas[0].fichaOriginal]).toEqual([b.id, b.id]);
+  });
+
   it('una imagen con resultado se puede avisar aunque el teléfono la dejara en «tomado»', async () => {
     const p = rosa(), e = estudio(p.id, { resultado: 'anormal', etapa: 'tomado' });
     await v1(alta(p), est(e));

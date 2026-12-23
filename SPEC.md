@@ -132,7 +132,7 @@ Evento nuevo, que va en la cola después de su alta:
 {"tipo":"consentimiento","llave":"<uuid>","consentimiento":{"id":"<uuid>","pacienteId":"<uuid>","version":"2026-12-a","huellaTexto":"<sha256 hex de los párrafos unidos con un salto de línea>","aceptado":"2026-12-23T10:05:00-06:00","registradoPor":"Rocío Hernández","firma":{"metodo":"dedo","trazos":[[[0.1,0.2],[0.5,0.6]]]}}}
 ```
 
-- `metodo`: `dedo` | `lapiz` | `mouse`. `trazos`: hasta 200 trazos y 5,000 puntos en total; cada punto es `[x, y]` entre 0 y 1. Los dos ejes se dividen entre el mismo número, el lado más largo del recuadro, y quien la dibuja usa la misma escala en los dos: una firma estirada ya no es la suya. Al menos un trazo tiene dos puntos.
+- `metodo`: `dedo` | `lapiz` | `mouse`. `trazos`: hasta 200 trazos y 5,000 puntos en total; cada punto es `[x, y]` entre 0 y 1. Los dos ejes se dividen entre el mismo número, el lado más largo del recuadro, y quien la dibuja usa la misma escala en los dos: una firma estirada ya no es la suya. Al menos un trazo avanza 0.02 en algún eje: un toque no es una firma.
 - El servidor cifra firma y versión. Si la versión o la huella no son de la organización, lo guarda igual con `textoDesconocido: true`.
 - `GET /pacientes` agrega `consentimientoVersion?` y `firmaGuardada: boolean`. `GET /pacientes/:id/consentimientos` (coordinación) trae todo y deja bitácora `consentimiento-consultado`.
 - El teléfono puede borrar su copia de la firma cuando el evento se confirma y pasan los 7 días.
@@ -185,7 +185,7 @@ Lo decide `vista` en `api/src/vista.ts`, con listas de campos permitidos: un cam
 |---|---|---|---|
 | Ficha de la paciente | Completa | Completa | `id`, `folio`, nombre, apellidos, `edad` y `comunidad`. La edad es la de hoy, ya calculada |
 | Visitas | Sí | Sí | No |
-| Estudios | De todos los tipos, solo `id`, `pacienteId`, `tipo`, `fecha`, `registradoPor`, `visitaId`, `etapa`, `avisadoPor` y `avisadoEn` | Completos, con `declarado` si existe | Solo papanicolaous, completos salvo `declarado` |
+| Estudios | De todos los tipos, solo `id`, `pacienteId`, `tipo`, `fecha`, `registradoPor`, `visitaId`, `etapa`, `avisadoPor`, `avisadoEn` y `fichaOriginal` | Completos, con `declarado` si existe | Solo papanicolaous, completos salvo `declarado` |
 | `GET /seguimiento` | Todo lo interpretado sin avisar, normal o anormal, sin motivo ni plazos | Lo que pide seguimiento, con motivo y plazos | 403 |
 | Conteo de la jornada y tablero en vivo | Sin `anormales` ni `resultado` | Completo | 403 |
 | `estudiosPendientes` de `GET /jornadas` | En laboratorio más interpretados sin avisar | En laboratorio más los de seguimiento | Igual que coordinación |
@@ -209,7 +209,7 @@ Cola, seguimiento, contadores y tablero salen del estudio ya ajustado. Un reenv�
 
 `POST /sync` con `{ protocolo: 1, dispositivo, eventos }` valida cada evento aparte y responde uno por uno, en el mismo orden:
 
-- `{ llave, estado: 'aplicado' | 'repetido' }`: el teléfono lo quita de su cola.
+- `{ llave, estado: 'aplicado' | 'repetido', porConfirmar? }`: el teléfono lo quita de su cola. `porConfirmar: true`: traía el resultado de un papanicolaou que esta cuenta no puede afirmar; quedó en `declarado` hasta que patología lo lea, y hay que decirlo.
 - `{ llave, estado: 'conflicto', conflictoId }`: también lo quita; decide coordinación. Un reenvío trae el mismo `conflictoId`.
 - `{ llave, estado: 'rechazado', motivo, reintentable }`: se queda en la cola. Si no es reintentable, alguien tiene que corregirlo. Motivos: `campo-desconocido:<campo>`, `dato-invalido:<ruta>`, `paciente-pendiente` (su alta no ha llegado) y `error-interno`. El motivo nunca trae el valor. `llave` es `null` si el evento no la traía.
 
