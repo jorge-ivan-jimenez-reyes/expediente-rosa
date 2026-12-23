@@ -734,7 +734,6 @@
   async function vistaJornadas(vista) {
     document.title = 'Jornadas · Expediente Rosa';
     let jornadas = [], comunidades = [], cerrado = false;
-    const autor = `${usuario.nombre} (coordinación)`;
 
     const meta = h('span', {}, 'Cargando…');
     const ejemplo = h('span', { class: 'pildora ejemplo', hidden: true, title: 'La API todavía no tiene /api/jornadas' }, h('span', { class: 'punto' }), 'Datos de ejemplo');
@@ -803,7 +802,7 @@
         const si = h('button', { class: 'boton peligro chico', type: 'button', onclick: async () => {
           clearTimeout(reloj);
           si.disabled = true; no.disabled = true; si.setAttribute('aria-busy', 'true'); si.textContent = 'Cancelando…';
-          const r = await pedir(conQuery(`/api/jornadas/${encodeURIComponent(j.id)}`, { autor }), { metodo: 'DELETE' });
+          const r = await pedir(`/api/jornadas/${encodeURIComponent(j.id)}`, { metodo: 'DELETE' });
           if (r.ok || r.status === 404) {
             avisar(`Jornada en ${j.comunidad} cancelada.`, { tipo: 'normal', detalle: r.ok ? 'Queda en la bitácora.' : 'Ya estaba cancelada.' });
             jornadas.splice(jornadas.indexOf(j), 1);
@@ -907,7 +906,6 @@
             estado: selEstado.value,
             fecha: fecha.value,
             equipo: equipo.value.split(',').map((x) => x.trim()).filter(Boolean),
-            autor,
           };
           if (nota.value.trim()) cuerpoJ.nota = nota.value.trim();
           const r = await pedir('/api/jornadas', { metodo: 'POST', cuerpo: cuerpoJ });
@@ -1017,7 +1015,6 @@
       return;
     }
 
-    const autor = `${usuario.nombre} (coordinación)`;
     const tbody = h('tbody', {}, filas.map((f) => {
       const tr = h('tr', { 'data-id': f.estudioId, class: q.folio && f.paciente.folio === q.folio ? 'elegida' : null });
       const dias = Math.abs(f.diasRestantes);
@@ -1027,9 +1024,9 @@
         onclick: async () => {
           boton.disabled = true; boton.setAttribute('aria-busy', 'true'); boton.textContent = 'Guardando…';
           const id = encodeURIComponent(f.estudioId);
-          let res = await pedirReal(`/api/estudios/${id}/avisado`, { autor });
+          let res = await pedirReal(`/api/estudios/${id}/avisado`, {});
           // La API vieja solo tiene /seguimiento/:id/atendido.
-          if (res.rutaFaltante) res = await pedir(`/api/seguimiento/${id}/atendido`, { metodo: 'POST', cuerpo: { autor } });
+          if (res.rutaFaltante) res = await pedir(`/api/seguimiento/${id}/atendido`, { metodo: 'POST', cuerpo: {} });
           if (res.ok || res.status === 404) {
             avisar(`${nombreCompleto(f.paciente)} marcada como avisada.`, { tipo: 'normal', detalle: res.ok ? 'Sale de la lista y queda en la bitácora.' : 'Ya no estaba en seguimiento.' });
             filas.splice(filas.indexOf(f), 1);
