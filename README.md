@@ -142,12 +142,15 @@ Para desplegarlo hay dos caminos. El primero es una Mac en la oficina de coordin
 
 Ninguna. No hay llaves de terceros porque la IA corre en el teléfono y, para el asistente, en la Mac de la API. Las variables de la API están en `.env.example` y los valores por defecto sirven para correrlo en local: `VALKEY_URL` (`redis://localhost:6379`) y `PORT` (`8787`).
 
-`CLAVE_DATOS` es opcional: una llave de 32 bytes en base64 que cifra en reposo, con AES-256-GCM, la nota de cada estudio y el consentimiento. Sin ella la API guarda en claro y lo avisa en el log. Para probar el cifrado:
+`CLAVE_DATOS` es opcional: una llave de 32 bytes en base64 que cifra en reposo, con AES-256-GCM, la nota de cada estudio y el consentimiento. Sin ella la API guarda en claro y lo avisa en el log. Para probar el cifrado, genera la llave una sola vez en `.env`, que Compose lee solo y Git ignora:
 
 ```bash
-CLAVE_DATOS=$(openssl rand -base64 32) docker compose up -d
+echo "CLAVE_DATOS=$(openssl rand -base64 32)" >> .env
+docker compose up -d
 curl http://localhost:8787/api/salud      # "cifrado":true
 ```
+
+Guarda esa llave: lo que se cifró con ella no se puede leer con otra.
 
 ## Privacidad
 
