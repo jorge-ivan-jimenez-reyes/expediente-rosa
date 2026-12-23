@@ -10,6 +10,8 @@ import { randomUUID } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serveStatic } from '@hono/node-server/serve-static';
+import { etag } from 'hono/etag';
+import { secureHeaders } from 'hono/secure-headers';
 import { Sync, type Actualizacion, type CamposEditables, type Estudio, type Evento, type Paciente, type Visita } from './esquemas';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
 import { clave, claveComunidad } from './texto';
@@ -597,7 +599,7 @@ app.post('/sync', solo(...BRIGADA), async (c) => {
 
 // Antes de salir a la jornada: el teléfono baja las pacientes de esa comunidad
 // para poder reconocerlas sin señal.
-app.get('/pacientes', solo(...BRIGADA), async (c) => {
+app.get('/pacientes', solo(...BRIGADA), etag(), async (c) => {
   const comunidad = c.req.query('comunidad');
   const ids = comunidad ? await valkey.smembers(K.comunidad(comunidad)) : await valkey.smembers(K.todas);
   const pacientes = [];
@@ -1325,6 +1327,16 @@ export async function cerrar() {
 // /panel redirige a /panel/ para que las rutas relativas del panel funcionen.
 const PANEL_DIR = process.env.PANEL_DIR ?? resolve(dirname(fileURLToPath(import.meta.url)), '../../panel');
 const raiz = new Hono();
+raiz.use('*', secureHeaders({
+  contentSecurityPolicy: {
+    defaultSrc: ["'self'"], imgSrc: ["'self'", 'data:'], objectSrc: ["'none'"], baseUri: ["'none'"], formAction: ["'self'"], frameAncestors: ["'none'"],
+    styleSrc: ["'self'", "'unsafe-inline'"], // el panel pone medidas con style="…"; los scripts, solo de archivo
+  },
+  xFrameOptions: 'DENY',
+  strictTransportSecurity: false, // la pone el proxy, que es quien tiene https
+}));
+// Son expedientes: ni el navegador ni un proxy guardan copia. El ETag lo recuerda cada cliente.
+raiz.use('/api/*', async (c, next) => { await next(); c.header('Cache-Control', 'no-store'); });
 raiz.route('/', app);
 raiz.get('/panel', (c) => c.redirect('/panel/'));
 raiz.use('/panel/*', serveStatic({ root: PANEL_DIR, rewriteRequestPath: (p) => p.replace(/^\/panel/, '') }));
