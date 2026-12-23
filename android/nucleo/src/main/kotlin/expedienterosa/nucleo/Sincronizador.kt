@@ -223,7 +223,10 @@ class Sincronizador(
         for (llave in listOf(Ajuste.FICHAS_POR_CONCILIAR, Ajuste.NO_ESTAN)) almacen.quitarDe(llave, ids)
         val leidos = lista.flatMap { it.estudios }.filter { it.etapa == Etapa.INTERPRETADO.codigo || it.etapa == Etapa.AVISADO.codigo }
         val confirmados = leidos.mapTo(mutableSetOf()) { it.id }
-        almacen.quitarDe(Ajuste.POR_CONFIRMAR, confirmados)
+        // El servidor vuelve a decir de quién es un aviso que quedó en duda.
+        val redirigidos = almacen.conjunto(Ajuste.AVISOS_REDIRIGIDOS)
+        lista.flatMap { r -> r.estudios.filter { it.id in redirigidos }.map { it.id to r.id } }.takeIf { it.isNotEmpty() }?.let { almacen.apuntarPacientes(it.toMap()) }
+        for (llave in listOf(Ajuste.POR_CONFIRMAR, Ajuste.AVISOS_REDIRIGIDOS)) almacen.quitarDe(llave, confirmados)
         almacen.leer<Map<String, String>>(Ajuste.PACIENTE_POR_CONFIRMAR)?.takeIf { it.keys.any(confirmados::contains) }
             ?.let { almacen.escribir(Ajuste.PACIENTE_POR_CONFIRMAR, it - confirmados) }
         return entera

@@ -151,7 +151,7 @@ fun JornadaPantalla(modelo: JornadaModelo, contexto: Contexto, haySenal: Boolean
                 }
             }
             Pendientes(cola, contexto, sync, haySenal, abrir, modelo::sincronizar)
-            if (contexto.porAvisar.isNotEmpty()) PorConfirmar(contexto.porAvisar, contexto.pacientePorConfirmar, nombres, buscada, modelo::buscar) { modelo.enterado(contexto.porAvisar) }
+            if (contexto.porAvisar.isNotEmpty()) PorConfirmar(contexto.porAvisar, contexto.pacientePorConfirmar, contexto.avisosPorComprobar, nombres, buscada, modelo::buscar) { modelo.enterado(contexto.porAvisar) }
             Preparar(contexto, preparar, haySenal, modelo::bajar)
             Tarjeta(Modifier.widthIn(max = ANCHO)) {
                 Seccion("Cuenta")
@@ -218,7 +218,7 @@ private fun Pendientes(cola: EstadoCola, contexto: Contexto, sync: EstadoSync, h
 /** El servidor no toma como definitiva la lectura de un papanicolaou si la cuenta que lo sube es de enfermería. */
 @Composable
 private fun PorConfirmar(
-    estudios: Set<String>, pacientes: Map<String, String>, nombres: Map<String, String>, buscada: EstadoGuardar<String>, buscar: (String) -> Unit, enterado: () -> Unit,
+    estudios: Set<String>, pacientes: Map<String, String>, porComprobar: Set<String>, nombres: Map<String, String>, buscada: EstadoGuardar<String>, buscar: (String) -> Unit, enterado: () -> Unit,
 ) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
     val cuantos = estudios.size
     Seccion("Resultados por confirmar")
@@ -235,7 +235,11 @@ private fun PorConfirmar(
     }
     if (sinNombre.isNotEmpty()) Nota("Sus datos se borraron de este teléfono al salir de la cuenta. Con señal se vuelven a bajar.")
     buscada.error?.let { Aviso(it) }
-    if (estudios.any { it !in pacientes }) Nota("De lo que se subió con una versión anterior de la app no se sabe de qué paciente es: pregunta en coordinación.")
+    val enDuda = estudios.count { it in porComprobar }
+    if (enDuda > 0) Nota(
+        "El servidor volvió a un respaldo. " + if (enDuda == 1) "De un papanicolaou se está comprobando de qué paciente es." else "De $enDuda papanicolaous se está comprobando de qué paciente son.",
+    )
+    if (estudios.any { it !in pacientes && it !in porComprobar }) Nota("De lo que se subió con una versión anterior de la app no se sabe de qué paciente es: pregunta en coordinación.")
     Text("Avisa a coordinación o a quien los capturó.", style = Letra.cuerpo)
     BotonSecundario("Entendido", enterado, Modifier.fillMaxWidth())
 }

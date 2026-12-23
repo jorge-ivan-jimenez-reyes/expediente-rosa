@@ -69,6 +69,8 @@ data class Contexto(
     val porAvisar: Set<String> = emptySet(),
     /** De qué paciente es cada uno: ver [Ajuste.PACIENTE_POR_CONFIRMAR]. */
     val pacientePorConfirmar: Map<String, String> = emptyMap(),
+    /** De los que no se sabe de quién son, los que se están comprobando: ver [Ajuste.AVISOS_REDIRIGIDOS]. */
+    val avisosPorComprobar: Set<String> = emptySet(),
     /** Ids de fichas: ver [Ajuste.FICHAS_POR_CONCILIAR] y [Ajuste.NO_ESTAN]. */
     val fichasPorConciliar: Set<String> = emptySet(),
     val noEstan: Set<String> = emptySet(),
@@ -139,6 +141,7 @@ class Telefono(
             fun <T> leer(llave: String, como: KSerializer<T>): T? = a[llave]?.let { runCatching { JsonContrato.decodeFromString(como, it) }.getOrNull() }
             fun ids(llave: String) = leer(llave, SetSerializer(String.serializer())).orEmpty()
             val cuenta = leer(CUENTA, Cuenta.serializer())
+            val pacientePorConfirmar = leer(Ajuste.PACIENTE_POR_CONFIRMAR, MapSerializer(String.serializer(), String.serializer())).orEmpty()
             Contexto(
                 cuenta = cuenta,
                 organizacion = leer(Ajuste.ORGANIZACION, Organizacion.serializer()),
@@ -149,7 +152,8 @@ class Telefono(
                 porConciliar = ids(Ajuste.POR_CONCILIAR),
                 porConfirmar = ids(Ajuste.POR_CONFIRMAR),
                 porAvisar = (ids(Ajuste.AVISAR + cuenta?.login) + (ids(Ajuste.AVISOS_HEREDADOS) - ids(Ajuste.AVISOS_LEIDOS + cuenta?.login))) intersect ids(Ajuste.POR_CONFIRMAR),
-                pacientePorConfirmar = leer(Ajuste.PACIENTE_POR_CONFIRMAR, MapSerializer(String.serializer(), String.serializer())).orEmpty(),
+                pacientePorConfirmar = pacientePorConfirmar,
+                avisosPorComprobar = ids(Ajuste.AVISOS_REDIRIGIDOS) - pacientePorConfirmar.keys,
                 fichasPorConciliar = ids(Ajuste.FICHAS_POR_CONCILIAR),
                 noEstan = ids(Ajuste.NO_ESTAN),
                 vencida = a[Ajuste.VENCIDA] != null,

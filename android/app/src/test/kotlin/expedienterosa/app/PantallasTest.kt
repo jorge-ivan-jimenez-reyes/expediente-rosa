@@ -29,6 +29,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import expedienterosa.app.datos.Base
+import expedienterosa.nucleo.Ajuste
 import expedienterosa.nucleo.Campo
 import expedienterosa.nucleo.Colores
 import expedienterosa.nucleo.EstadoEvento
@@ -44,6 +45,7 @@ import expedienterosa.nucleo.PacienteRemota
 import expedienterosa.nucleo.ResultadoEstudio
 import expedienterosa.nucleo.ServidorFalso
 import expedienterosa.nucleo.TipoEstudio
+import expedienterosa.nucleo.escribir
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonObject
@@ -325,6 +327,23 @@ class PantallasTest {
         captura("17-por-confirmar")
         c.onNode(hasText("Entendido") and hasClickAction()).performScrollTo().performClick()
         hasta("no se quitó") { c.onAllNodesWithText("se subió con una cuenta de enfermería", substring = true).fetchSemanticsNodes().isEmpty() }
+    }
+
+    @Test fun `un aviso del que ya no se sabe de quién es dice que se está comprobando`() {
+        entrar("enfermeria")
+        enBase {
+            val a = app.telefono.almacen
+            for (llave in listOf(Ajuste.POR_CONFIRMAR, Ajuste.AVISAR + "enfermeria-1", Ajuste.AVISOS_REDIRIGIDOS)) a.escribir(llave, setOf("pap-1"))
+            a.escribir(Ajuste.PACIENTE_POR_CONFIRMAR, mapOf("pap-1" to "ana"))
+        }
+        tocar("Jornada")
+        esperar("Buscar a la paciente")
+        enBase { app.telefono.almacen.ponerAjuste(Ajuste.PACIENTE_POR_CONFIRMAR, null) }
+        esperar("se está comprobando de qué paciente es")
+        ver("se subió con una cuenta de enfermería")
+        c.onNodeWithText("Buscar a la paciente").assertDoesNotExist()
+        c.onNodeWithText("versión anterior de la app", substring = true).assertDoesNotExist()
+        captura("23-aviso-por-comprobar")
     }
 
     @Test fun `el médico encuentra a la paciente desde el aviso aunque ya no esté en el teléfono`() {

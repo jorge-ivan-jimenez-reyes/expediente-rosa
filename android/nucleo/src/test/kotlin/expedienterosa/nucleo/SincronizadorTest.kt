@@ -697,6 +697,32 @@ class SincronizadorTest {
         assertEquals("García", enfermera.almacen.ficha(f.id)!!.paciente.apellidoPaterno)
     }
 
+    @Test fun `un aviso que apuntaba a la que quedó de una unión la olvida si el respaldo es de antes de unirlas`() {
+        val telefono = Telefono("medico")
+        val (ana, beatriz, carmen) = listOf("Ana", "Beatriz", "Carmen").map { telefono.alta(it) }
+        telefono.sync.ponerAlDia()
+        val restaurar = servidor.respaldo()
+        fun pap(de: Ficha) = telefono.captura.estudio(de.id, NuevoEstudio(TipoEstudio.PAPANICOLAOU, ResultadoEstudio.ANORMAL, "Bethesda: HSIL")).id
+        val (deBeatriz, deCarmen) = pap(beatriz) to pap(carmen)
+        servidor.decidir("unir", ana.id, beatriz.id)
+        telefono.sync.borrarLoQueYaEstaEnElServidor()
+        telefono.entrar("enfermeria")
+        telefono.sync.ponerAlDia()
+        val de = { telefono.almacen.leer<Map<String, String>>(Ajuste.PACIENTE_POR_CONFIRMAR) }
+        assertEquals(mapOf(deBeatriz to ana.id, deCarmen to carmen.id), de())
+        telefono.sync.borrarLoQueYaEstaEnElServidor()
+        restaurar()
+        telefono.entrar("enfermeria")
+        assertTrue(telefono.sync.ponerAlDia().cola.cambioEpoca)
+        assertEquals(mapOf(deCarmen to carmen.id), de()) // esa no dependía de la unión
+        assertEquals(setOf(deBeatriz, deCarmen), telefono.almacen.leer<Set<String>>(Ajuste.AVISAR + "medico-1")) // el aviso no se pierde
+        assertEquals(setOf(deBeatriz), telefono.almacen.leer<Set<String>>(Ajuste.AVISOS_REDIRIGIDOS))
+        // Otro teléfono lo vuelve a mandar: se sabe de quién es al bajar su ficha.
+        servidor.registros[deBeatriz] = JsonContrato.decodeFromString("""{"id":"$deBeatriz","pacienteId":"${beatriz.id}","tipo":"papanicolaou","fecha":"2026-12-23T10:00:00-06:00","registradoPor":"otra","etapa":"en-laboratorio"}""")
+        telefono.sync.traerPaciente(beatriz.id)
+        assertEquals(mapOf(deBeatriz to beatriz.id, deCarmen to carmen.id), de())
+    }
+
     @Test fun `el aviso de por confirmar es de quien capturó y de quien subió, y se quita al interpretarse`() {
         val telefono = Telefono("medico")
         val f = telefono.alta()

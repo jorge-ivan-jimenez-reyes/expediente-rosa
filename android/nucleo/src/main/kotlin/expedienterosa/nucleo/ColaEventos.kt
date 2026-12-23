@@ -210,7 +210,10 @@ class ColaEventos(
                 almacen.reemplazar(e.llave, e.copy(json = JsonContrato.encodeToString<Evento>(puesta)))
             }
         } else if (r.porConfirmar) {
-            evento.registroId?.let { porConfirmar(it, r.redirigidoA ?: evento.pacienteId, evento.cuenta) }
+            evento.registroId?.let {
+                if (r.redirigidoA != null) almacen.agregarA(Ajuste.AVISOS_REDIRIGIDOS, listOf(it)) else almacen.quitarDe(Ajuste.AVISOS_REDIRIGIDOS, setOf(it))
+                porConfirmar(it, r.redirigidoA ?: evento.pacienteId, evento.cuenta)
+            }
         }
     }
 
@@ -279,6 +282,8 @@ internal fun Almacen.registrarEpoca(nueva: String?): Boolean {
     if (anterior == null) return false
     reencolarConfirmados()
     olvidarUniones()
+    // De quién es un aviso que se supo por una unión, tampoco se sabe ya. El aviso se queda.
+    escribir(Ajuste.PACIENTE_POR_CONFIRMAR, leer<Map<String, String>>(Ajuste.PACIENTE_POR_CONFIRMAR).orEmpty() - conjunto(Ajuste.AVISOS_REDIRIGIDOS))
     dudarDeLoBajado()
     ponerAjuste(Ajuste.CURSOR, null)
     for ((llave, valor) in ajustes(Ajuste.PREPARADA)) {

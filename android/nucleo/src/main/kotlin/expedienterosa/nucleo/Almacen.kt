@@ -77,6 +77,11 @@ object Ajuste {
     const val AVISAR = "avisar:"
     /** De qué paciente es cada uno de los por confirmar. Solo ids: el nombre se baja con los permisos de quien abre el aviso. */
     const val PACIENTE_POR_CONFIRMAR = "paciente-por-confirmar"
+    /**
+     * De esos, los que se sabe de quién son por una unión del servidor. Si restauran un respaldo se olvida de quién eran,
+     * y mientras no se vuelva a saber, la pantalla dice que se está comprobando.
+     */
+    const val AVISOS_REDIRIGIDOS = "avisos-redirigidos"
     /** Los que apuntó una versión que no decía a quién avisar: le salen a cada cuenta hasta que los lea. */
     const val AVISOS_HEREDADOS = "avisos-heredados"
     /** De esos, los que ya leyó una cuenta. Le sigue el login. */
@@ -157,7 +162,9 @@ fun Almacen.heredarAvisos() = enTransaccion {
     val heredados = conjunto(Ajuste.POR_CONFIRMAR) - conDuenia
     escribir(Ajuste.AVISOS_HEREDADOS, heredados)
     val porConfirmar = conjunto(Ajuste.POR_CONFIRMAR)
-    apuntarPacientes(estudios().filter { it.id in porConfirmar }.associate { it.id to it.pacienteId })
+    val deEstudio = estudios().filter { it.id in porConfirmar }.associate { it.id to it.pacienteId }
+    apuntarPacientes(deEstudio)
+    agregarA(Ajuste.AVISOS_REDIRIGIDOS, deEstudio.keys) // pudo bajar ya unida a otra: no se sabe
 }
 
 /** La cuenta [login] ya leyó que [estudios] están por confirmar. */
