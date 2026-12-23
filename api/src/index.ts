@@ -827,8 +827,7 @@ const aplicarActualizacion = (a: TActualizacion, origen: Origen) => hastaQueQued
   const campos = conEdadFechada(a.campos, hoy()); // en un conflicto, la fecha es la del día en que llegó
   // La edad se compara por el año en que nació: la misma, preguntada otro día, no es otro dato.
   const valor = (p: ConVersion | null, k: string) => (k === 'edad' ? p && anioEstimado({ edad: p.edad, edadEn: p.edadEn }) : (p as Record<string, unknown> | null)?.[k]);
-  const vistos = a.visto && definidos(Object.fromEntries(Object.entries(a.visto).map(([k, v]) => [k, v ?? undefined])) as TCampos) as unknown as ConVersion;
-  const cambioDesdeQueSeVio = !!vistos && nombres.some((k) => (valor(nombrada, k) || undefined) !== (valor(vistos, k) || undefined));
+  const cambioDesdeQueSeVio = !!a.visto && nombres.some((k) => (valor(nombrada, k) || null) !== (valor(a.visto as ConVersion, k) || null));
   const motivo = !antes ? 'paciente-no-existe'
     : leida !== a.versionBase || cambioDesdeQueSeVio ? 'version-distinta'
       : nombres.some((k) => valor(antes, k) !== valor(nombrada, k)) ? 'ficha-unida' : null;
