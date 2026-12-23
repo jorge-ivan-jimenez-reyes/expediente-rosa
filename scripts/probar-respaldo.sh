@@ -114,7 +114,7 @@ done
 
 echo "Ida y vuelta"
 # Los contadores de intentos de entrada vencen en minutos: sin quitarlos, la huella cambiaría sola.
-sin_contadores() { valkey EVAL "for _,k in ipairs(redis.call('SCAN',0,'COUNT',10000000)[2]) do local t=redis.call('TTL',k) if t>=0 and t<3600 then redis.call('DEL',k) end end" 0 >/dev/null; }
+sin_contadores() { valkey EVAL "for _,k in ipairs(redis.call('KEYS','limite:*')) do redis.call('DEL',k) end" 0 >/dev/null; }
 sin_contadores
 CLAVE_BAJA=$(cuenta despedida coordinacion); TOKEN_BAJA=$(token despedida "$CLAVE_BAJA")
 CLAVE_VIEJA=$(cuenta cambia medico); TOKEN_CERRADO=$(token cambia "$CLAVE_VIEJA")
@@ -180,6 +180,18 @@ rechaza "otra llave de respaldo" "no se pudo descifrar" restaurar --llave "$T/ot
 docker run --rm -i --user "$(id -u)" -v "$T/llave:/llave:ro" expediente-rosa-age:1.4.0 -d -i /llave < "$BUENO" > "$M/claro"; head -c $((TAMANO / 2)) "$M/claro" | cifrar > "$M/por-dentro"; sumar "$M/por-dentro"
 rechaza "bien cifrado pero incompleto por dentro" "Valkey no pudo cargar" restaurar --reemplazar "$M/por-dentro"
 rechaza "otra CLAVE_DATOS" "CLAVE_DATOS no es la" con_otra_clave "$BUENO"
+# Uno de antes de que la base recordara su llave, con lo cifrado solo dentro de las notas de los estudios.
+docker run --rm -i --entrypoint sh valkey/valkey:8.1-alpine -c 'cd /tmp && cat > dump.rdb && valkey-server --port 0 --unixsocket /tmp/s --save "" --daemonize yes --logfile log >/dev/null
+  until valkey-cli -s s ping 2>/dev/null | grep -q PONG; do sleep 0.2; done
+  valkey-cli -s s eval "local en=0 for _,k in ipairs(redis.call([[KEYS]],[[*]])) do local t=redis.call([[TYPE]],k).ok
+    if k==[[migracion:llave]] or k:match([[^conflicto:]]) or k:match([[^consentimiento:]]) then redis.call([[DEL]],k)
+    elseif t==[[hash]] then local h=redis.call([[HGETALL]],k) for i=1,#h,2 do if h[i+1]:sub(1,7)==[[enc:v1:]] then
+      if en==0 then redis.call([[RPUSH]],k..[[:estudios]],[[{\"id\":\"viejo\",\"nota\":\"]]..h[i+1]..[[\"}]]) en=1 end
+      redis.call([[HSET]],k,h[i],[[en claro]]) end end end end return en" 0 >&2
+  valkey-cli -s s save >/dev/null && cat dump.rdb' < "$M/claro" > "$M/viejo" 2> "$T/notas" || falla "no se pudo armar el respaldo viejo"
+grep -qx 1 "$T/notas" || falla "el respaldo viejo no trae notas cifradas: $(cat "$T/notas")"
+cifrar < "$M/viejo" > "$M/viejo.age"; sumar "$M/viejo.age"
+rechaza "otra CLAVE_DATOS, en un respaldo viejo" "CLAVE_DATOS no es la" con_otra_clave "$M/viejo.age"
 
 echo "Reemplazar, con el respaldo hecho mientras la API escribía"
 restaurar --reemplazar "$EN_VIVO" || falla "no reemplazó"

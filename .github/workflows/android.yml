@@ -22,7 +22,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: android/probar.sh
+      - run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      # Sin esto baja todo en cada corrida y Maven Central contesta 429.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-${{ github.job }}-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/**') }}
+          restore-keys: gradle-
+      - run: for i in 1 2 3; do ./gradlew --no-daemon --console=plain -PsoloNucleo :nucleo:testClasses && break; sleep 60; done # solo baja lo que falte
+        working-directory: android
+      - run: ./gradlew --no-daemon --console=plain -PsoloNucleo :nucleo:test
+        working-directory: android
 
   app:
     runs-on: ubuntu-latest

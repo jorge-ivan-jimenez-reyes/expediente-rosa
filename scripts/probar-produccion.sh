@@ -29,6 +29,9 @@ for c in "FLUSHALL" "CONFIG GET dir" "SHUTDOWN" "KEYS paciente"; do
   [[ "$(valkey $c)" == *NOPERM* ]] && ok "la cuenta api no puede: $c" || falla "la cuenta api puede: $c"
 done
 igual "nada se expulsa por memoria" "$(valkey INFO memory | tr -d '\r' | sed -n 's/^maxmemory_policy://p')" noeviction
+# La cuenta api no puede leer la configuración: se mira el archivo con el que arrancó y que el AOF esté encendido.
+igual "lo confirmado se escribe antes de contestar" "$(dc exec -T valkey sed -n 's/^appendfsync //p' /etc/valkey/valkey.conf | tr -d '\r')" always
+igual "el AOF está encendido" "$(valkey INFO persistence | tr -d '\r' | sed -n 's/^aof_enabled://p')" 1
 igual "la API no corre como root" "$(dc exec -T api id -un | tr -d '\r')" node
 
 echo "Sesión y datos"

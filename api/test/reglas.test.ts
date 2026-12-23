@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_REGLAS ?? new URL('/5', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
 if (!/\/5$/.test(process.env.VALKEY_URL)) throw new Error('estas pruebas limpian la base: la URL debe terminar en /5');
 
-const { default: app, valkey, cerrar } = await import('../src/index');
+const { default: app, valkey, cerrar, preparar } = await import('../src/index');
 const { decidirSeguimiento, estaIncompleto, BETHESDA } = await import('../src/reglas');
 const { comoRol } = await import('./ayuda');
 const coord = comoRol(app, valkey, 'coordinacion'), medico = comoRol(app, valkey, 'medico'), patologa = comoRol(app, valkey, 'patologia'), enfermera = comoRol(app, valkey, 'enfermeria');
@@ -60,7 +60,7 @@ describe('regla de seguimiento', () => {
     for (const c of paps) {
       const p = paciente(), e = estudio(p.id, { tipo: 'papanicolaou', resultado: 'pendiente' });
       await sync({ tipo: 'alta', paciente: p }, { tipo: 'estudio', estudio: e });
-      const r = await patologa.request(`/api/estudios/${e.id}/interpretacion`, json({ resultado: c.estudio.resultado, clasificacion: c.estudio.clasificacion }));
+      const r = await patologa.request(`/api/estudios/${e.id}/interpretacion`, json({ pacienteId: e.pacienteId, resultado: c.estudio.resultado, clasificacion: c.estudio.clasificacion }));
       expect(r.status).toBe(200);
       expect((await r.json() as any).seguimiento, nombre(c)).toBe(!!c.plazo);
     }
@@ -95,5 +95,51 @@ describe('BI-RADS 0', () => {
   it('enfermería no la ve: el nombre de la lista ya dice el resultado', async () => {
     expect((await enfermera.request('/api/seguimiento/incompletos')).status).toBe(403);
     expect((await medico.request('/api/seguimiento/incompletos')).status).toBe(200);
+  });
+});
+
+// La misma comunidad escrita con o sin acentos es una sola: en la bajada del teléfono, en el
+// seguimiento, en el tablero del día y en lo que ya estaba guardado con la llave anterior.
+describe('comunidad', () => {
+  const paciente = (comunidad: string, o = {}) => ({ id: randomUUID(), folio: 'F-1', nombre: 'Eva', apellidoPaterno: 'Ruiz', edad: 50, comunidad, consentimiento: '2026-12-01T10:00:00Z', creadaPor: 'x', creada: '2026-12-01T10:00:00Z', ...o });
+  const post = (ruta: string, body: object) => coord.request(ruta, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const get = async (ruta: string) => (await coord.request(ruta)).json() as Promise<any>;
+  const alta = async (p: object) => expect((await post('/api/sync', { dispositivo: 'd', eventos: [{ llave: randomUUID(), tipo: 'alta', paciente: p }] })).status).toBe(200);
+  const enComunidad = async (c: string) => (await get(`/api/pacientes?comunidad=${encodeURIComponent(c)}`)).map((p: any) => p.id).sort();
+  const hoy = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' }).format(new Date());
+
+  it('el teléfono baja a las mismas pacientes que cuenta la jornada, aunque la programen sin acento', async () => {
+    const a = paciente('San Martín Peras'), b = paciente('SAN  MARTIN PERAS ', { nombre: 'Luz' });
+    await alta(a); await alta(b);
+    expect((await post('/api/jornadas', { comunidad: 'San Martin Peras', estado: 'Oaxaca', fecha: hoy })).status).toBe(201);
+    const [j] = await get('/api/jornadas');
+    expect(j.pacientesPrevias).toBe(2);
+    expect(await enComunidad(j.comunidad)).toEqual([a.id, b.id].sort());
+    expect(await get('/api/jornada/San%20Martin%20Peras')).toMatchObject({ altas: 2 });
+  });
+
+  it('el seguimiento filtra igual', async () => {
+    const p = paciente('Metlatónoc'); await alta(p);
+    await post('/api/sync', { dispositivo: 'd', eventos: [{ llave: randomUUID(), tipo: 'estudio', estudio: { id: randomUUID(), pacienteId: p.id, tipo: 'mastografia', fecha: '2026-12-01', resultado: 'anormal', registradoPor: 'x' } }] });
+    expect(await get('/api/seguimiento?comunidad=metlatonoc')).toHaveLength(1);
+  });
+
+  it('cambiar solo el acento no la saca de su comunidad', async () => {
+    const p = paciente('Metlatonoc'); await alta(p);
+    await post('/api/sync', { dispositivo: 'd', eventos: [{ llave: randomUUID(), tipo: 'actualizacion', actualizacion: { pacienteId: p.id, campos: { comunidad: 'Metlatónoc' }, versionBase: 1, autor: 'x' } }] });
+    expect(await enComunidad('Metlatónoc')).toEqual([p.id]);
+  });
+
+  it('al arrancar pasa lo guardado con la llave anterior, también si una pasada se cortó', async () => {
+    const p = paciente('Metlatónoc'); await alta(p);
+    // Como quedaba antes: índice y conteo del día con acento.
+    await valkey.multi().rename('pacientes:comunidad:metlatonoc', 'pacientes:comunidad:metlatónoc').rename(`jornada:metlatonoc:${hoy}`, `jornada:metlatónoc:${hoy}`).exec();
+    expect(await enComunidad('Metlatónoc')).toEqual([]);
+    await preparar();
+    expect(await enComunidad('metlatonoc')).toEqual([p.id]);
+    expect(await valkey.exists('pacientes:comunidad:metlatónoc')).toBe(0);
+    expect(await get('/api/jornada/Metlatonoc')).toMatchObject({ altas: 1 });
+    await preparar();
+    expect(await enComunidad('Metlatónoc')).toEqual([p.id]);
   });
 });

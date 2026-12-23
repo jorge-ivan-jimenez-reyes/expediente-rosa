@@ -3,7 +3,9 @@
 // JSON Schema no sabe de `refine`: donde hay uno, `meta` lo dice para los clientes que no son TypeScript.
 import { z } from 'zod';
 
-const fechaDia = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/);
+// Date.parse convierte el 31 de febrero en 3 de marzo.
+const existe = (s: string) => new Date(`${s.slice(0, 10)}T00:00:00Z`).getUTCDate() === Number(s.slice(8, 10));
+const fechaDia = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/).refine(existe, 'fecha que no existe');
 // Datos mínimos: lo justo para reconocer a la paciente y seguir sus estudios.
 export const Paciente = z.object({
   id: z.string().min(8),
@@ -11,7 +13,7 @@ export const Paciente = z.object({
   nombre: z.string().min(1),
   apellidoPaterno: z.string().min(1),
   apellidoMaterno: z.string().optional(),
-  nacimiento: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  nacimiento: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(existe, 'fecha que no existe').optional(),
   edad: z.number().int().min(0).max(120).optional(),
   edadEn: fechaDia.optional(), // el día en que tenía esa edad; si falta, lo pone el servidor
   comunidad: z.string().min(1),
@@ -42,9 +44,10 @@ export const Estudio = z.object({
   // Brigada: en qué paso va el estudio. Si no viene, se deduce (ver etapaDe).
   etapa: z.enum(['tomado', 'en-laboratorio', 'interpretado', 'avisado']).optional(),
 });
-const fechaISO = z.string().refine((s) => !Number.isNaN(Date.parse(s)), 'fecha ISO inválida')
-  // Más estricto que Date.parse, que también acepta «2026»: lo que cumple el esquema siempre pasa.
-  .meta({ pattern: '^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])(T([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d+)?)?(Z|[+-]([01]\\d|2[0-3]):[0-5]\\d))?$', description: 'ISO 8601: AAAA-MM-DD, con hora y zona si las hay' });
+// Date.parse también acepta «2026».
+const FECHA_ISO = '^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])(T([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d+)?)?(Z|[+-]([01]\\d|2[0-3]):[0-5]\\d))?$';
+const fechaISO = z.string().refine((s) => new RegExp(FECHA_ISO).test(s) && existe(s), 'fecha ISO inválida')
+  .meta({ pattern: FECHA_ISO, description: 'ISO 8601: AAAA-MM-DD, con hora y zona si las hay' });
 export const Visita = z.object({
   id: z.string().min(1),
   pacienteId: z.string().min(1),
@@ -87,10 +90,13 @@ const conAlgunCampo = <T extends z.ZodObject>(campos: T) => campos
   .refine((o) => o.edadEn === undefined || o.edad !== undefined, { path: ['edadEn'], error: 'edadEn va con edad' })
   .meta({ anyOf: Object.keys(campos.shape).map((campo) => ({ required: [campo] })), dependentRequired: { edadEn: ['edad'] } });
 export const CamposEditables = conAlgunCampo(Editables);
+const Visto = z.strictObject(Object.fromEntries(Object.entries(Editables.shape).map(([k, v]) => [k, v.nullable()])) as { [K in keyof typeof Editables.shape]: z.ZodNullable<(typeof Editables.shape)[K]> });
 export const Actualizacion = z.object({
   pacienteId: z.string().min(1),
   campos: CamposEditables,
   versionBase: z.number().int().min(1),
+  // Lo que decía el teléfono en esos campos antes de corregir. Tras restaurar un respaldo, la misma versión puede ser otra historia.
+  visto: Visto.optional(),
   autor: z.string(),
 });
 export const Evento = z.discriminatedUnion('tipo', [
@@ -103,7 +109,8 @@ export const Sync = z.object({ dispositivo: z.string(), eventos: z.array(Evento)
 
 // Protocolo 1: cada evento se valida aparte, y un campo que no se conoce se rechaza en vez de perderse.
 export const PROTOCOLO = 1;
-export const SyncV1 = z.object({ protocolo: z.literal(PROTOCOLO), dispositivo: z.string(), eventos: z.array(z.unknown()).max(500) });
+/** `epoca`: la base que el teléfono conoce. Si ya es otra, no se aplica nada. */
+export const SyncV1 = z.object({ protocolo: z.literal(PROTOCOLO), dispositivo: z.string(), epoca: z.string().min(1).optional(), eventos: z.array(z.unknown()).max(500) });
 // La app instalada los manda como texto libre. Aquí no hay expediente sin fecha en que aceptó ni sin quién lo capturó.
 const PacienteV1 = Paciente.extend({ consentimiento: fechaISO, creada: fechaISO, creadaPor: z.string().min(1) }).strict();
 // El plazo de un resultado anormal se cuenta desde esta fecha.

@@ -11,7 +11,7 @@ process.env.VALKEY_URL = URL_PRUEBA;
 delete process.env.CLAVE_DATOS; // en claro: así dos corridas se pueden comparar byte por byte
 
 const { default: app, valkey, cerrar, preparar } = await import('../src/index');
-const { aceptar, comoRol } = await import('./ayuda');
+const { aceptar, atender, comoRol } = await import('./ayuda');
 const { hayModuloSearch, crearIndice } = await import('../src/busqueda');
 const coord = comoRol(app, valkey, 'coordinacion'), patologa = comoRol(app, valkey, 'patologia');
 const otro = new Valkey(URL_PRUEBA);
@@ -307,15 +307,15 @@ describe('cruces con lo que está llegando', () => {
 
   it('atender un estudio mientras se une no lo revive ni deja su registro huérfano', async () => {
     await montar();
-    alLeer(b, async () => expect((await post(`/api/seguimiento/${anormal.id}/atendido`, {})).status).toBe(200));
+    alLeer(b, async () => expect((await atender(coord, anormal.id)).status).toBe(200));
     expect(await unir(a, b)).toBe(200);
     expect(await otro.exists('seguimiento', `seguimiento:estudio:${anormal.id}`)).toBe(0);
   });
 
   it('interpretar un estudio mientras se une no pierde el resultado, gane quien gane', async () => {
-    const interpretar = async () => expect((await post(`/api/estudios/${pap.id}/interpretacion`, { resultado: 'anormal' }, patologa)).status).toBe(200);
+    const interpretar = async (de: string) => { const r = await post(`/api/estudios/${pap.id}/interpretacion`, { pacienteId: de, resultado: 'anormal' }, patologa); return [r.status, (await r.json() as any).motivo]; };
     await montar();
-    alLeer(b, interpretar);
+    alLeer(b, async () => expect(await interpretar(b.id)).toEqual([200, undefined]));
     expect(await unir(a, b)).toBe(200);
     const revisar = async () => {
       expect((await ficha(a)).estudios.filter((e: any) => e.id === pap.id)).toMatchObject([{ etapa: 'interpretado', resultado: 'anormal', nota: pap.nota }]);
@@ -326,8 +326,12 @@ describe('cruces con lo que está llegando', () => {
     restaurar();
     await montar();
     const cruzo = antesDe(evalDe('interpretacion'), () => unir(a, b));
-    await interpretar();
+    // Firmaba viendo la ficha de b: se le pide ver a quién quedó antes de firmar.
+    expect(await interpretar(b.id)).toEqual([409, 'cambio']);
     expect(cruzo()).toBe(true);
+    expect((await ficha(a)).estudios.find((e: any) => e.id === pap.id)).toMatchObject({ etapa: 'en-laboratorio' });
+    expect((await get('/api/patologia')).map((x: any) => [x.estudio.id, x.paciente.id])).toEqual([[pap.id, a.id]]);
+    expect(await interpretar(a.id)).toEqual([200, undefined]);
     await revisar();
   });
 });
@@ -678,9 +682,49 @@ describe('GET /decisiones', () => {
     expect(await sync()).not.toHaveProperty('epoca');
     await otro.set('epoca', 'otra'); // como al restaurar un respaldo con la API encendida
     expect((await lista()).epoca).toBe('otra');
+    expect((await post('/api/sync', { protocolo: 1, dispositivo: 'tel-1', epoca, eventos: [] })).status).toBe(409);
     await otro.del('epoca');
     const nuevas = await Promise.all(Array.from({ length: 8 }, async () => (await lista()).epoca));
     expect(new Set(nuevas).size).toBe(1);
+  });
+
+  it('a un teléfono que conoce otra base no se le aplica nada: manda primero lo que se perdió, y su corrección no queda en conflicto', async () => {
+    const mandar = async (epoca: string | undefined, ...eventos: any[]) => {
+      const r = await post('/api/sync', { protocolo: 1, dispositivo: 'tel-1', ...(epoca && { epoca }), eventos });
+      return { status: r.status, ...(await r.json() as any) };
+    };
+    const p = paciente({ nombre: 'Rosa', apellidoPaterno: 'Mora', municipio: 'Juxtlahuaca' });
+    const { epoca: vieja } = await mandar(undefined, alta(p));
+    const corregir = (versionBase: number, campos: object) => { const ev = act(p.id, campos) as any; ev.actualizacion.versionBase = versionBase; return ev; };
+    const apellido = corregir(1, { apellidoPaterno: 'Morales' }), municipio = corregir(2, { municipio: 'Coicoyán' });
+    // El respaldo se hizo antes del apellido: la base restaurada solo tiene el alta.
+    await otro.set('epoca', 'restaurada');
+    const antes = await otro.hgetall(`paciente:${p.id}`), bitacora = await otro.xlen('eventos');
+
+    expect(await mandar(vieja, municipio)).toEqual({ status: 409, error: expect.any(String), epoca: 'restaurada' });
+    expect(await otro.hgetall(`paciente:${p.id}`)).toEqual(antes);
+    expect(bitacora).toBeGreaterThan(0);
+    expect(await otro.xlen('eventos')).toBe(bitacora);
+    expect(await otro.zcard('conflictos')).toBe(0);
+
+    const r = await mandar('restaurada', alta(p), apellido, municipio);
+    expect(r.resultados.map((x: any) => x.estado)).toEqual(['repetido', 'aplicado', 'aplicado']);
+    expect(await otro.zcard('conflictos')).toBe(0);
+  });
+
+  it('la misma versión en una base restaurada puede ser otra historia: lo que nadie vio no se pisa', async () => {
+    const mandar = async (...eventos: any[]) => (await (await post('/api/sync', { protocolo: 1, dispositivo: 'tel-1', eventos })).json() as any).resultados.map((x: any) => x.estado);
+    const p = paciente({ nombre: 'Rosa', apellidoPaterno: 'Mora', municipio: 'Uno', edad: 40, edadEn: '2026-01-10' }), municipio = async () => (await ficha(p)).municipio;
+    const corregir = (versionBase: number, campos: object, visto?: object) => { const ev = act(p.id, campos) as any; Object.assign(ev.actualizacion, { versionBase, ...(visto && { visto }) }); return ev; };
+    // El respaldo tenía «Uno»; «Dos», la versión 2 que vio el teléfono B, se perdió. Otro teléfono puso «Tres», que también es la 2.
+    expect(await mandar(alta(p), corregir(1, { municipio: 'Tres' }, { municipio: 'Uno' }))).toEqual(['aplicado', 'aplicado']);
+    expect(await mandar(corregir(2, { municipio: 'Cuatro' }, { municipio: 'Dos' }))).toEqual(['conflicto']);
+    expect(await municipio()).toBe('Tres');
+    // Si vio lo que hay, entra. La misma edad preguntada otro día es la misma, y null es que no tenía.
+    expect(await mandar(corregir(2, { municipio: 'Cinco', edad: 45, idExterno: 'X-1' }, { municipio: 'Tres', edad: 39, edadEn: '2025-01-10', idExterno: null }))).toEqual(['aplicado']);
+    expect(await municipio()).toBe('Cinco');
+    expect(await mandar(corregir(3, { idExterno: 'X-2' }, { idExterno: null }))).toEqual(['conflicto']);
+    expect(await mandar(corregir(3, { municipio: 'Seis' }))).toEqual(['aplicado']); // sin decir qué vio, como antes
   });
 
   it('uniones cruzadas con estudios y correcciones entrando: nada se pierde ni se repite, y cada decisión tiene su renglón', async () => {
@@ -699,7 +743,7 @@ describe('GET /decisiones', () => {
     expect(hechas.length).toBeGreaterThan(0);
     expect(pares(await lista()).map((x: string[]) => x.join()).sort()).toEqual(hechas.map(([x, y]) => ['unir', x.id, y.id].join()).sort());
     for (const [x, y] of hechas) expect((await ficha(y)).fusionadaEn).toBe(x.id);
-    const vivas = await get('/api/pacientes');
+    const vivas = (await Promise.all([...new Set(fichas.map((f: any) => f.comunidad.toLowerCase()))].map((x) => get(`/api/pacientes?comunidad=${encodeURIComponent(x as string)}`)))).flat();
     expect(vivas).toHaveLength(fichas.length - hechas.length);
     const estudios = vivas.flatMap((p: any) => p.estudios), visitas = vivas.flatMap((p: any) => p.visitas);
     expect(ids(estudios).sort()).toEqual(ids(es).sort());
@@ -891,7 +935,6 @@ it('una ficha unida no sale en ninguna lista, tampoco si se unió antes de este 
   await otro.hset(`paciente:${vieja.id}`, 'fusionadaEn', a.id); // antes, unir la dejaba en los índices
   await unir(a, b);
   expect((await post('/api/jornadas', { comunidad: 'Tuxpan', estado: 'Jalisco', fecha: new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' }).format(new Date()) })).status).toBe(201);
-  expect(ids(await get('/api/pacientes'))).toEqual([a.id]);
   expect(ids(await get('/api/pacientes?comunidad=tuxpan'))).toEqual([a.id]);
   await vi.waitFor(async () => { // con valkey-search, el índice se llena en segundo plano
     const buscar = await get(`/api/buscar?${new URLSearchParams({ nombre: 'Lupe', apellidoPaterno: 'Hernández', apellidoMaterno: 'Velázquez' })}`);
@@ -910,3 +953,21 @@ it('si el conteo de pacientes no se puede leer, contesta error y no una cifra me
   await otro.sadd('pacientes', 'dañada');
   expect((await coord.request('/api/estadisticas')).status).toBe(500);
 });
+
+it('lo que se lee por lotes no pierde ni repite a nadie cuando son más de un lote', async () => {
+  // Apellidos que no se parecen: aquí no se buscan duplicadas.
+  const letras = (i: number) => [...'bdfklmnprt'][i % 10] + [...'aeiou'][Math.floor(i / 10) % 5], apellido = (i: number) => letras(i) + letras(Math.floor(i / 50)) + letras(i * 7);
+  const N = 520, gente = Array.from({ length: N }, (_, i) => paciente({ id: `paciente-${i}`, nombre: apellido(i * 3), apellidoPaterno: apellido(i), comunidad: i % 2 ? 'Tuxpan' : 'Naupan' }));
+  // En las orillas de cada lote (250 y 500), alguien con algo por hacer.
+  const con = [0, 249, 250, 251, 499, 500, 501, N - 1];
+  for (let i = 0; i < N; i += 100) await sync(...gente.slice(i, i + 100).map((p) => alta(p)));
+  await sync(...con.flatMap((i) => [vis(visita(gente[i].id)), est(estudio(gente[i].id, { id: `normal-${i}`, resultado: 'normal' })), est(estudio(gente[i].id, { id: `cero-${i}`, resultado: 'pendiente', clasificacion: 'BI-RADS 0' }))]));
+  const todas = [...await get('/api/pacientes?comunidad=tuxpan'), ...await get('/api/pacientes?comunidad=naupan')];
+  expect(ids(todas).sort()).toEqual(ids(gente).sort());
+  expect(todas.filter((p: any) => p.estudios.length).map((p: any) => [p.id, p.estudios.length, p.visitas.length]).sort()).toEqual(con.map((i) => [`paciente-${i}`, 2, 1]).sort());
+  expect(todas.find((p: any) => p.id === 'paciente-250')).toEqual(await ficha(gente[250]));
+  expect(await get('/api/resumen')).toMatchObject({ personasUnicas: N, visitas: con.length, estudios: { total: 2 * con.length } });
+  expect((await get('/api/seguimiento/incompletos')).map((x: any) => x.estudioId).sort()).toEqual(con.map((i) => `cero-${i}`).sort());
+  const enfermera = comoRol(app, valkey, 'enfermeria');
+  expect((await (await enfermera.request('/api/seguimiento')).json() as any[]).map((x) => x.estudioId).sort()).toEqual(expect.arrayContaining(con.map((i) => `normal-${i}`).sort()));
+}, 120_000);
