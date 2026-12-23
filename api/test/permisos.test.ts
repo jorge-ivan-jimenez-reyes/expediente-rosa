@@ -114,7 +114,7 @@ describe('enfermería', () => {
       'GET /api/jornada/:comunidad/en-vivo': { ruta: '', trae: (d) => d.length === 2 },
       'GET /api/buscar': { ruta: '/api/buscar?nombre=Ana&apellidoPaterno=Robles&apellidoMaterno=Diaz', trae: (d) => d.resultados.some((r: any) => r.paciente.id === ana.id) },
       'GET /api/jornadas': { ruta: '/api/jornadas', trae: (d) => d[0].nota === 'Salida 6:00' && d[0].estudiosPendientes },
-      'POST /api/estudios/:id/avisado': { ruta: `/api/estudios/${pap.id}/avisado`, init: json(), trae: (d) => d.estudio.etapa === 'avisado' },
+      'POST /api/estudios/:id/avisado': { ruta: `/api/estudios/${pap.id}/avisado`, init: json({ pacienteId: pap.pacienteId }), trae: (d) => d.estudio.etapa === 'avisado' },
       'DELETE /api/sesion': { ruta: '/api/sesion', init: { method: 'DELETE' }, trae: (d) => d.ok },
     };
     const rutas = [...new Set(raiz.routes.filter((r) => r.method !== 'ALL' && r.path.startsWith('/api/')).map((r) => `${r.method} ${r.path}`))];
@@ -152,7 +152,7 @@ describe('enfermería', () => {
     expect(lista[0].paciente).toEqual({ id: p.id, folio: p.folio, nombre: 'Ana', apellidoPaterno: 'Robles', apellidoMaterno: 'Díaz', comunidad: 'Zozocolco' });
     expect(await get(enfermera, '/api/seguimiento')).toHaveLength(5);
 
-    const r = await enfermera.request(`/api/estudios/${a.id}/avisado`, json());
+    const r = await enfermera.request(`/api/estudios/${a.id}/avisado`, json({ pacienteId: a.pacienteId }));
     expect(r.status).toBe(200);
     const { estudio: avisado } = await r.json() as any;
     expect(avisado).toMatchObject({ id: a.id, etapa: 'avisado', avisadoPor: 'Prueba enfermeria' });
@@ -238,7 +238,7 @@ describe('lo que afirma un teléfono', () => {
 
     expect((await patologa.request(`/api/estudios/${e.id}/interpretacion`, json({ resultado: 'normal', clasificacion: 'Negativa', nota: 'la del patólogo' }))).status).toBe(200);
     expect(await unEstudio(coord, p.id, e.id)).toMatchObject({ resultado: 'normal', clasificacion: 'Negativa', nota: 'la del patólogo', etapa: 'interpretado', declarado });
-    expect((await enfermera.request(`/api/estudios/${e.id}/avisado`, json())).status).toBe(200);
+    expect((await enfermera.request(`/api/estudios/${e.id}/avisado`, json({ pacienteId: e.pacienteId }))).status).toBe(200);
     expect((await coord.request('/api/duplicados/resolver', json({ a: otra.id, b: p.id, decision: 'unir' }))).status).toBe(200);
     expect(await unEstudio(coord, otra.id, e.id)).toMatchObject({ etapa: 'avisado', nota: 'la del patólogo', declarado });
   });
@@ -331,7 +331,7 @@ describe('revisión independiente', () => {
       const p = paciente(), e = estudio(p.id, { tipo, etapa: 'interpretado' });
       await sync(como, alta(p), est(e));
       expect((await get(enfermera, '/api/seguimiento')).map((x: any) => x.estudioId)).not.toContain(e.id);
-      expect((await enfermera.request(`/api/estudios/${e.id}/avisado`, json())).status).toBe(409);
+      expect((await enfermera.request(`/api/estudios/${e.id}/avisado`, json({ pacienteId: e.pacienteId }))).status).toBe(409);
     }
   });
 
@@ -347,7 +347,7 @@ describe('revisión independiente', () => {
     await sync(medico, alta(p), est(e));
     const fila = async () => (await get(coord, '/api/seguimiento')).find((x: any) => x.estudioId === e.id);
     expect((await fila()).avisadoEn).toBeUndefined();
-    await coord.request(`/api/estudios/${e.id}/avisado`, json());
+    await coord.request(`/api/estudios/${e.id}/avisado`, json({ pacienteId: e.pacienteId }));
     expect((await fila()).avisadoEn).toMatch(/^2\d{3}-/);
     expect((await atender(coord, e.id)).status).toBe(200);
     expect(await fila()).toBeUndefined();

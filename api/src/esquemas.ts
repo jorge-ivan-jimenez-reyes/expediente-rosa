@@ -3,7 +3,9 @@
 // JSON Schema no sabe de `refine`: donde hay uno, `meta` lo dice para los clientes que no son TypeScript.
 import { z } from 'zod';
 
-const fechaDia = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/);
+// Date.parse convierte el 31 de febrero en 3 de marzo.
+const existe = (s: string) => new Date(`${s.slice(0, 10)}T00:00:00Z`).getUTCDate() === Number(s.slice(8, 10));
+const fechaDia = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/).refine(existe, 'fecha que no existe');
 // Datos mínimos: lo justo para reconocer a la paciente y seguir sus estudios.
 export const Paciente = z.object({
   id: z.string().min(8),
@@ -11,7 +13,7 @@ export const Paciente = z.object({
   nombre: z.string().min(1),
   apellidoPaterno: z.string().min(1),
   apellidoMaterno: z.string().optional(),
-  nacimiento: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  nacimiento: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(existe, 'fecha que no existe').optional(),
   edad: z.number().int().min(0).max(120).optional(),
   edadEn: fechaDia.optional(), // el día en que tenía esa edad; si falta, lo pone el servidor
   comunidad: z.string().min(1),
@@ -42,9 +44,8 @@ export const Estudio = z.object({
   // Brigada: en qué paso va el estudio. Si no viene, se deduce (ver etapaDe).
   etapa: z.enum(['tomado', 'en-laboratorio', 'interpretado', 'avisado']).optional(),
 });
-// Date.parse también acepta «2026», y convierte el 31 de febrero en 3 de marzo.
+// Date.parse también acepta «2026».
 const FECHA_ISO = '^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])(T([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d+)?)?(Z|[+-]([01]\\d|2[0-3]):[0-5]\\d))?$';
-const existe = (s: string) => new Date(`${s.slice(0, 10)}T00:00:00Z`).getUTCDate() === Number(s.slice(8, 10));
 const fechaISO = z.string().refine((s) => new RegExp(FECHA_ISO).test(s) && existe(s), 'fecha ISO inválida')
   .meta({ pattern: FECHA_ISO, description: 'ISO 8601: AAAA-MM-DD, con hora y zona si las hay' });
 export const Visita = z.object({

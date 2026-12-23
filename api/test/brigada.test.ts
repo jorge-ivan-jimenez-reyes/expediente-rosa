@@ -114,12 +114,12 @@ describe('patología', () => {
     expect((await get('/api/seguimiento')).some((x: any) => x.estudioId === papNuevo.id)).toBe(false);
     expect(await get('/api/patologia')).toEqual([]);
 
-    expect((await post(`/api/estudios/${masto.id}/avisado`, { autor: 'enf-1' }, enfermera)).status).toBe(409); // aún sin resultado
-    const a = await post(`/api/estudios/${papNuevo.id}/avisado`, { autor: 'enf-1' }, enfermera);
+    expect((await post(`/api/estudios/${masto.id}/avisado`, { pacienteId: masto.pacienteId }, enfermera)).status).toBe(409); // aún sin resultado
+    const a = await post(`/api/estudios/${papNuevo.id}/avisado`, { pacienteId: papNuevo.pacienteId }, enfermera);
     expect(a.status).toBe(200);
     expect((await get(`/api/pacientes/${bea.id}`)).estudios[0]).toMatchObject({ etapa: 'avisado', avisadoPor: 'enf-1' });
     expect((await get(`/api/bitacora?pacienteId=${bea.id}`))[0]).toMatchObject({ tipo: 'avisado', autor: 'enf-1', estudioId: papNuevo.id });
-    expect((await post(`/api/estudios/${randomUUID()}/avisado`, { autor: 'x' }, enfermera)).status).toBe(404);
+    expect((await post(`/api/estudios/${randomUUID()}/avisado`, { pacienteId: 'x' }, enfermera)).status).toBe(404);
   });
 
   it('estudios viejos sin etapa: se deducen al leer y preparar() los mete a la cola', async () => {
@@ -148,7 +148,7 @@ describe('CLAVE_DATOS equivocada', () => {
     await sync([alta(a), alta(b), est(porAvisar), est(porInterpretar), est(otro), est(deOlga), cambio('Uno'), cambio('Dos')]);
 
     conLlave(mala);
-    expect((await post(`/api/estudios/${porAvisar.id}/avisado`)).status).toBe(200);
+    expect((await post(`/api/estudios/${porAvisar.id}/avisado`, { pacienteId: porAvisar.pacienteId })).status).toBe(200);
     expect((await post(`/api/estudios/${porInterpretar.id}/interpretacion`, { resultado: 'normal' }, patologa)).status).toBe(200);
     // Una nota nueva reemplazaría a la que no se puede leer: se rechaza y el estudio sigue en la cola.
     const r = await post(`/api/estudios/${otro.id}/interpretacion`, { resultado: 'normal', nota: 'nueva' }, patologa);
