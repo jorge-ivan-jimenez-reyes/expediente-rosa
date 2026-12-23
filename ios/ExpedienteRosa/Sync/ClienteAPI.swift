@@ -4,6 +4,7 @@ import Foundation
 enum ErrorSync: LocalizedError, Equatable {
     case sinSenal                    // NWPathMonitor dice que no hay red (o se simula)
     case sinServidor(String)         // hay red pero el servidor no contesta
+    case tardo                       // el servidor no contestó a tiempo; pudo haber guardado lo que se mandó
     case rechazado(Int, String)      // el servidor contestó con error HTTP
     case respuestaIncompleta         // la respuesta no cuadra con lo que se mandó
     case appVieja                    // 426: el servidor ya no habla el protocolo de esta app
@@ -22,6 +23,7 @@ enum ErrorSync: LocalizedError, Equatable {
         switch self {
         case .sinSenal: "Sin señal. Lo capturado queda guardado en el teléfono."
         case .sinServidor(let d): "No se pudo llegar al servidor: \(d)"
+        case .tardo: "El servidor tardó demasiado en contestar."
         case .rechazado(403, _): "Tu cuenta no tiene permiso para esto."
         case .rechazado(409, _): "Algo cambió mientras lo revisabas. Vuelve a verlo como quedó en el servidor."
         case .rechazado(429, _): "El servidor pidió esperar antes de volver a intentar."
@@ -267,6 +269,8 @@ struct ClienteAPI: Sendable {
         let datos: Data, respuesta: URLResponse
         do {
             (datos, respuesta) = try await sesion.data(for: req)
+        } catch let e as URLError where e.code == .timedOut {
+            throw ErrorSync.tardo
         } catch let e as URLError {
             throw ErrorSync.sinServidor(e.localizedDescription)
         }

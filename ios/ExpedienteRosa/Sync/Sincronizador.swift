@@ -221,9 +221,12 @@ final class Sincronizador {
         try todoONada { _ = try cambiarEpoca(a: r.epoca) }
     }
 
+    /// Cuántos registros lleva el siguiente envío. Se recuerda entre sincronizaciones: baja si uno no cabe o tarda de más,
+    /// y crece cuando pasa.
+    @ObservationIgnored private var tamano = Sincronizador.tamanoLote
+
     /// Del más viejo al más nuevo. Lo rechazado se queda en la cola y no detiene a lo demás.
     private func mandarCola(_ total: inout ResultadoSync) async throws {
-        var tamano = Self.tamanoLote
         var esperan: Set<String> = []   // rechazados en esta vuelta, por reintentar si algo más avanza
         var avance = false
         while true {
@@ -251,6 +254,10 @@ final class Sincronizador {
                 try rechazar(lote[0].llave, codigo == 413 ? .pesaDeMas : .peticionRechazada, reintentable: codigo == 400)
                 esperan.insert(lote[0].llave)
                 tamano = Self.tamanoLote
+            } catch ErrorSync.tardo {
+                // Repetirlo igual tardaría lo mismo. No se insiste ahora: el servidor puede seguir con este.
+                tamano = max(1, lote.count / 2)
+                throw ErrorSync.tardo
             }
         }
     }

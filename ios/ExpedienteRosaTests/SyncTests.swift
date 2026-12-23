@@ -414,6 +414,8 @@ final class ServidorFalso: URLProtocol, @unchecked Sendable {
             let r = alRecibir(peticion?["eventos"] as? [[String: Any]] ?? [])
             (codigo, cuerpo) = (r.0, Data(r.1.utf8))
         }
+        // Un código negativo: el servidor no contestó a tiempo.
+        if codigo < 0 { client?.urlProtocol(self, didFailWithError: URLError(.timedOut)); return }
         let r = HTTPURLResponse(url: request.url!, statusCode: codigo, httpVersion: nil, headerFields: cabeceras)!
         nonisolated(unsafe) let yo = self
         let entregar: @Sendable () -> Void = { [cuerpo] in

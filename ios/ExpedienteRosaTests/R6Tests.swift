@@ -227,4 +227,24 @@ final class R6Tests: XCTestCase {
         c.terminarLectura(c.empezarLectura(), EstudioLeido(nota: "de otra hoja"))
         XCTAssertEqual(c.nota, "a mano\notra\nde otra hoja", "la hoja anterior no se queda aunque después se haya dictado")
     }
+
+    // MARK: Extra. Un envío que tarda de más
+
+    func testSiUnEnvioTardaElSiguienteMandaLaMitadYVuelveACrecer() async throws {
+        enServidor("p-1")
+        let s = try telefono()
+        try await s.prepararJornada(comunidad: "Prueba")
+        let p = try XCTUnwrap(try s.uniones.ficha("p-1"))
+        for _ in 0..<9 { try s.repositorio.agregarEstudio(anormal, a: p) }   // con su visita, 10 registros
+        let tamanos = { [servidor] in servidor.peticiones.filter { $0.ruta == "sync" }.map { ($0.cuerpo["eventos"] as? [Json])?.count ?? 0 } }
+        servidor.estorbo = { ruta, codigo, cuerpo in ruta == "sync" ? (-1, "") : (codigo, cuerpo) }
+        for _ in 0..<5 { do { try await s.sincronizar(); XCTFail("debió avisar") } catch { XCTAssertEqual(error as? ErrorSync, .tardo) } }
+        XCTAssertEqual(tamanos(), [10, 5, 2, 1, 1], "un intento por vez, nunca menos de 1")
+        XCTAssertEqual(s.pendientes, 10)
+        servidor.estorbo = nil
+        try await s.sincronizar()
+        XCTAssertEqual(Array(tamanos().dropFirst(5)), [1, 2, 4, 3])
+        XCTAssertEqual(s.pendientes, 0); XCTAssertEqual(servidor.base.conflictos, 0)
+        XCTAssertEqual(servidor.base.registros.count, 10, "lo que sí había entrado no se duplica")
+    }
 }
