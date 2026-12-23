@@ -49,7 +49,7 @@ Si Foundation Models no está disponible (simulador o iPhone sin Apple Intellige
 - **API** (`api/`, ya hecha y probada): Hono + Valkey.
   - Endpoints: `POST /api/sync`, `GET /api/pacientes?comunidad=`, `GET /api/pacientes/:id`, `GET /api/duplicados`, `POST /api/duplicados/resolver`, `GET /api/estadisticas`.
   - Valkey guarda pacientes (hash), estudios (lista), índice de coincidencias (sets por apellido fonético + año), envíos ya aplicados (`SET NX`), cola de duplicados (sorted set) y bitácora (stream).
-- **Coincidencias:** `api/src/coincidencias.ts`. La versión Swift debe dar el mismo resultado; los casos de `api/test/coincidencias.test.ts` son la referencia.
+- **Coincidencias:** `api/src/coincidencias.ts`. Las versiones en Swift y Kotlin deben dar el mismo resultado; los casos de `contrato/casos-coincidencias.json` son la referencia.
 
 ## Fuera de alcance hoy
 
