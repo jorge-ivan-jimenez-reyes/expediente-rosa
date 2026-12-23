@@ -62,7 +62,10 @@ import kotlinx.serialization.Serializable
 @Serializable object RutaJornada
 @Serializable object RutaRevision
 @Serializable object RutaEntrar
-@Serializable data class RutaAlta(val nombre: String, val paterno: String, val materno: String, val edad: String, val comunidad: String)
+/** [deNuevo] es el id de una ficha que el servidor perdió: sus datos salen de ahí. */
+@Serializable data class RutaAlta(
+    val nombre: String = "", val paterno: String = "", val materno: String = "", val edad: String = "", val comunidad: String = "", val deNuevo: String? = null,
+)
 @Serializable data class RutaExpediente(val id: String)
 @Serializable data class RutaEstudio(val id: String)
 @Serializable data class RutaEditar(val id: String)
@@ -178,7 +181,8 @@ private fun Dentro(telefono: Telefono, buscar: BuscarModelo, contexto: Contexto,
                 val id = it.toRoute<RutaExpediente>().id
                 ExpedientePantalla(
                     viewModel { ExpedienteModelo(telefono, id) }, contexto, avisos, atras = { nav.popBackStack() },
-                    editar = { cual -> nav.navigate(RutaEditar(cual)) }, agregarEstudio = { cual -> nav.navigate(RutaEstudio(cual)) }, avisar = ::avisar,
+                    editar = { cual -> nav.navigate(RutaEditar(cual)) }, agregarEstudio = { cual -> nav.navigate(RutaEstudio(cual)) },
+                    volverARegistrar = { cual -> nav.navigate(RutaAlta(deNuevo = cual)) }, avisar = ::avisar,
                 )
             }
             composable<RutaEstudio> {

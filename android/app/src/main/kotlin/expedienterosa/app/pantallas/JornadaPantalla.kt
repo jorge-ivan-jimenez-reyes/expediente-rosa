@@ -150,7 +150,7 @@ fun JornadaPantalla(modelo: JornadaModelo, contexto: Contexto, haySenal: Boolean
                     BotonPrincipal("Entrar", entrar)
                 }
             }
-            Pendientes(cola, contexto, sync, haySenal, modelo::sincronizar)
+            Pendientes(cola, contexto, sync, haySenal, abrir, modelo::sincronizar)
             if (contexto.porAvisar.isNotEmpty()) PorConfirmar(contexto.porAvisar, contexto.pacientePorConfirmar, nombres, buscada, modelo::buscar) { modelo.enterado(contexto.porAvisar) }
             Preparar(contexto, preparar, haySenal, modelo::bajar)
             Tarjeta(Modifier.widthIn(max = ANCHO)) {
@@ -176,7 +176,7 @@ fun textoSalir(porMandar: Int, haySenal: Boolean): String {
 }
 
 @Composable
-private fun Pendientes(cola: EstadoCola, contexto: Contexto, sync: EstadoSync, haySenal: Boolean, sincronizar: () -> Unit) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
+private fun Pendientes(cola: EstadoCola, contexto: Contexto, sync: EstadoSync, haySenal: Boolean, abrir: (String) -> Unit, sincronizar: () -> Unit) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
             Text("${cola.porMandar}", style = Letra.cifra)
@@ -190,7 +190,10 @@ private fun Pendientes(cola: EstadoCola, contexto: Contexto, sync: EstadoSync, h
         Aviso(if (cola.rechazados.size == 1) "1 registro no se pudo mandar" else "${cola.rechazados.size} registros no se pudieron mandar")
         for (r in cola.rechazados) Column(Modifier.semantics(mergeDescendants = true) {}) {
             Text("${r.quien} · ${nombreEvento(r.cola.tipo)}", style = Letra.nota.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
-            Nota(explicarRechazo(r.cola.motivo, r.cola.tipo, r.capturo.takeIf { r.cola.esDeOtra(contexto.cuenta?.login) }))
+            Nota(explicarRechazo(r.cola.motivo, r.cola.tipo, r.capturo.takeIf { r.cola.esDeOtra(contexto.cuenta?.login) }, r.cola.pacienteId in contexto.noEstan))
+        }
+        for (r in cola.rechazados.filter { it.cola.pacienteId in contexto.noEstan }.distinctBy { it.cola.pacienteId }) {
+            BotonSecundario("Ver a ${r.quien}", { abrir(r.cola.pacienteId) }, Modifier.fillMaxWidth())
         }
         Nota("Siguen guardados en este teléfono. No borres la app.")
     }

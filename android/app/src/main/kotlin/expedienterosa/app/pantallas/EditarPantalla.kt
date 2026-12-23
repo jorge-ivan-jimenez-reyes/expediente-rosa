@@ -47,7 +47,7 @@ class EditarModelo(private val telefono: Telefono, guardado: SavedStateHandle, p
     /** Si su alta nunca entró. `null` mientras se averigua. */
     private var entroMal by mutableStateOf<Boolean?>(null)
     /** La firma se toma con las mismas reglas que en el alta nueva. */
-    val firma = AltaModelo(telefono, guardado, RutaAlta("", "", "", "", ""))
+    val firma = AltaModelo(telefono, guardado, RutaAlta())
     /** `null` mientras se lee la ficha. */
     val datos: NuevaPaciente? get() = escrito.valor.takeIf { vista.valor != null && entroMal != null }
     private val _estado = MutableStateFlow(EstadoGuardar<String>())
@@ -91,7 +91,7 @@ class EditarModelo(private val telefono: Telefono, guardado: SavedStateHandle, p
 /** Aquí se pueden cambiar la fecha y la edad a la vez: cualquiera de las dos invalida la firma. */
 private fun NuevaPaciente.paraFirmar() = copy(sabeFecha = false, edad = "$edad|$nacimiento")
 
-private fun Paciente.formulario(telefono: Telefono) = NuevaPaciente(
+fun Paciente.formulario(telefono: Telefono) = NuevaPaciente(
     nombre, apellidoPaterno, apellidoMaterno.orEmpty(), nacimiento != null, nacimiento.orEmpty(), edadHoy(telefono.reloj.hoy())?.toString().orEmpty(),
     comunidad, municipio.orEmpty(), entidadNacimiento.orEmpty(), idExterno.orEmpty(),
 )

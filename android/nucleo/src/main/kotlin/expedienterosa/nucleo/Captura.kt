@@ -73,7 +73,16 @@ class Captura(
 ) {
     private fun autor() = cuenta().nombre
 
-    fun alta(datos: NuevaPaciente, organizacion: Organizacion, firma: Firma): Ficha {
+    /**
+     * [deNuevo] es una ficha que el servidor perdió al volver a un respaldo. Conserva su id y su folio, así que lo que
+     * esperaba en la cola entra con esta alta. Si el teléfono que la dio de alta la vuelve a mandar, el servidor ve el
+     * mismo id con otro contenido y decide coordinación: no quedan dos.
+     */
+    fun alta(datos: NuevaPaciente, organizacion: Organizacion, firma: Firma, deNuevo: String? = null): Ficha = almacen.enTransaccion {
+        val perdida = deNuevo?.let { id ->
+            if (id !in almacen.conjunto(Ajuste.NO_ESTAN)) throw DatoInvalido("El servidor ya tiene a esta paciente. No hace falta registrarla otra vez.")
+            almacen.ficha(id) ?: throw DatoInvalido("Esta paciente ya no está en el teléfono.")
+        }
         val texto = organizacion.consentimiento ?: throw DatoInvalido("Falta bajar el texto de consentimiento. Conéctate y sincroniza.")
         val hoy = reloj.hoy()
         val faltan = datos.faltan(organizacion, hoy)
@@ -84,8 +93,8 @@ class Captura(
         val quien = autor()
         val formulario = organizacion.formulario
         val paciente = Paciente(
-            id = nuevoId(),
-            folio = nuevoFolio(),
+            id = perdida?.id ?: nuevoId(),
+            folio = perdida?.paciente?.folio?.ifEmpty { null } ?: nuevoFolio(),
             nombre = datos.nombre.trim(),
             apellidoPaterno = datos.apellidoPaterno.trim(),
             apellidoMaterno = datos.apellidoMaterno.limpio(),
@@ -103,12 +112,11 @@ class Captura(
         )
         val consentimiento = Consentimiento(nuevoId(), paciente.id, texto.version, texto.huella, ahora, quien, firma)
         val ficha = Ficha(paciente)
-        almacen.enTransaccion {
-            almacen.guardar(ficha)
-            encolar(Evento.DeAlta(nuevoId(), paciente), paciente.id)
-            encolar(Evento.DeConsentimiento(nuevoId(), consentimiento), paciente.id, consentimiento.id)
-        }
-        return ficha
+        almacen.guardar(ficha)
+        encolar(Evento.DeAlta(nuevoId(), paciente), paciente.id)
+        encolar(Evento.DeConsentimiento(nuevoId(), consentimiento), paciente.id, consentimiento.id)
+        for (llave in listOf(Ajuste.NO_ESTAN, Ajuste.FICHAS_POR_CONCILIAR)) almacen.quitarDe(llave, setOf(paciente.id))
+        ficha
     }
 
     /** La paciente vino hoy. Si ya hay visita de hoy, la devuelve sin duplicar. */
@@ -191,7 +199,7 @@ class Captura(
 
     private fun fichaParaCapturar(id: String): Ficha {
         val ficha = almacen.ficha(id) ?: throw DatoInvalido("Esta paciente ya no está en el teléfono.")
-        if (id in almacen.conjunto(Ajuste.NO_ESTAN)) throw DatoInvalido("El servidor volvió a un respaldo y ya no tiene a esta paciente. Avisa a coordinación.")
+        if (id in almacen.conjunto(Ajuste.NO_ESTAN)) throw DatoInvalido("El servidor volvió a un respaldo y ya no tiene a esta paciente. Vuelve a registrarla con su firma.")
         return ficha
     }
 

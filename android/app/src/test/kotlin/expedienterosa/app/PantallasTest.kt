@@ -387,6 +387,43 @@ class PantallasTest {
         for (b in listOf("Registrar visita", "Editar datos")) c.onNodeWithText(b).assertDoesNotExist()
     }
 
+    @Test fun `lo capturado de una paciente que el servidor perdió dice su nombre y se manda al volver a registrarla`() {
+        runBlocking { app.telefono.entrar("enfermeria-1", "x") }
+        val restaurar = servidor.respaldo() // de antes de que otro teléfono la diera de alta
+        val id = sembrar()
+        runBlocking {
+            app.telefono.prepararComunidad("San Ficticio", "")
+            app.telefono.ponerAlDia()
+            restaurar()
+            // Sabe que restauraron, pero la señal se va antes de saber si la tiene: se puede capturar.
+            servidor.enVezDe = { if (it.ruta.startsWith("/pacientes")) 503 to "" else null }
+            app.telefono.ponerAlDia()
+            app.telefono.capturar { visita(id) }
+            servidor.enVezDe = { null }
+            app.telefono.ponerAlDia()
+        }
+        assertEquals(0, servidor.pacientes.size)
+        abrir()
+        tocar("Jornada")
+        esperar("María Guadalupe Hernández · Visita")
+        ver("ya no tiene a esta paciente. Vuelve a registrarla con su firma")
+        captura("23-perdida-jornada")
+        c.onNode(hasText("Ver a María Guadalupe Hernández") and hasClickAction()).performScrollTo().performClick()
+        esperar("1 registro suyo no se puede mandar")
+        captura("24-perdida-expediente")
+        c.onNodeWithText("Registrar visita").assertDoesNotExist()
+        tocar("Volver a registrarla")
+        esperar("Falta: firma")
+        ver("Hernández")
+        firmar()
+        tocar("Guardar")
+        esperar("Visita de hoy registrada")
+        runBlocking { app.telefono.ponerAlDia(); app.telefono.ponerAlDia() }
+        assertEquals(listOf(id), servidor.pacientes.keys.toList())
+        assertEquals(setOf("visita", "firma"), servidor.registros.values.map { if ("firma" in it) "firma" else "visita" }.toSet())
+        assertEquals(0, enBase { app.telefono.almacen.eventos(EstadoEvento.PENDIENTE) }.size)
+    }
+
     @Test fun `con algo apartado no dice que está al día`() {
         entrar("enfermeria")
         runBlocking { app.telefono.capturar { alta(NuevaPaciente("Rosa", "Apartada", edad = "40", comunidad = "C"), ServidorFalso.ORGANIZACION, FIRMA) } }

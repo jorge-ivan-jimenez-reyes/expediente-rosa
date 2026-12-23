@@ -642,6 +642,39 @@ class SincronizadorTest {
         assertEquals("Ficticia", enfermera.almacen.ficha(f.id)!!.paciente.apellidoPaterno)
     }
 
+    @Test fun `volver a registrar a la que el servidor perdió manda lo que esperaba y no deja dos`() {
+        val restaurar = servidor.respaldo()
+        val medico = Telefono("medico")
+        val f = medico.alta("Perdida")
+        medico.sync.ponerAlDia()
+        enfermera.almacen.pedirDespues(f.id)
+        enfermera.sync.ponerAlDia()
+        val datos = NuevaPaciente("Perdida", "Ficticia", edad = "52", comunidad = "Comunidad Ficticia")
+        assertThrows(DatoInvalido::class.java) { enfermera.captura.alta(datos, ServidorFalso.ORGANIZACION, FIRMA, f.id) } // el servidor la tiene
+        restaurar()
+        servidor.enVezDe = { if (it.ruta.startsWith("/pacientes")) 503 to "" else null }
+        enfermera.sync.ponerAlDia()
+        enfermera.captura.visita(f.id) // todavía no se sabe
+        servidor.enVezDe = { null }
+        enfermera.sync.ponerAlDia()
+        assertEquals("paciente-pendiente", enfermera.almacen.eventos(EstadoEvento.PENDIENTE).single().motivo)
+        assertEquals(setOf(f.id), enfermera.almacen.leer<Set<String>>(Ajuste.NO_ESTAN))
+
+        reloj.dias(1)
+        val nueva = enfermera.captura.alta(datos, ServidorFalso.ORGANIZACION, FIRMA, f.id)
+        assertEquals(f.id to f.paciente.folio, nueva.id to nueva.paciente.folio)
+        assertEquals("enfermeria 1" to "2026-12-24T10:00:00-06:00", nueva.paciente.creadaPor to nueva.paciente.creada)
+        enfermera.sync.ponerAlDia()
+        enfermera.sync.ponerAlDia()
+        assertEquals(0, enfermera.pendientes())
+        assertEquals(1, servidor.pacientes.size)
+        assertEquals(1, servidor.registros.values.count { "registradaPor" in it })
+        // El teléfono que la dio de alta la vuelve a mandar: es la misma, y decide coordinación.
+        assertEquals(1, medico.sync.ponerAlDia().cola.conflictos)
+        assertEquals("enfermeria 1", enServidor(f.id, "creadaPor"))
+        assertEquals(1, servidor.pacientes.size)
+    }
+
     @Test fun `el aviso de por confirmar es de quien capturó y de quien subió, y se quita al interpretarse`() {
         val telefono = Telefono("medico")
         val f = telefono.alta()

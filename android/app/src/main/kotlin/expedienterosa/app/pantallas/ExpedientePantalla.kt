@@ -108,7 +108,7 @@ fun LocalDate.larga(): String = format(FECHA)
 @Composable
 fun ExpedientePantalla(
     modelo: ExpedienteModelo, contexto: Contexto, avisos: SnackbarHostState, atras: () -> Unit,
-    editar: (String) -> Unit, agregarEstudio: (String) -> Unit, avisar: (String) -> Unit,
+    editar: (String) -> Unit, agregarEstudio: (String) -> Unit, volverARegistrar: (String) -> Unit, avisar: (String) -> Unit,
 ) {
     val e by modelo.estado.collectAsStateWithLifecycle()
     val guardar by modelo.guardar.collectAsStateWithLifecycle()
@@ -128,6 +128,7 @@ fun ExpedientePantalla(
             }
         },
         bottomBar = {
+            if (ficha != null && noEsta) AccionAbajo { BotonPrincipal("Volver a registrarla", { volverARegistrar(ficha.id) }, icono = R.drawable.ic_nueva) }
             if (ficha != null && !noEsta && (rol.registraVisitas || rol.agregaEstudios)) AccionAbajo {
                 guardar.error?.let { Aviso(it) }
                 if (rol.registraVisitas) BotonPrincipal(
@@ -142,9 +143,9 @@ fun ExpedientePantalla(
             when {
                 ficha != null -> {
                     Encabezado(ficha, contexto, e.hoy)
-                    if (noEsta) Aviso("El servidor volvió a un respaldo y ya no tiene a esta paciente. No se le puede capturar nada nuevo: avisa a coordinación.")
+                    if (noEsta) Perdida(ficha.paciente.nombreCompleto, e.cola.count { it.falta })
                     else if (ficha.id in contexto.fichasPorConciliar) Aviso("El servidor volvió a un respaldo y no ha vuelto a mandar a esta paciente. Confirma con ella que son sus datos.", rosa.ambar, R.drawable.ic_pendiente)
-                    if (e.cola.isNotEmpty()) SinMandar(e.cola, ficha.paciente.creadaPor, contexto.cuenta?.login)
+                    if (e.cola.isNotEmpty()) SinMandar(e.cola, ficha.paciente.creadaPor, contexto.cuenta?.login, noEsta)
                     if (e.porConciliar.isNotEmpty()) PorConciliar(e.porConciliar)
                     Visitas(e, contexto)
                 }
@@ -166,12 +167,24 @@ private fun Encabezado(f: Ficha, contexto: Contexto, hoy: LocalDate) = Column(Mo
     Nota(listOfNotNull(p.folio, firmo).joinToString(" · "))
 }
 
+/** No se borra ni se le captura encima: la salida es volver a registrarla, y lo que esperaba entra con esa alta. */
 @Composable
-private fun SinMandar(cola: List<EnCola>, capturo: String, login: String?) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
+private fun Perdida(nombre: String, sinMandar: Int) = Column(Modifier.widthIn(max = ANCHO).fillMaxWidth(), Arrangement.spacedBy(Espacio.s)) {
+    Aviso("El servidor volvió a un respaldo y ya no tiene a esta paciente.")
+    val falta = when (sinMandar) {
+        0 -> "Para capturarle algo"
+        1 -> "1 registro suyo no se puede mandar todavía. Para que llegue"
+        else -> "$sinMandar registros suyos no se pueden mandar todavía. Para que lleguen"
+    }
+    Text("$falta, vuelve a registrar a $nombre: confirma con ella sus datos y pídele su firma.", color = rosa.texto, style = Letra.cuerpo)
+}
+
+@Composable
+private fun SinMandar(cola: List<EnCola>, capturo: String, login: String?, perdida: Boolean) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
     Seccion("Sin mandar")
     val esperan = cola.count { it.falta && !it.rechazada }
     if (esperan > 0) Aviso(if (esperan == 1) "1 registro se manda cuando haya señal." else "$esperan registros se mandan cuando haya señal.", rosa.ambar, R.drawable.ic_pendiente)
-    for (r in cola.filter { it.rechazada }) Aviso("${nombreEvento(r.tipo)}: ${explicarRechazo(r.motivo, r.tipo, capturo.takeIf { r.esDeOtra(login) })}")
+    for (r in cola.filter { it.rechazada }) Aviso("${nombreEvento(r.tipo)}: ${explicarRechazo(r.motivo, r.tipo, capturo.takeIf { r.esDeOtra(login) }, perdida)}")
     if (cola.any { it.conflictoId != null }) Aviso("Algo de esta paciente espera a coordinación: en el servidor ya había otra cosa.", rosa.ambar, R.drawable.ic_pendiente)
 }
 

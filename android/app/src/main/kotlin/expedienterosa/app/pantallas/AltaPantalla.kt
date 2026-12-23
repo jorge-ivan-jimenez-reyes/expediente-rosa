@@ -69,6 +69,7 @@ import expedienterosa.nucleo.TextoConsentimiento
 import expedienterosa.nucleo.hoy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -100,6 +101,14 @@ class AltaModelo(private val telefono: Telefono, guardado: SavedStateHandle, ini
     val borrador get() = escrito.valor
     private val _estado = MutableStateFlow(EstadoGuardar<Ficha>())
     val estado: StateFlow<EstadoGuardar<Ficha>> = _estado
+    /** La que el servidor perdió y se vuelve a registrar. */
+    val deNuevo = inicial.deNuevo
+
+    init {
+        if (deNuevo != null && borrador == BorradorAlta()) viewModelScope.launch {
+            telefono.fichas.first().todas.firstOrNull { it.id == deNuevo }?.let { escrito.poner(BorradorAlta(it.paciente.formulario(telefono))) }
+        }
+    }
 
     fun escribir(datos: NuevaPaciente) {
         val antes = borrador.datos
@@ -141,7 +150,7 @@ class AltaModelo(private val telefono: Telefono, guardado: SavedStateHandle, ini
         if (revisarTexto(organizacion.consentimiento)) return
         _estado.value = EstadoGuardar(guardando = true)
         viewModelScope.launch {
-            _estado.value = intentar { telefono.capturar { alta(b.datos, organizacion, b.firma()) } }
+            _estado.value = intentar { telefono.capturar { alta(b.datos, organizacion, b.firma(), deNuevo) } }
         }
     }
 }
@@ -179,7 +188,7 @@ fun AltaPantalla(modelo: AltaModelo, contexto: Contexto, atras: () -> Unit, guar
     val foco = LocalFocusManager.current
     Scaffold(
         containerColor = rosa.fondo,
-        topBar = { BarraDetalle("Nueva paciente", salir) },
+        topBar = { BarraDetalle(if (modelo.deNuevo == null) "Nueva paciente" else "Volver a registrar", salir) },
         bottomBar = {
             if (organizacion?.consentimiento != null) AccionAbajo {
                 estado.error?.let { Aviso(it) }
@@ -202,6 +211,7 @@ fun AltaPantalla(modelo: AltaModelo, contexto: Contexto, atras: () -> Unit, guar
                     Text("Este teléfono todavía no tiene el texto que la paciente firma. Conéctate y toca «Sincronizar» en Jornada.", style = Letra.cuerpo)
                 }
             } else {
+                if (modelo.deNuevo != null) Aviso("Confirma con ella que estos son sus datos y pídele que firme otra vez.", rosa.ambar, R.drawable.ic_pendiente)
                 Tarjeta(Modifier.widthIn(max = ANCHO)) { DatosAlta(b.datos, organizacion, modelo::escribir) }
                 Consentir(modelo, organizacion, organizacion.consentimiento!!)
             }
