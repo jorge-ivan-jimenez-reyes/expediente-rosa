@@ -13,7 +13,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { etag } from 'hono/etag';
 import { secureHeaders } from 'hono/secure-headers';
 import { problemasDeConfig } from './config';
-import { Sync, type Actualizacion, type CamposEditables, type Evento, type Paciente, type Visita } from './esquemas';
+import { EventoV1, motivoDe, PROTOCOLO, Sync, SyncV1, type Actualizacion, type CamposEditables, type Evento, type Paciente, type Visita } from './esquemas';
 import { ajustarEstudio, conEtapa, etapaDe, type TEstudio, type TEstudioGuardado, type TEtapa } from './estudio';
 import { estaPendiente, vista } from './vista';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
@@ -743,29 +743,68 @@ app.delete('/sesion', async (c) => {
 // El teléfono manda todo lo que juntó sin señal. Cada evento trae una llave
 // única: si el envío se corta y se repite, Valkey lo detecta y no duplica. Cada evento
 // queda entero o no queda (ver aplicarUnidad), así que ante un error se reenvía el lote.
+type Parecida = { pacienteId: string; con: string; puntaje: number; razones: string[] };
+type Aplicado = { estado: 'aplicado' | 'repetido'; marca: Marca; parecidas: Parecida[] };
+async function aplicarEvento(ev: TEvento, base: Origen, rol: Rol): Promise<Aplicado> {
+  if (ev.tipo === 'alta') {
+    const r = await aplicarAlta(ev.paciente, base);
+    return { estado: r.estado as Aplicado['estado'], marca: {}, parecidas: r.candidatas.map((d) => ({ pacienteId: ev.paciente.id, con: d.id, puntaje: d.puntaje, razones: d.razones })) };
+  }
+  if (ev.tipo === 'estudio') return { ...(await aplicarEstudio(ev.estudio, base, rol)), marca: {}, parecidas: [] };
+  if (ev.tipo === 'visita') return { estado: (await aplicarVisita(ev.visita, base)).estado, marca: {}, parecidas: [] };
+  const { estado, marca } = await aplicarActualizacion(ev.actualizacion, base);
+  return { estado, marca, parecidas: [] };
+}
+const pacienteDe = (ev: TEvento) => (ev.tipo === 'estudio' ? ev.estudio : ev.tipo === 'visita' ? ev.visita : ev.tipo === 'actualizacion' ? ev.actualizacion : null)?.pacienteId;
+
+type Resultado = { llave: string | null } & (
+  | { estado: 'aplicado' | 'repetido'; redirigidoA?: string }
+  | { estado: 'conflicto'; conflictoId: string; redirigidoA?: string }
+  | { estado: 'rechazado'; motivo: string; reintentable: boolean });
+async function aplicarV1(crudo: unknown, base: Omit<Origen, 'llave'>, rol: Rol, parecidas: Parecida[]): Promise<Resultado> {
+  const leido = EventoV1.safeParse(crudo);
+  if (!leido.success) {
+    const llave = (crudo as { llave?: unknown } | null)?.llave;
+    return { llave: typeof llave === 'string' ? llave : null, estado: 'rechazado', motivo: motivoDe(leido.error), reintentable: false };
+  }
+  const ev = leido.data, { llave } = ev, pacienteId = pacienteDe(ev);
+  try {
+    // Una paciente nunca se borra: si ya está aquí, seguirá estando al escribir.
+    if (pacienteId && !(await valkey.hexists(K.paciente(pacienteId), 'id'))) return { llave, estado: 'rechazado', motivo: 'paciente-pendiente', reintentable: true };
+    const r = await aplicarEvento(ev, { ...base, llave }, rol);
+    parecidas.push(...r.parecidas);
+    const viva = pacienteId ? (await fichaViva(pacienteId)).id : undefined;
+    const destino = viva && viva !== pacienteId ? { redirigidoA: viva } : {};
+    // También en un reintento: si la primera respuesta se perdió, el teléfono se entera aquí.
+    return r.marca.conflictoId ? { llave, estado: 'conflicto', conflictoId: r.marca.conflictoId, ...destino } : { llave, estado: r.estado, ...destino };
+  } catch (e) {
+    await valkey.ping(); // sin Valkey fallan todos: se contesta 500 y el teléfono reintenta el lote
+    console.error('[sync] un evento no se pudo guardar:', ev.tipo, (e as Error).name);
+    return { llave, estado: 'rechazado', motivo: 'error-interno', reintentable: true };
+  }
+}
+
 app.post('/sync', solo(...BRIGADA), async (c) => {
-  const body = Sync.safeParse(await c.req.json());
+  const cuerpo = await c.req.json();
+  // El autor de cada evento es el que capturó (sin señal, en el teléfono); quien lo subió sale de la cuenta.
+  const { login: sincronizo, rol } = c.get('cuenta');
+  const posiblesDuplicados: Parecida[] = [];
+  if (cuerpo?.protocolo !== undefined) {
+    if (cuerpo.protocolo !== PROTOCOLO) return c.json({ error: 'Actualiza la app para poder sincronizar.', minimo: PROTOCOLO, maximo: PROTOCOLO }, 426);
+    const lote = SyncV1.safeParse(cuerpo);
+    if (!lote.success) return c.json({ error: lote.error.issues }, 400);
+    const { dispositivo, eventos } = lote.data, resultados: Resultado[] = [];
+    for (const ev of eventos) resultados.push(await aplicarV1(ev, { dispositivo, sincronizo }, rol, posiblesDuplicados));
+    return c.json({ protocolo: PROTOCOLO, resultados, posiblesDuplicados });
+  }
+  const body = Sync.safeParse(cuerpo);
   if (!body.success) return c.json({ error: body.error.issues }, 400);
   let aplicados = 0, repetidos = 0;
-  const posiblesDuplicados: { pacienteId: string; con: string; puntaje: number; razones: string[] }[] = [];
   const conflictos: { pacienteId: string; campos: string[] }[] = [];
-  const dispositivo = body.data.dispositivo;
   for (const ev of body.data.eventos) {
-    // El autor de cada evento es el que capturó (sin señal, en el teléfono); quien lo subió sale de la cuenta.
-    const base = { dispositivo, llave: ev.llave, sincronizo: c.get('cuenta').login };
-    let estado: string;
-    if (ev.tipo === 'alta') {
-      const r = await aplicarAlta(ev.paciente, base);
-      estado = r.estado;
-      for (const d of r.candidatas) posiblesDuplicados.push({ pacienteId: ev.paciente.id, con: d.id, puntaje: d.puntaje, razones: d.razones });
-    } else if (ev.tipo === 'estudio') ({ estado } = await aplicarEstudio(ev.estudio, base, c.get('cuenta').rol));
-    else if (ev.tipo === 'visita') ({ estado } = await aplicarVisita(ev.visita, base));
-    else {
-      const r = await aplicarActualizacion(ev.actualizacion, base);
-      estado = r.estado;
-      // También en un reintento: si la primera respuesta se perdió, el teléfono se entera aquí.
-      if (r.marca.conflictoId) conflictos.push({ pacienteId: ev.actualizacion.pacienteId, campos: r.marca.campos ?? [] });
-    }
+    const { estado, marca, parecidas } = await aplicarEvento(ev, { dispositivo: body.data.dispositivo, llave: ev.llave, sincronizo }, rol);
+    posiblesDuplicados.push(...parecidas);
+    if (marca.conflictoId) conflictos.push({ pacienteId: pacienteDe(ev)!, campos: marca.campos ?? [] });
     if (estado === 'aplicado') aplicados++; else repetidos++;
   }
   return c.json({ aplicados, repetidos, posiblesDuplicados, conflictos });

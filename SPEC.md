@@ -77,7 +77,7 @@ Sesión: `POST /sesion` con `{ usuario, contrasena }` → `{ token, cuenta: { lo
 
 | Método y ruta | Devuelve |
 |---|---|
-| `POST /sync` | `{ aplicados, repetidos, posiblesDuplicados[] }` |
+| `POST /sync` | Con `protocolo: 1`, `{ protocolo, resultados[], posiblesDuplicados[] }`: ver «Protocolo 1». Sin él, `{ aplicados, repetidos, posiblesDuplicados[], conflictos[] }`, para la app ya instalada |
 | `GET /pacientes?comunidad=` · `GET /pacientes/:id` | Paciente(s) con `estudios[]` (nota y consentimiento ya descifrados), según el rol. La lista sin `comunidad`, o con puros espacios, responde 400 `{ error }` a enfermería y médico; coordinación recibe todas |
 | `GET /duplicados` · `POST /duplicados/resolver` | Cola de pares `{ llave, puntaje, razones, a, b }` · `{ ok }`. Body `{ a, b, decision: 'unir' \| 'separar' }`; al unir queda `a`. 400 si son la misma, 404 si alguna no existe, 409 si `a` ya se unió a otra o `b` a una distinta; repetir la misma unión responde 200 y no cambia nada. Detalle en «Unir dos fichas» |
 | `GET /seguimiento?comunidad=` | Estudios `anormal` sin atender, vencidos primero: `[{ estudioId, tipo, fecha, fechaLimite, vencido, diasRestantes, paciente{id, folio, nombre, apellidos, comunidad} }]`. Límite = fecha del estudio + 15 días. Valkey: sorted set `seguimiento`. Enfermería recibe otra lista: todos los estudios `interpretado` sin avisar, normales y anormales, por fecha de toma: `[{ estudioId, tipo, fecha, etapa, paciente }]` |
@@ -118,6 +118,16 @@ Enfermería puede marcar el aviso con `POST /estudios/:id/avisado`; la respuesta
 - **Los demás estudios subidos por enfermería** conservan su resultado: el teléfono puede ser compartido con el médico.
 
 Cola, seguimiento, contadores y tablero salen del estudio ya ajustado. Un reenvío se reconoce por lo que se recibió, así que cuenta como repetido aunque lo suba otra cuenta.
+
+### Protocolo 1
+
+`POST /sync` con `{ protocolo: 1, dispositivo, eventos }` valida cada evento aparte y responde uno por uno, en el mismo orden:
+
+- `{ llave, estado: 'aplicado' | 'repetido' }`: el teléfono lo quita de su cola.
+- `{ llave, estado: 'conflicto', conflictoId }`: también lo quita; decide coordinación. Un reenvío trae el mismo `conflictoId`.
+- `{ llave, estado: 'rechazado', motivo, reintentable }`: se queda en la cola. Si no es reintentable, alguien tiene que corregirlo. Motivos: `campo-desconocido:<campo>`, `dato-invalido:<ruta>`, `paciente-pendiente` (su alta no ha llegado) y `error-interno`. El motivo nunca trae el valor. `llave` es `null` si el evento no la traía.
+
+Todos menos el rechazado llevan `redirigidoA` si la ficha se había unido a otra. Un campo que el servidor no conoce se rechaza; sin `protocolo` se descarta. Otro número de protocolo responde 426 `{ error, minimo, maximo }` sin guardar nada. Si Valkey no responde, 500 y se reenvía el lote.
 
 ### Unir dos fichas
 
