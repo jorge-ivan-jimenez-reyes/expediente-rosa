@@ -90,9 +90,14 @@ struct JornadaView: View {
                     .font(.nota).foregroundStyle(Tema.rojo)
             }
             if sync.colaAtorada { atorada }
-            if sync.pendientes > 0 {
+            if !sync.perdidos.isEmpty {
+                Label(sync.perdidos.count == 1 ? "El servidor perdió 1 estudio que hay que registrar otra vez" : "El servidor perdió \(sync.perdidos.count) estudios que hay que registrar otra vez",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.nota).foregroundStyle(Tema.rojo)
+            }
+            if sync.pendientes > 0 || !sync.perdidos.isEmpty {
                 NavigationLink { ColaView() } label: {
-                    Label(sync.rechazados.isEmpty ? "Ver qué falta mandar" : "Ver qué pasó y corregir", systemImage: "list.bullet")
+                    Label(sync.rechazados.isEmpty && sync.perdidos.isEmpty ? "Ver qué falta mandar" : "Ver qué pasó y corregir", systemImage: "list.bullet")
                         .font(.cuerpo.weight(.semibold)).frame(minHeight: Tema.toque)
                 }
                 .tint(Tema.rosa)

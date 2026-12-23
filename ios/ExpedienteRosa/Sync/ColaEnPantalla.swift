@@ -199,18 +199,25 @@ extension Repositorio {
     }
 
     /// La corrección no se aplicó: la ficha vuelve a decir lo que decía, salvo lo que otra corrección cambió después.
-    /// No guarda.
+    /// Las de la versión anterior de la app no traen lo que decía: ahí se apunta que ese dato no se aceptó. No guarda.
     func regresar(_ ev: EventoPendiente, en p: Paciente) throws {
         let siguientes = try contexto.fetch(FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.tipo == "actualizacion" && $0.confirmadoEn == nil },
                                                                              sortBy: [SortDescriptor(\.creado)]))
             .filter { $0.llave != ev.llave && $0.creado > ev.creado && $0.dto?.pacienteId == p.id }
-        for (campo, valor) in ev.valoresAntes {
+        let antes = ev.valoresAntes, propuesto = ev.dto?.actualizacion?.campos ?? [:]
+        var dudosos = Set(p.sinAceptar?.split(separator: ",").map(String.init) ?? [])
+        for campo in Set(antes.keys).union(propuesto.keys) {
             if let otra = siguientes.first(where: { $0.dto?.actualizacion?.campos[campo] != nil }) {
-                otra.antes = try JSONEncoder().encode(otra.valoresAntes.merging([campo: valor]) { $1 })
-            } else {
+                var suyos = otra.valoresAntes
+                suyos[campo] = antes[campo]   // sin nada si no se sabe: tampoco puede regresar a lo que no se aceptó
+                otra.antes = try JSONEncoder().encode(suyos)
+            } else if let valor = antes[campo] {
                 p.poner(campo, valor)
+            } else if campo != "edadEn", p.valor(campo) == propuesto[campo] {
+                dudosos.insert(campo)
             }
         }
+        p.sinAceptar = dudosos.sorted().joined(separator: ",").nilSiVacio
         ev.antes = nil
     }
 }

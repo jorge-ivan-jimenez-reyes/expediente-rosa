@@ -24,3 +24,25 @@ private extension DatosAlta {
         return [p.nombre, p.apellidoPaterno, p.apellidoMaterno, p.nacimiento, p.edad.map(String.init)]
     }
 }
+
+/// Lo que leyó la hoja, ya como texto de los campos de la búsqueda.
+struct DatosHoja: Equatable {
+    var nombre, paterno, materno, edad, comunidad: String
+    /// La búsqueda no los usa; pasan al alta si es nueva.
+    var nacimiento, municipio: String?
+
+    init(_ p: NuevaPaciente) {
+        nombre = p.nombre; paterno = p.apellidoPaterno; materno = p.apellidoMaterno ?? ""; comunidad = p.comunidad
+        nacimiento = p.nacimiento; municipio = p.municipio
+        edad = (p.edad ?? Edad.mostrada(nacimiento: p.nacimiento, edad: nil, edadEn: nil)).map(String.init) ?? ""
+    }
+
+    /// Lo que se buscó, con lo que además decía la hoja. Lo que se cambió a mano manda, y si ya es otra persona no pasa nada.
+    func completar(_ buscada: NuevaPaciente) -> NuevaPaciente {
+        guard buscada.nombre.limpio == nombre.limpio || buscada.apellidoPaterno.limpio == paterno.limpio else { return buscada }
+        var p = buscada
+        if p.edad.map(String.init) ?? "" == edad { p.nacimiento = nacimiento }
+        if p.comunidad.limpio == comunidad.limpio || comunidad.limpio.isEmpty { p.municipio = municipio }
+        return p
+    }
+}

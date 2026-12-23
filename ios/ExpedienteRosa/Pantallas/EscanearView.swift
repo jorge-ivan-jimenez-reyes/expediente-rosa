@@ -140,6 +140,7 @@ struct EscanearView: View {
                     fila("Nacimiento", p.nacimiento.flatMap(FechasIA.fecha).map { $0.formatted(.dateTime.day().month(.abbreviated).year()) }
                          ?? p.edad.map { "\($0) años" } ?? "")
                     fila("Comunidad", p.comunidad)
+                    if let m = p.municipio { fila("Municipio", m) }
                 }
             } else {
                 sinLeer("Paciente sin leer")

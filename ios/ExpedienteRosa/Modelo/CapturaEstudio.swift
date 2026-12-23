@@ -141,7 +141,19 @@ struct CapturaEstudio: Equatable {
     private mutating func retirar(_ f: Fuente) {
         let suyo = Origen.leido(f)
         dudas[f] = nil
-        if let n = notaDe.removeValue(forKey: f) { nota = nota.replacingOccurrences(of: n, with: "").limpio }
+        if let n = notaDe[f] {
+            // Solo sus renglones, y los últimos: antes o en medio puede haber algo igual escrito a mano.
+            var renglones = "\n" + nota + "\n"
+            if let suyos = renglones.range(of: "\n" + n + "\n", options: [.backwards, .literal]) {
+                renglones.replaceSubrange(suyos, with: "\n")
+                nota = renglones.limpio
+                notaDe[f] = nil
+            } else if nota.contains(n) {
+                avisar("la nota conserva lo que se había leído antes, porque se escribió en el mismo renglón")
+            } else {
+                notaDe[f] = nil
+            }
+        }
         if origen[.clasificacion] == suyo { clasificacion = ""; origen[.clasificacion] = nil; quitarPropuesto() }
         if origen[.resultado] == suyo { resultado = .pendiente; origen[.resultado] = nil }
         if origen[.conducta] == suyo { conducta = nil; origen[.conducta] = nil }

@@ -208,6 +208,7 @@ struct Repositorio {
         let a = ActualizacionDTO(pacienteId: p.id, campos: (previa?.dto.campos ?? [:]).merging(limpios) { $1 },
                                  versionBase: ultima?.dto.versionBase ?? (sinCambiar ? p.version : desde!.version), autor: autor)
         let payload = try JSONEncoder().encode(a)
+        let creado = try siguiente()
         let evento = previa?.evento ?? EventoPendiente(tipo: "actualizacion", payload: payload)
         let antes = p.instantanea, llaveAntes = evento.llave, payloadAntes = evento.payload, motivoAntes = evento.motivo, valoresAntes = evento.antes
         evento.antes = try JSONEncoder().encode(evento.valoresAntes.merging(limpios.map { ($0.key, p.valor($0.key)) }) { ya, _ in ya })
@@ -218,7 +219,7 @@ struct Repositorio {
             evento.motivo = nil
         } else {
             evento.login = login
-            evento.creado = Self.siguiente()
+            evento.creado = creado
             contexto.insert(evento)
         }
         for (k, v) in limpios { p.poner(k, v) }
@@ -253,15 +254,16 @@ struct Repositorio {
         return (try? contexto.fetch(d)) ?? []
     }
 
-    /// Visita de la paciente en el mismo día (calendario del teléfono). Con `origen`, solo la que se capturó en esa ficha.
+    /// Visita de la paciente en el mismo día (calendario del teléfono). Solo la que se capturó en su ficha, o en `origen`:
+    /// si la unión se deshace, cada visita se va con la suya.
     func visita(de p: Paciente, dia: Date, origen: String? = nil) throws -> Visita? {
         let cal = Calendar.current
         let inicio = cal.startOfDay(for: dia)
         guard let fin = cal.date(byAdding: .day, value: 1, to: inicio) else { return nil }
         let id = p.id
-        let d = FetchDescriptor<Visita>(predicate: #Predicate { $0.pacienteId == id && $0.fecha >= inicio && $0.fecha < fin },
+        let d = FetchDescriptor<Visita>(predicate: #Predicate { $0.pacienteId == id && $0.fecha >= inicio && $0.fecha < fin && $0.fichaOriginal == origen },
                                         sortBy: [SortDescriptor(\.fecha)])
-        return try contexto.fetch(d).first { origen == nil || $0.fichaOriginal == origen }
+        return try contexto.fetch(d).first
     }
 
     /// Estudios de la paciente, el más reciente primero.
@@ -282,17 +284,21 @@ struct Repositorio {
     }
 
     /// La cola va por `creado`: lo que se captura después sale después, aunque sea en el mismo instante o alguien atrase
-    /// el reloj con la app abierta.
+    /// el reloj, también con la app cerrada.
     private static var ultimo = Date.distantPast
-    private static func siguiente() -> Date {
-        ultimo = max(.now, ultimo.addingTimeInterval(0.001))
-        return ultimo
+    private func siguiente() throws -> Date {
+        var d = FetchDescriptor<EventoPendiente>(sortBy: [SortDescriptor(\.creado, order: .reverse)])
+        d.fetchLimit = 1
+        Self.ultimo = max(Self.ultimo, try contexto.fetch(d).first?.creado ?? .distantPast)
+        Self.ultimo = max(.now, Self.ultimo.addingTimeInterval(0.001))
+        return Self.ultimo
     }
 
     /// Los eventos salen en el orden en que vienen.
     private func guardar(_ registros: [any PersistentModel], _ eventos: [EventoPendiente]) throws {
+        for e in eventos { e.login = login; e.creado = try siguiente() }
         for r in registros { contexto.insert(r) }
-        for e in eventos { e.login = login; e.creado = Self.siguiente(); contexto.insert(e) }
+        for e in eventos { contexto.insert(e) }
         do {
             try contexto.save()
         } catch {

@@ -35,6 +35,7 @@ struct BuscarView: View {
         NuevaPaciente(nombre: nombre, apellidoPaterno: paterno, apellidoMaterno: materno.nilSiVacio,
                       nacimiento: nil, edad: Int(edad), comunidad: comunidad, municipio: nil)
     }
+    private var paraAlta: NuevaPaciente { hoja?.completar(consulta) ?? consulta }
     private var hayConsulta: Bool { !nombre.limpio.isEmpty && !paterno.limpio.isEmpty }
     private var algoEscrito: Bool { ![nombre, paterno, materno, edad].allSatisfy { $0.limpio.isEmpty } }
     private var candidatas: [Candidata] {
@@ -306,9 +307,9 @@ struct BuscarView: View {
     /// Si hay coincidencias, «Es ella» es lo probable y este botón baja de peso.
     @ViewBuilder private var botonNueva: some View {
         if candidatas.isEmpty {
-            BotonPrincipal(titulo: "Es nueva", icono: "person.badge.plus") { alta = consulta }
+            BotonPrincipal(titulo: "Es nueva", icono: "person.badge.plus") { alta = paraAlta }
         } else {
-            Button { alta = consulta } label: {
+            Button { alta = paraAlta } label: {
                 Label("Es nueva", systemImage: "person.badge.plus")
                     .font(.seccion)
                     .frame(maxWidth: .infinity, minHeight: Tema.toque)
@@ -322,8 +323,7 @@ struct BuscarView: View {
 
     /// La hoja llena la búsqueda campo por campo: si ya vino, aparece abajo; si no, «Es nueva» abre el alta prellenada.
     private func llenarDesdeHoja(_ p: NuevaPaciente) {
-        let leida = DatosHoja(nombre: p.nombre, paterno: p.apellidoPaterno, materno: p.apellidoMaterno ?? "",
-                              edad: p.edad.map(String.init) ?? edadDesde(p.nacimiento), comunidad: p.comunidad)
+        let leida = DatosHoja(p)
         limpiar()
         let pasos: [() -> Void] = [
             { hoja = leida },
@@ -364,8 +364,7 @@ struct BuscarView: View {
             edad = q.edad.map(String.init) ?? ""; usarComunidad(q.comunidad)
         case "buscar-hoja":
             let p = ModoCaptura.hojaBuscar
-            hoja = DatosHoja(nombre: p.nombre, paterno: p.apellidoPaterno, materno: p.apellidoMaterno ?? "",
-                             edad: p.edad.map(String.init) ?? edadDesde(p.nacimiento), comunidad: p.comunidad)
+            hoja = DatosHoja(p)
             nombre = p.nombre; paterno = p.apellidoPaterno; materno = p.apellidoMaterno ?? ""
             edad = hoja?.edad ?? ""; usarComunidad(p.comunidad)
         case "expediente", "expediente-medico", "editar", "estudio":
@@ -376,11 +375,6 @@ struct BuscarView: View {
         }
     }
     #endif
-}
-
-/// Lo que leyó la hoja, ya como texto de los campos.
-private struct DatosHoja: Equatable {
-    var nombre, paterno, materno, edad, comunidad: String
 }
 
 /// Respuesta al dedo apenas se presiona.
@@ -573,9 +567,4 @@ extension String {
 
 extension NuevaPaciente: Identifiable {
     public var id: String { [nombre, apellidoPaterno, apellidoMaterno ?? "", comunidad].joined(separator: "|") }
-}
-
-/// Edad a partir de "AAAA-MM-DD" para la búsqueda.
-private func edadDesde(_ nacimiento: String?) -> String {
-    Edad.mostrada(nacimiento: nacimiento, edad: nil, edadEn: nil).map(String.init) ?? ""
 }

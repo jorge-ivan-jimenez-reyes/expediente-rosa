@@ -15,11 +15,12 @@ struct ColaView: View {
         let siguen = cola.filter { $0.motivo == nil }
         ScrollView {
             VStack(alignment: .leading, spacing: Tema.Espacio.l) {
-                if cola.isEmpty {
+                perdidos
+                if cola.isEmpty, sync.perdidos.isEmpty {
                     ContentUnavailableView {
                         Label { Text("Todo está mandado") } icon: { Mascota(estado: .contenta, tamano: 64) }
                     } description: { Text("Aquí aparece lo que se captura sin señal.") }
-                } else {
+                } else if !cola.isEmpty {
                     Text("Todo esto sigue guardado en el teléfono. No borres la app.").font(.nota).foregroundStyle(Tema.secundario)
                 }
                 if let falla = sync.fallaEnvio, !cola.isEmpty {
@@ -68,6 +69,31 @@ struct ColaView: View {
         var t = "\(r.que) de \(r.quien). Se borra de este teléfono y el servidor no lo tiene: no se puede recuperar."
         if !otros.isEmpty { t += "\nTambién se pierde: " + otros.map(\.que).joined(separator: ", ") + "." }
         return t
+    }
+
+    /// Lo que el servidor perdió y este teléfono ya no puede reponer.
+    @ViewBuilder private var perdidos: some View {
+        if !sync.perdidos.isEmpty {
+            Tarjeta(espacio: Tema.Espacio.m) {
+                Text("El servidor ya no los tiene · \(sync.perdidos.count)").font(.seccion).accessibilityAddTraits(.isHeader)
+                Text("Se recuperó de un respaldo que no los traía. En este teléfono ya no está el resultado: hay que registrarlos otra vez.")
+                    .font(.nota).foregroundStyle(Tema.secundario)
+                ForEach(sync.perdidos) { r in
+                    Divider()
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(r.paciente).font(.cuerpo.weight(.semibold))
+                        Text("Estudio: \(r.estudio) · \(Fechas.dia(r.fecha, .dateTime.day().month(.abbreviated).year()))").font(.nota).foregroundStyle(Tema.secundario)
+                        Text("Lo capturó \(r.registradoPor)").font(.nota).foregroundStyle(Tema.secundario)
+                    }
+                    .accessibilityElement(children: .combine)
+                    Button("Ya quedó avisado") {
+                        do { try sync.darPorVisto(r) } catch { self.error = error.localizedDescription }
+                    }
+                    .buttonStyle(.borderless).font(.cuerpo.weight(.semibold)).tint(Tema.rosa).frame(minHeight: Tema.toque)
+                    .accessibilityHint("Quita de la lista el estudio de \(r.paciente)")
+                }
+            }
+        }
     }
 
     @ViewBuilder private func grupo(_ titulo: String, _ filas: [EnCola]) -> some View {

@@ -374,3 +374,358 @@ final class AuditoriaIphoneTests: XCTestCase {
         XCTAssertEqual(p.edadDesde, Dia.hoy)
     }
 }
+
+// MARK: - Cuarta revisión (r4: el número es el de su hallazgo)
+
+extension AuditoriaIphoneTests {
+    private func recibos(_ s: Sincronizador) throws -> [ReciboEstudio] { try s.contexto.fetch(FetchDescriptor<ReciboEstudio>()) }
+    private func visitas(_ s: Sincronizador) throws -> [Visita] { try s.contexto.fetch(FetchDescriptor<Visita>()) }
+    private func rechazarCampo(_ campo: String, siVale valor: String) {
+        servidor.rechazar = { @Sendable ev in
+            guard let dicho = ((ev["actualizacion"] as? Json)?["campos"] as? Json)?[campo] else { return nil }
+            return "\(dicho)" == valor ? ("dato-invalido:actualizacion.campos.\(campo)", false) : nil
+        }
+    }
+    /// Lo que dejó en la cola la versión anterior: la ficha ya cambiada y sin lo que decía antes.
+    private func heredada(_ s: Sincronizador, _ p: Paciente, edad: Int) throws {
+        s.contexto.insert(EventoPendiente(tipo: "actualizacion", payload: Data(#"{"pacienteId":"p-1","campos":{"edad":\#(edad)},"versionBase":1,"autor":"enf"}"#.utf8),
+                                          creado: .now.addingTimeInterval(-60)))
+        p.edad = edad
+        try s.contexto.save()
+    }
+
+    // MARK: r4-1
+
+    func testR41TrasUnRespaldoLaCorreccionPendienteEsperaALaQueYaHabiaSalido() async throws {
+        enServidor()
+        let s = try telefono()
+        let p = try await bajada(s), respaldo = servidor.base
+        try s.repositorio.actualizar(p, campos: ["edad": 48])
+        try await s.sincronizar()
+        try s.repositorio.actualizar(p, campos: ["nombre": "Marina"])
+        servidor.restaurar(respaldo)
+        try await s.sincronizar()
+        XCTAssertEqual(servidor.base.conflictos, 0)
+        XCTAssertEqual(servidor.base.pacientes["p-1"]?["edad"] as? Int, 48)
+        XCTAssertEqual(servidor.base.pacientes["p-1"]?["nombre"] as? String, "Marina")
+        XCTAssertEqual(servidor.base.pacientes["p-1"]?["version"] as? Int, 3)
+        XCTAssertEqual(p.nombre, "Marina"); XCTAssertEqual(s.pendientes, 0); XCTAssertNotNil(s.aviso)
+    }
+
+    /// Si no se puede saber si es la misma base, la corrección no sale.
+    func testR41SinSaberLaEpocaNoSaleNada() async throws {
+        enServidor()
+        let s = try telefono()
+        let p = try await bajada(s), respaldo = servidor.base
+        try s.repositorio.actualizar(p, campos: ["edad": 48])
+        try await s.sincronizar()
+        try s.repositorio.actualizar(p, campos: ["nombre": "Marina"])
+        servidor.restaurar(respaldo)
+        servidor.estorbo = { ruta, codigo, cuerpo in ruta == "decisiones" ? (503, "{}") : (codigo, cuerpo) }
+        do { try await s.sincronizar(); XCTFail("debió avisar") } catch {}
+        XCTAssertEqual(servidor.base.conflictos, 0); XCTAssertEqual(s.pendientes, 1); XCTAssertNotNil(s.fallaEnvio)
+    }
+
+    // MARK: r4-2
+
+    /// Un médico captura, enfermería lo sube, y del estudio solo queda el recibo.
+    private func subidoPorEnfermeria(_ s: Sincronizador) async throws -> ServidorContrato.Base {
+        enServidor()
+        try s.repositorio.agregarEstudio(anormal, a: try await bajada(s))
+        let respaldo = servidor.base
+        entra("enf-1", .enfermeria)
+        try s.borrarSincronizado()
+        try await s.sincronizar()
+        return respaldo
+    }
+
+    func testR42QuedaUnReciboSinNadaClinico() async throws {
+        let s = try telefono()
+        _ = try await subidoPorEnfermeria(s)
+        let r = try XCTUnwrap(try recibos(s).first)
+        XCTAssertEqual(r.id, try estudios(s).first?.id); XCTAssertEqual(r.pacienteId, "p-1"); XCTAssertEqual(r.paciente, "María Zacarías")
+        XCTAssertEqual(r.registradoPor, "medica-1 (Médico)")
+        let todo = Mirror(reflecting: r).children.map { "\($0.value)" }.joined()
+        for x in ["HSIL", "anormal", "lesión", "referencia"] { XCTAssertFalse(todo.contains(x)) }
+        XCTAssertTrue(s.perdidos.isEmpty)
+    }
+
+    func testR42SiElRespaldoNoTeniaElEstudioSeAvisaHastaQueAparece() async throws {
+        let s = try telefono()
+        let respaldo = try await subidoPorEnfermeria(s), completa = servidor.base
+        try s.borrarSincronizado()   // salir no borra el recibo
+        servidor.restaurar(respaldo)
+        try await s.sincronizar()
+        XCTAssertEqual(s.perdidos.map(\.pacienteId), ["p-1"])
+        XCTAssertTrue(s.aviso?.contains("Papanicolaou de María Zacarías") == true, s.aviso ?? "sin aviso")
+        s.aviso = nil
+        try recibos(s).first?.confirmadoEn = .distantPast
+        try s.contexto.save()
+        try await s.sincronizar()
+        XCTAssertEqual(s.perdidos.count, 1, "no se borra solo, tampoco a los 7 días")
+        XCTAssertNil(s.aviso, "se dice una vez; después se queda en «Por mandar»")
+        servidor.base.registros = completa.registros
+        try await s.sincronizar()
+        XCTAssertTrue(s.perdidos.isEmpty)
+    }
+
+    func testR42SiNoSePudoPreguntarSePreguntaDespuesYSePuedeDarPorVisto() async throws {
+        let s = try telefono()
+        servidor.restaurar(try await subidoPorEnfermeria(s))
+        servidor.estorbo = { ruta, codigo, cuerpo in ruta.hasPrefix("pacientes/") ? (503, "{}") : (codigo, cuerpo) }
+        _ = try? await s.sincronizar()
+        XCTAssertTrue(s.perdidos.isEmpty)
+        XCTAssertNotNil(s.fallaDecisiones)
+        servidor.estorbo = nil
+        try await s.sincronizar()
+        try s.darPorVisto(try XCTUnwrap(s.perdidos.first))
+        XCTAssertTrue(s.perdidos.isEmpty)
+        try await s.sincronizar()
+        XCTAssertTrue(try recibos(s).isEmpty)
+    }
+
+    func testR42SiElRespaldoSiLoTeniaNoSeAvisa() async throws {
+        let s = try telefono()
+        _ = try await subidoPorEnfermeria(s)
+        servidor.unir("p-1", en: "p-2")   // aunque ahora esté en la ficha a la que se unió
+        enServidor("p-2")
+        servidor.restaurar(servidor.base)
+        try await s.sincronizar()
+        XCTAssertTrue(s.perdidos.isEmpty)
+        XCTAssertEqual(try recibos(s).map(\.porRevisar), [false])
+        try recibos(s).first?.confirmadoEn = .distantPast
+        try await s.sincronizar()
+        XCTAssertTrue(try recibos(s).isEmpty, "pasados los 7 días ya no hace falta")
+    }
+
+    // MARK: r4-3
+
+    func testR43DescartarNoPisaLoQueYaSeAceptoDespues() async throws {
+        enServidor()
+        let s = try telefono()
+        let p = try await bajada(s)
+        try s.repositorio.actualizar(p, campos: ["comunidad": "B", "municipio": "Tonila"])
+        entra("medica-2", .medico)
+        try s.repositorio.actualizar(p, campos: ["comunidad": "C"])
+        rechazarCampo("comunidad", siVale: "B")
+        try await s.sincronizar()
+        XCTAssertEqual(servidor.base.pacientes["p-1"]?["comunidad"] as? String, "C")
+        try s.descartar(try XCTUnwrap(s.rechazados.first).id)
+        XCTAssertEqual(p.comunidad, "C")
+        XCTAssertNil(p.municipio, "lo que nadie más cambió sí regresa")
+    }
+
+    // MARK: r4-4
+
+    func testR44DescartarUnaHeredadaDiceQueElDatoNoSeAcepto() async throws {
+        enServidor()
+        let s = try telefono()
+        let p = try await bajada(s)
+        try heredada(s, p, edad: 52)
+        rechazarCampo("edad", siVale: "52")
+        try await s.sincronizar()
+        try s.descartar(try XCTUnwrap(s.rechazados.first).id)
+        XCTAssertEqual(p.sinAceptar, "edad")
+        servidor.rechazar = nil
+        try await s.sincronizar()   // vuelve a bajar la ficha
+        XCTAssertEqual(p.edad, 47); XCTAssertNil(p.sinAceptar)
+    }
+
+    func testR44UnConflictoDeUnaHeredadaTambienLoDice() async throws {
+        enServidor()
+        let s = try telefono()
+        let p = try await bajada(s)
+        try heredada(s, p, edad: 52)
+        servidor.base.pacientes["p-1"]?["version"] = 5
+        servidor.estorbo = { ruta, codigo, cuerpo in ruta == "pacientes" ? (503, "{}") : (codigo, cuerpo) }
+        try await s.sincronizar()
+        XCTAssertEqual(servidor.base.conflictos, 1)
+        XCTAssertEqual(p.sinAceptar, "edad")
+    }
+
+    /// La que sigue no puede regresar a un valor que tampoco se aceptó.
+    func testR44LaQueSigueAUnaHeredadaNoRegresaASuValor() async throws {
+        enServidor()
+        let s = try telefono()
+        let p = try await bajada(s)
+        try heredada(s, p, edad: 52)
+        try s.repositorio.actualizar(p, campos: ["edad": 53])
+        servidor.rechazar = { _ in ("dato-invalido:actualizacion.campos.edad", false) }
+        try await s.sincronizar()
+        for _ in 0..<2 { try s.descartar(try XCTUnwrap(s.rechazados.first).id) }
+        XCTAssertEqual(p.sinAceptar, "edad")
+    }
+
+    // MARK: r4-5
+
+    func testR45ElOrdenNoDependeDelRelojAlVolverAAbrir() async throws {
+        enServidor()
+        let s = try telefono()
+        let p = try await bajada(s)
+        try s.repositorio.actualizar(p, campos: ["comunidad": "A"])
+        // Se capturó con el reloj un día adelantado; se cerró la app y se corrigió el reloj.
+        try XCTUnwrap(try eventos(s).first).creado = .now.addingTimeInterval(86_400)
+        try s.contexto.save()
+        entra("medica-2", .medico)
+        try s.repositorio.actualizar(p, campos: ["comunidad": "B"])
+        try s.repositorio.registrarVisita(p)
+        XCTAssertEqual(try eventos(s).map(\.tipo), ["actualizacion", "actualizacion", "visita"])
+        try await s.sincronizar()
+        XCTAssertEqual(servidor.base.pacientes["p-1"]?["comunidad"] as? String, "B")
+        XCTAssertEqual(servidor.base.conflictos, 0)
+    }
+
+    // MARK: r4-6
+
+    func testR46ElEstudioDeLaFichaQueQuedoNoSeCuelgaDeLaVisitaDeLaOtra() async throws {
+        enServidor("p-a"); enServidor("p-b")
+        let s = try telefono()
+        let b = try await bajada(s, "p-b"), a = try XCTUnwrap(try s.uniones.ficha("p-a"))
+        let deB = try s.repositorio.registrarVisita(b)
+        servidor.unir("p-b", en: "p-a")
+        try await s.sincronizar()
+        let e = try s.repositorio.agregarEstudio(anormal, a: a)
+        XCTAssertNotEqual(e.visitaId, deB.id)
+        XCTAssertTrue(try s.uniones.separar("p-a", "p-b"))
+        XCTAssertEqual(deB.pacienteId, "p-b")
+        XCTAssertEqual(e.pacienteId, "p-a")
+        XCTAssertEqual(try visitas(s).first { $0.id == e.visitaId }?.pacienteId, "p-a")
+    }
+
+    // MARK: r4-7
+
+    func testR47UnaRedireccionViejaNoDeshaceLaSeparacion() async throws {
+        enServidor("p-a"); enServidor("p-b")
+        let s = try telefono()
+        let b = try await bajada(s, "p-b")
+        servidor.unir("p-b", en: "p-a")
+        try s.repositorio.agregarEstudio(anormal, a: b)
+        // Coordinación las separa entre el envío y la lista de decisiones.
+        servidor.estorbo = { [servidor] ruta, codigo, cuerpo in
+            if ruta == "sync" { servidor.separar("p-a", "p-b"); servidor.base.pacientes["p-b"]?["fusionadaEn"] = nil }
+            return (codigo, cuerpo)
+        }
+        try await s.sincronizar()
+        XCTAssertNil(b.fusionadaEn)
+        XCTAssertEqual(try estudios(s).map(\.pacienteId), ["p-b"])
+    }
+
+    // MARK: r4-8
+
+    func testR48ElCursorDeLaVersionAnteriorVuelveAEmpezar() async throws {
+        enServidor("p-a"); enServidor("p-b")
+        let c = try ModelContainer(for: Schema(Esquema.modelos), configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let antes = try telefono(c)
+        servidor.separar("p-a", "p-b")
+        try await antes.sincronizar()
+        let e = try XCTUnwrap(try c.mainContext.fetch(FetchDescriptor<EstadoSync>()).first)
+        XCTAssertNotNil(e.cursor)
+        e.pares = nil   // así queda al migrar
+        try c.mainContext.save()
+        let s = try telefono(c)
+        try await s.sincronizar()
+        XCTAssertTrue(s.paresDecididos.contains(["p-a", "p-b"]))
+        XCTAssertNotNil(e.cursor)
+        try await s.sincronizar()
+        XCTAssertEqual(servidor.peticiones.last { $0.ruta == "decisiones" }?.consulta["desde"], e.cursor, "solo la primera vez")
+    }
+
+    // MARK: r4-9
+
+    /// Falla el guardado, no la lectura. Se ve al bajar decisiones y también al mandar.
+    func testR49SiNoSeGuardaElCambioDeEpocaNoSeAnuncia() async throws {
+        enServidor("p-a"); enServidor("p-b")
+        for mandando in [false, true] {
+            let url = try carpeta(), almacen = Almacen(url: url)
+            let s = try telefono(try XCTUnwrap(almacen.contenedor))
+            let p = try await bajada(s, "p-a")
+            servidor.separar("p-a", "p-b")
+            try await s.sincronizar()
+            let epoca = servidor.epoca
+            servidor.restaurar(servidor.base)
+            if mandando { try s.repositorio.registrarVisita(p) }
+            try sql("CREATE TRIGGER lleno BEFORE UPDATE ON ZESTADOSYNC BEGIN INSERT INTO no_hay VALUES (1); END", en: url)
+            _ = try? await s.sincronizar()
+            XCTAssertTrue(s.fallaDecisiones != nil || s.fallaEnvio != nil)
+            XCTAssertNil(s.aviso)
+            XCTAssertTrue(s.paresDecididos.contains(["p-a", "p-b"]))
+            XCTAssertEqual(try s.contexto.fetch(FetchDescriptor<EstadoSync>()).first?.epoca, epoca)
+            try sql("DROP TRIGGER lleno", en: url)
+            try await s.sincronizar()
+            XCTAssertNotNil(s.aviso)
+            XCTAssertTrue(s.paresDecididos.contains(["p-a", "p-b"]))
+            XCTAssertEqual(s.pendientes, 0)
+        }
+    }
+
+    // MARK: r4-10
+
+    func testR410ReemplazarElDictadoNoBorraLoEscritoAMano() {
+        var c = CapturaEstudio()
+        c.nota = "Paciente referida por lesión palpable"
+        c.aplicar(EstudioLeido(nota: "lesión palpable"), de: .dictado)
+        c.aplicar(EstudioLeido(nota: "sin lesión"), de: .dictado)
+        XCTAssertEqual(c.nota, "Paciente referida por lesión palpable\nsin lesión")
+
+        // Tampoco si lo escribió después, o si es el mismo renglón.
+        c = CapturaEstudio()
+        c.nota = "dolor"
+        c.aplicar(EstudioLeido(nota: "dolor"), de: .dictado)
+        c.nota += "\nmucho dolor"
+        c.aplicar(EstudioLeido(nota: "otra"), de: .dictado)
+        XCTAssertEqual(c.nota, "dolor\nmucho dolor\notra")
+    }
+
+    /// Si la persona siguió escribiendo en ese renglón ya es suyo: se queda y se le avisa.
+    func testR410SiSeEscribioSobreLoDictadoSeQuedaYSeAvisa() {
+        var c = CapturaEstudio()
+        c.aplicar(EstudioLeido(nota: "lesión palpable"), de: .foto)
+        c.nota += " en mama derecha"
+        c.terminarLectura(c.empezarLectura(), EstudioLeido(tipo: .mastografia, nota: "otra"))
+        XCTAssertEqual(c.nota, "lesión palpable en mama derecha\notra")
+        XCTAssertFalse(c.porRevisar.isEmpty)
+    }
+
+    // MARK: De la hoja al alta
+
+    func testDeLaHojaLleganAlAltaElNacimientoYElMunicipio() {
+        let hoja = DatosHoja(NuevaPaciente(nombre: "Ana", apellidoPaterno: "Ficticia", nacimiento: "1980-05-01", comunidad: "Prueba", municipio: "Tonila"))
+        func buscada(_ nombre: String = "Ana", _ paterno: String = "Ficticia", edad: String? = nil, comunidad: String = "Prueba") -> NuevaPaciente {
+            hoja.completar(NuevaPaciente(nombre: nombre, apellidoPaterno: paterno, edad: Int(edad ?? hoja.edad), comunidad: comunidad))
+        }
+        let alta = DatosAlta(buscada("Anna")).paciente   // corregir una letra no la hace otra
+        XCTAssertEqual(alta.nacimiento, "1980-05-01"); XCTAssertNil(alta.edad); XCTAssertEqual(alta.municipio, "Tonila")
+        XCTAssertNil(buscada(edad: "30").nacimiento, "la edad que se escribió manda")
+        XCTAssertEqual(buscada(edad: "30").edad, 30)
+        XCTAssertNil(buscada("Berta", "Otra").nacimiento, "ya es otra persona"); XCTAssertNil(buscada("Berta", "Otra").municipio)
+        XCTAssertNil(buscada(comunidad: "Otra").municipio, "el municipio era de la otra comunidad")
+    }
+}
+
+// MARK: - Un archivo que sí escribió la versión 2
+
+extension AuditoriaIphoneTests {
+    /// `almacen-v2.store` lo escribió el código del commit 4c4a3e8, el último con la versión 2, sin pasar por `EsquemaV2`:
+    /// tres fichas bajadas, una separación ya aplicada, una corrección confirmada y seis eventos por mandar.
+    func testUnAlmacenDeLaVersion2AbreYMandaTodoLoQueTenia() async throws {
+        let url = try carpeta()
+        try FileManager.default.copyItem(at: try XCTUnwrap(Bundle(for: Self.self).url(forResource: "almacen-v2", withExtension: "store")), to: url)
+        let almacen = Almacen(url: url)
+        let c = try XCTUnwrap(almacen.contenedor, almacen.falla ?? "")
+        for id in ["p-a", "p-b", "p-c"] { enServidor(id) }
+        servidor.base.pacientes["p-a"]?["version"] = 2
+        servidor.separar("p-a", "p-b")
+
+        let s = try telefono(c)
+        XCTAssertEqual(s.pendientes, 6); XCTAssertNil(s.servidorAjeno)
+        XCTAssertEqual(try eventos(s).filter { $0.confirmadoEn == nil }.map(\.tipo),
+                       ["alta", "consentimiento", "visita", "estudio", "actualizacion", "actualizacion"])
+        let r = try await s.sincronizar()
+        XCTAssertEqual(r.aplicados, 6); XCTAssertEqual(s.pendientes, 0); XCTAssertEqual(servidor.base.conflictos, 0)
+        XCTAssertEqual(registros("estudio").first?["clasificacion"] as? String, "Bethesda: HSIL")
+        XCTAssertEqual(registros("consentimiento").count, 1)
+        XCTAssertEqual(servidor.base.pacientes["p-c"]?["edad"] as? Int, 52)
+        XCTAssertEqual(servidor.base.pacientes["p-c"]?["idExterno"] as? String, "X-9")
+        XCTAssertTrue(s.paresDecididos.contains(["p-a", "p-b"]), "esa separación solo la recordaba el cursor")
+    }
+}

@@ -57,6 +57,9 @@ final class Paciente {
     @Attribute(originalName: "idEira") var idExterno: String?
     /// Versión del servidor (1 en el alta). Las actualizaciones viajan con esta versión como base.
     var version: Int = 1
+    /// Campos, separados por comas, que muestran algo que el servidor no aceptó y de los que no se sabe qué decían antes.
+    /// Se quita al volver a bajar la ficha.
+    var sinAceptar: String?
 
     init(id: String = UUID().uuidString, folio: String = Paciente.nuevoFolio(), nombre: String, apellidoPaterno: String,
          apellidoMaterno: String? = nil, nacimiento: String? = nil, edad: Int? = nil, edadEn: String? = nil, comunidad: String, municipio: String? = nil,
@@ -222,6 +225,30 @@ final class EventoPendiente {
     }
 }
 
+/// Queda en lugar de un estudio que subió una cuenta que no puede ver resultados: ese ya no se puede volver a mandar
+/// desde aquí. Sin nada clínico: solo sirve para saber si el servidor lo perdió al restaurar un respaldo.
+@Model
+final class ReciboEstudio {
+    @Attribute(.unique) var id: String   // el del estudio
+    var pacienteId: String
+    var paciente: String                 // su nombre: la ficha se borra del teléfono al salir
+    var tipoRaw: String
+    var fecha: Date
+    var registradoPor: String
+    var confirmadoEn: Date
+    /// El servidor se restauró y todavía no se le ha preguntado si lo tiene.
+    var porRevisar: Bool = false
+    /// Ya se le preguntó y no lo tiene. No se borra hasta que aparezca o alguien lo dé por visto.
+    var falta: Bool = false
+
+    init(de e: EstudioDTO, paciente: String, fecha: Date, confirmadoEn: Date = .now) {
+        id = e.id; pacienteId = e.pacienteId; self.paciente = paciente; tipoRaw = e.tipo
+        self.fecha = fecha; registradoPor = e.registradoPor; self.confirmadoEn = confirmadoEn
+    }
+
+    var estudio: String { TipoEstudio(rawValue: tipoRaw)?.nombre ?? tipoRaw.capitalizandoPrimera }
+}
+
 /// Lo que el teléfono sabe del servidor. Un solo renglón, en el mismo archivo que las pacientes para que el cursor
 /// y los `ETag` se guarden junto con lo que describen, o no se guarden.
 @Model
@@ -268,5 +295,6 @@ struct NuevoEstudio: Sendable, Hashable {
 }
 
 enum Esquema {
-    static let modelos: [any PersistentModel.Type] = [Paciente.self, Estudio.self, Visita.self, EventoPendiente.self, EstadoSync.self]
+    static let modelos: [any PersistentModel.Type] = [Paciente.self, Estudio.self, Visita.self, EventoPendiente.self, EstadoSync.self,
+                                                          ReciboEstudio.self]
 }

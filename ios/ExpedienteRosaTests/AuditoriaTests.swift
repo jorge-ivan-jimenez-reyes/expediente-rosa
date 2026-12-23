@@ -253,7 +253,7 @@ final class AuditoriaTests: XCTestCase {
         h.estudios = [EstudioDeHoja(tipo: .mastografia, renglon: "Mastografía: BI-RADS 4"), EstudioDeHoja(tipo: .papanicolaou, renglon: "Pap")]
         XCTAssertEqual(h.noSeGuarda, "No se van a guardar los 2 estudios de esta hoja. Conserva el papel y avísale al médico para que los registre.")
         h.paciente = NuevaPaciente(nombre: "Ana", apellidoPaterno: "Ficticia", nacimiento: "1980-05-01", comunidad: "Prueba")
-        XCTAssertTrue(h.noSeGuarda?.contains("fecha de nacimiento") == true, "la búsqueda solo lleva la edad")
+        XCTAssertFalse(h.noSeGuarda?.contains("fecha de nacimiento") == true, "la fecha ya pasa al alta")
     }
 
     // MARK: 12. No se pudo leer la cola

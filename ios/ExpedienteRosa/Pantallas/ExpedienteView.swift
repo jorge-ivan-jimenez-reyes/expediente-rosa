@@ -44,6 +44,7 @@ struct ExpedienteView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Tema.Espacio.l) {
                 encabezado
+                if let campos = paciente.sinAceptar { sinAceptar(campos) }
                 if paciente.fusionadaEn != nil { unida }
                 porMandar
                 if veResultados && !estudios.isEmpty {
@@ -119,6 +120,16 @@ struct ExpedienteView: View {
     private var otrosDatos: String? {
         let partes = [paciente.idExterno.map { "\(sync.organizacion.etiquetas.idExterno): \($0)" }, paciente.entidadNacimiento.map { "Nació en \($0)" }].compactMap { $0 }
         return partes.isEmpty ? nil : partes.joined(separator: " · ")
+    }
+
+    /// Lo que se ve no es lo que tiene el servidor, y aquí no quedó qué decía antes.
+    private func sinAceptar(_ campos: String) -> some View {
+        let nombres = campos.split(separator: ",").map { CampoPaciente.nombre(String($0)) }.joined(separator: ", ")
+        return Tarjeta(espacio: Tema.Espacio.s) {
+            Label("Por confirmar: \(nombres)", systemImage: "exclamationmark.triangle.fill").font(.seccion).foregroundStyle(Tema.ambar)
+            Text("El servidor no aceptó este cambio y el teléfono no guardó lo que decía antes. Pregúntale a la paciente. Con señal, la ficha vuelve a mostrar lo que tiene el servidor.")
+                .font(.nota).foregroundStyle(Tema.secundario)
+        }
     }
 
     /// Coordinación la unió a otra mientras esta pantalla estaba abierta (o se llegó por un enlace viejo).
