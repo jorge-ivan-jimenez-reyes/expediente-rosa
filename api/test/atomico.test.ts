@@ -337,7 +337,7 @@ describe('id repetido con otro contenido', () => {
   // El conflicto resuelto ya no está en la cola: aquí se cambia su id, que es aleatorio, por uno fijo.
   const estado = async (id: string) => {
     const f = JSON.parse(JSON.stringify(await foto()).replaceAll(id, 'conflicto-0'));
-    f[`paciente:${vecina.id}:visitas`]?.sort(); // las del mismo día van por id
+    for (const que of ['visitas', 'consentimientos']) f[`paciente:${vecina.id}:${que}`]?.sort(); // las del mismo momento van por id
     for (const tipo of ['estudio', 'visita', 'consentimiento']) if (f.huellas[`${tipo}:conflicto-0`]) f.huellas[`${tipo}:conflicto-0`] = 'cambia con el id';
     if (f['sync:envio:conflicto:conflicto-0']) f['sync:envio:conflicto:conflicto-0'] = 'cambia con el id';
     return f;
