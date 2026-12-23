@@ -36,6 +36,15 @@ jobs:
           persist-credentials: false
       # El JDK y el SDK de Android ya vienen en la máquina; Gradle baja la plataforma que falte.
       - run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      # Sin esto baja todo en cada corrida y Maven Central contesta 429.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-${{ github.job }}-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/**') }}
+          restore-keys: gradle-
+      - run: for i in 1 2 3; do ./gradlew --no-daemon --console=plain :app:generateDebugUnitTestLintModel && break; sleep 60; done # solo baja lo que falte
       - run: ./gradlew --no-daemon --console=plain :app:testDebugUnitTest :app:lintDebug
       # Las instrumentadas solo se compilan: aquí no hay emulador.
       - run: ./gradlew --no-daemon --console=plain :app:assembleDebug :app:assembleDebugAndroidTest
