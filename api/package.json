@@ -2,10 +2,14 @@
   "name": "api",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "test": "vitest run",
+    "tipos": "tsc --noEmit",
     "seed": "tsx scripts/seed.ts",
     "usuario": "tsx scripts/usuario.ts"
   },

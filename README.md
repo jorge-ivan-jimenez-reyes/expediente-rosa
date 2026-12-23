@@ -25,7 +25,7 @@ El reto pide demostrar cuatro cosas: alta de una paciente ficticia, búsqueda co
 ## Qué hay en el repositorio
 
 - **App de iPhone y iPad** (`ios/`): SwiftUI y SwiftData en iOS 26. Funciona completa sin señal. Vision lee las hojas de papel en español y Foundation Models, el modelo de Apple que corre dentro del teléfono, explica coincidencias, resume el historial y ayuda a leer las hojas. Roles en la app: Enfermería, Médico y Coordinación. En iPad gira a cualquier orientación y el contenido queda en una columna centrada.
-- **API** (`api/`): Hono sobre Node 20 con Valkey. Junta lo que mandan las brigadas, detecta duplicados entre teléfonos y lleva el seguimiento de anormales, las jornadas programadas y la bitácora. La imagen `valkey/valkey-bundle` trae valkey-search, que la API usa para buscar pacientes por similitud del nombre.
+- **API** (`api/`): Hono sobre Node 24 con Valkey. Junta lo que mandan las brigadas, detecta duplicados entre teléfonos y lleva el seguimiento de anormales, las jornadas programadas y la bitácora. La imagen `valkey/valkey-bundle` trae valkey-search, que la API usa para buscar pacientes por similitud del nombre.
 - **Panel web** (`panel/`): HTML, CSS y JavaScript sin build, servido por la misma API en `/panel`. Coordinación ve el tablero por estado y comunidad, programa jornadas, lleva el seguimiento de anormales, revisa la bitácora y le pregunta al asistente. Patología ve los papanicolaous por interpretar y captura el resultado Bethesda.
 - **Asistente** (`asistente/`): binario Swift que usa Foundation Models en la Mac de la API para redactar las respuestas del asistente de coordinación.
 
@@ -52,7 +52,7 @@ El recorrido completo está en [`docs/happy-path.md`](docs/happy-path.md).
 ### Requisitos
 
 - Docker con Compose. Levanta Valkey, sin publicar su puerto, y la API en el 8787 de esta máquina, que tiene que estar libre.
-- Node 20 y pnpm 10 para cargar los datos ficticios (`corepack enable` instala la versión fijada en `api/package.json`).
+- Node 24 y pnpm 10 para cargar los datos ficticios (`corepack enable` instala la versión fijada en `api/package.json`).
 - Para la app: una Mac con Xcode 26 o posterior, [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`) y el simulador de iPhone 17 con iOS 26.
 
 ### 1. API y Valkey

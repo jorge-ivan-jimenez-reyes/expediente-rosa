@@ -1,5 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { comparar, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from '../src/coincidencias';
+
+// Las edades de estos casos son de 2026: con otra fecha, 47 años ya no es nacida en 1979.
+beforeAll(() => { vi.setSystemTime(new Date('2026-11-21T19:00:00Z')); });
+afterAll(() => { vi.useRealTimers(); });
 
 describe('coincidencias', () => {
   it('normaliza apodos y abreviaturas', () => {

@@ -7,7 +7,7 @@ services:
     command: ["valkey-server", "--appendonly", "yes"]
     volumes: [valkey:/data]
   api:
-    image: node:20-alpine
+    image: node:24-alpine
     working_dir: /api
     command: sh -c "corepack enable && pnpm install --frozen-lockfile && pnpm start"
     environment:
