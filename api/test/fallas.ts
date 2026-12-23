@@ -49,8 +49,11 @@ export function inyectar(valkey: Valkey, otro: Valkey) {
   // id de cada conflicto (aleatorio) cambiado por su posición.
   async function foto() {
     const out: Record<string, unknown> = {};
+const anotados: string[] = [];
     for (const k of (await otro.keys('*')).sort()) {
       if (/^(usuario|sesion|dispositivo|limite):|^epoca$/.test(k)) continue; // de quien entra o de la base, no del evento
+      if (k.startsWith('bitacora:paciente:')) { for (const id of await otro.zrange(k, 0, -1)) anotados.push(`${k.slice(18)} ${id}`); continue; }
+      if (k.startsWith('recuento:')) continue; // sale de las fichas y depende de cuándo se preguntó: lo revisa «recuento» en unir.test.ts
       const t = await otro.type(k);
       if (t === 'string') out[k] = await otro.get(k);
       else if (t === 'hash') out[k] = Object.fromEntries(Object.entries(await otro.hgetallBuffer(k)).map(([c, v]) => [c, c === 'v' ? v.toString('hex') : v.toString()]).sort());
@@ -60,6 +63,10 @@ export function inyectar(valkey: Valkey, otro: Valkey) {
       else if (t === 'stream') out[k] = ((await otro.xrange(k, '-', '+')) as [string, string[]][]).map(([, campos]) => campos.join(' '));
       else throw new Error(`tipo ${t} sin comparar`);
     }
+    // El índice de la bitácora por paciente trae ids del stream: solo se ve si no dice lo mismo que `eventos`.
+    const filas = await otro.type('eventos') === 'stream' ? (await otro.xrange('eventos', '-', '+')) as [string, string[]][] : null;
+    const debidos = filas?.flatMap(([id, c]) => c.flatMap((x, i) => (i % 2 === 0 && /^(otraP|p)acienteId$/.test(x) ? [`${c[i + 1]} ${id}`] : []))) ?? anotados;
+    if (JSON.stringify([...new Set(debidos)].sort()) !== JSON.stringify(anotados.sort())) out['bitácora mal anotada'] = { debidos, anotados };
     let texto = JSON.stringify(out, null, 1);
     for (const [i, id] of (await otro.zrange('conflictos', 0, -1)).entries()) texto = texto.replaceAll(id, `conflicto-${i}`);
     return JSON.parse(texto);
