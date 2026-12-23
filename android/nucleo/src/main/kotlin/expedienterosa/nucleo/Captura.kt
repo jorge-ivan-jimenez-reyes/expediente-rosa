@@ -1,0 +1,269 @@
+package expedienterosa.nucleo
+
+import java.time.Clock
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.TextStyle
+import java.util.Locale
+import java.util.UUID
+
+/** Lo escrito en el alta. Todo empieza vacío: un valor puesto por la app se guardaría como si lo hubiera dicho la paciente. */
+@kotlinx.serialization.Serializable
+data class NuevaPaciente(
+    val nombre: String = "",
+    val apellidoPaterno: String = "",
+    val apellidoMaterno: String = "",
+    val sabeFecha: Boolean = false,
+    /** AAAA-MM-DD, o lo que se lleve escrito. */
+    val nacimiento: String = "",
+    val edad: String = "",
+    val comunidad: String = "",
+    val municipio: String = "",
+    val entidadNacimiento: String = "",
+    val idExterno: String = "",
+) {
+    /** Qué falta, con las palabras del botón «Falta: …». */
+    fun faltan(organizacion: Organizacion, hoy: LocalDate): List<String> = buildList {
+        if (nombre.isBlank()) add("nombre")
+        if (apellidoPaterno.isBlank()) add("apellido paterno")
+        if (comunidad.isBlank()) add("comunidad")
+        if (sabeFecha) {
+            if (!nacimientoSirve(nacimiento, hoy)) add("fecha de nacimiento")
+        } else if (edad.trim().toIntOrNull() !in EDADES) {
+            add("edad de ${EDADES.first} a ${EDADES.last}")
+        }
+        val f = organizacion.formulario
+        if (f.municipio == Campo.OBLIGATORIO && municipio.isBlank()) add("municipio")
+        if (f.entidadNacimiento == Campo.OBLIGATORIO && entidadNacimiento.isBlank()) add("entidad de nacimiento")
+        if (f.idExterno == Campo.OBLIGATORIO && idExterno.isBlank()) add(organizacion.etiquetas.idExterno)
+    }
+
+    companion object {
+        /** Las mismas que pide el iPhone en el alta. */
+        val EDADES = 12..110
+    }
+}
+
+internal fun nacimientoSirve(texto: String, hoy: LocalDate): Boolean =
+    runCatching { LocalDate.parse(texto.trim()) }.getOrNull()?.let { it <= hoy && it.year >= hoy.year - 120 } == true
+
+data class NuevoEstudio(
+    val tipo: TipoEstudio,
+    val resultado: ResultadoEstudio = ResultadoEstudio.PENDIENTE,
+    val clasificacion: String = "",
+    val conducta: Conducta? = null,
+    val nota: String = "",
+)
+
+/**
+ * Guarda lo que captura la persona. Cada registro queda junto con su evento en la misma transacción:
+ * o quedan los dos o ninguno.
+ */
+class Captura(
+    private val almacen: Almacen,
+    private val reloj: Clock,
+    /** Quién registra: el nombre de la cuenta. */
+    private val autor: () -> String,
+) {
+    fun alta(datos: NuevaPaciente, organizacion: Organizacion, firma: Firma): Ficha {
+        val texto = organizacion.consentimiento ?: throw DatoInvalido("Falta bajar el texto de consentimiento. Conéctate y sincroniza.")
+        val hoy = reloj.hoy()
+        val faltan = datos.faltan(organizacion, hoy)
+        if (faltan.isNotEmpty()) throw DatoInvalido("Falta: ${faltan.joinToString(", ")}")
+        if (!firma.sirve) throw DatoInvalido("Sin firma de consentimiento no se puede guardar.")
+
+        val ahora = reloj.ahoraIso()
+        val quien = autor()
+        val formulario = organizacion.formulario
+        val paciente = Paciente(
+            id = nuevoId(),
+            folio = nuevoFolio(),
+            nombre = datos.nombre.trim(),
+            apellidoPaterno = datos.apellidoPaterno.trim(),
+            apellidoMaterno = datos.apellidoMaterno.limpio(),
+            nacimiento = if (datos.sabeFecha) datos.nacimiento.trim() else null,
+            edad = if (datos.sabeFecha) null else datos.edad.trim().toInt(),
+            edadEn = if (datos.sabeFecha) null else hoy.toString(),
+            comunidad = datos.comunidad.trim(),
+            // Un campo que esta organización no usa no viaja, aunque se haya escrito antes de cambiar la configuración.
+            municipio = datos.municipio.limpio().takeIf { formulario.municipio != Campo.OCULTO },
+            entidadNacimiento = datos.entidadNacimiento.limpio().takeIf { formulario.entidadNacimiento != Campo.OCULTO },
+            idExterno = datos.idExterno.limpio().takeIf { formulario.idExterno != Campo.OCULTO },
+            consentimiento = ahora,
+            creadaPor = quien,
+            creada = ahora,
+        )
+        val consentimiento = Consentimiento(nuevoId(), paciente.id, texto.version, texto.huella, ahora, quien, firma)
+        val ficha = Ficha(paciente)
+        almacen.enTransaccion {
+            almacen.guardar(ficha)
+            encolar(Evento.DeAlta(nuevoId(), paciente), paciente.id)
+            encolar(Evento.DeConsentimiento(nuevoId(), consentimiento), paciente.id, consentimiento.id)
+        }
+        return ficha
+    }
+
+    /** La paciente vino hoy. Si ya hay visita de hoy, la devuelve sin duplicar. */
+    fun visita(fichaId: String): Visita = almacen.enTransaccion { visitaDeHoy(fichaId) }
+
+    /** El estudio cuelga de la visita de hoy; si no hay, la crea en la misma transacción. */
+    fun estudio(fichaId: String, nuevo: NuevoEstudio): EstudioLocal {
+        val nota = nuevo.nota.limpio()
+        val clasificacion = nuevo.clasificacion.limpio()
+        if ((nota?.length ?: 0) > 500) throw DatoInvalido("La nota no puede pasar de 500 caracteres.")
+        if ((clasificacion?.length ?: 0) > 100) throw DatoInvalido("La clasificación no puede pasar de 100 caracteres.")
+        return almacen.enTransaccion {
+            val visita = visitaDeHoy(fichaId)
+            val etapa = when {
+                nuevo.resultado != ResultadoEstudio.PENDIENTE -> Etapa.INTERPRETADO
+                nuevo.tipo == TipoEstudio.PAPANICOLAOU -> Etapa.EN_LABORATORIO
+                else -> Etapa.TOMADO
+            }
+            val estudio = Estudio(
+                nuevoId(), fichaId, nuevo.tipo, reloj.ahoraIso(), nuevo.resultado, nota, autor(), visita.id, clasificacion, nuevo.conducta, etapa,
+            )
+            // Se guarda lo mismo que viaja: así la pantalla no puede decir otra cosa que el evento.
+            val local = JsonContrato.decodeFromJsonElement(
+                EstudioLocal.serializer(), JsonContrato.encodeToJsonElement(Estudio.serializer(), estudio),
+            )
+            almacen.guardar(local)
+            encolar(Evento.DeEstudio(nuevoId(), estudio), fichaId, estudio.id)
+            local
+        }
+    }
+
+    /**
+     * Corrige datos de la paciente. Solo viajan los [campos] que cambiaron, con la última versión conocida: si
+     * alguien más la cambió antes, el servidor no la pisa y decide coordinación.
+     */
+    fun corregir(fichaId: String, campos: CamposEditables) {
+        val limpios = revisar(campos)
+        almacen.enTransaccion {
+            val ficha = almacen.ficha(fichaId) ?: throw DatoInvalido("Esta paciente ya no está en el teléfono.")
+            val paciente = ficha.paciente.con(limpios)
+            almacen.guardar(ficha.copy(paciente = paciente))
+
+            val suyos = almacen.eventos(EstadoEvento.PENDIENTE).filter { it.pacienteId == fichaId }
+            val altaMala = suyos.firstOrNull { it.tipo == "alta" && it.motivo != null && !it.reintentable }
+            if (altaMala != null) {
+                // El servidor no tiene a la paciente: se arregla el alta misma, que si no se rechazaría siempre.
+                almacen.reemplazar(altaMala.llave, guardado(Evento.DeAlta(nuevoId(), paciente), fichaId))
+                return@enTransaccion
+            }
+            // Dos correcciones con la misma base chocarían entre sí: van juntas. La llave es nueva porque la anterior
+            // pudo llegar sin que volviera la respuesta, y con otro contenido sería un conflicto falso.
+            val previa = suyos.lastOrNull { it.tipo == "actualizacion" }
+            val antes = previa?.let { (leerEvento(it.json) as? Evento.DeActualizacion)?.actualizacion }
+            val junta = Actualizacion(fichaId, antes?.campos?.con(limpios) ?: limpios, antes?.versionBase ?: ficha.version, autor())
+            val evento = Evento.DeActualizacion(nuevoId(), junta)
+            if (previa != null && antes != null) almacen.reemplazar(previa.llave, guardado(evento, fichaId)) else encolar(evento, fichaId)
+        }
+    }
+
+    private fun revisar(c: CamposEditables): CamposEditables {
+        fun texto(v: String?, nombre: String): String? {
+            if (v == null) return null
+            return v.trim().ifEmpty { throw DatoInvalido("$nombre no puede quedar vacío: el dato solo se puede cambiar.") }
+        }
+        val hoy = reloj.hoy()
+        if (c.edad != null && c.edad !in 0..120) throw DatoInvalido("La edad debe estar entre 0 y 120.")
+        if (c.nacimiento != null && !nacimientoSirve(c.nacimiento, hoy)) throw DatoInvalido("Revisa la fecha de nacimiento.")
+        val limpios = CamposEditables(
+            nombre = texto(c.nombre, "El nombre"),
+            apellidoPaterno = texto(c.apellidoPaterno, "El apellido paterno"),
+            apellidoMaterno = texto(c.apellidoMaterno, "El apellido materno"),
+            nacimiento = c.nacimiento?.trim(),
+            edad = c.edad,
+            edadEn = c.edad?.let { hoy.toString() },
+            comunidad = texto(c.comunidad, "La comunidad"),
+            municipio = texto(c.municipio, "El municipio"),
+            entidadNacimiento = texto(c.entidadNacimiento, "La entidad de nacimiento"),
+            idExterno = texto(c.idExterno, "El identificador"),
+        )
+        if (limpios == CamposEditables()) throw DatoInvalido("No hay cambios que guardar.")
+        return limpios
+    }
+
+    private fun visitaDeHoy(fichaId: String): Visita {
+        val ficha = almacen.ficha(fichaId) ?: throw DatoInvalido("Esta paciente ya no está en el teléfono.")
+        val fichas = almacen.fichas()
+        val vivas = Uniones.vivas(fichas)
+        val juntas = fichas.map { it.id }.filter { vivas[it] == vivas[fichaId] }
+        val hoy = reloj.hoy()
+        almacen.visitas(juntas).firstOrNull { diaDe(it.fecha, reloj.zone) == hoy }?.let { return it }
+        val comunidad = almacen.ajuste(Ajuste.COMUNIDAD)?.limpio() ?: ficha.paciente.comunidad
+        val visita = Visita(
+            nuevoId(), fichaId, reloj.ahoraIso(), ficha.paciente.comunidad, "jornada de tamizaje", autor(),
+            estado = almacen.ajuste(Ajuste.ENTIDAD)?.limpio()?.take(60),
+            jornada = nombreJornada(comunidad, hoy).take(120),
+        )
+        almacen.guardar(visita)
+        encolar(Evento.DeVisita(nuevoId(), visita), fichaId, visita.id)
+        return visita
+    }
+
+    private fun encolar(evento: Evento, pacienteId: String, registroId: String? = null) =
+        almacen.agregar(guardado(evento, pacienteId, registroId))
+
+    private fun guardado(evento: Evento, pacienteId: String, registroId: String? = null): EventoGuardado {
+        val tipo = when (evento) {
+            is Evento.DeAlta -> "alta"
+            is Evento.DeEstudio -> "estudio"
+            is Evento.DeVisita -> "visita"
+            is Evento.DeActualizacion -> "actualizacion"
+            is Evento.DeConsentimiento -> "consentimiento"
+        }
+        return EventoGuardado(evento.llave, JsonContrato.encodeToString<Evento>(evento), tipo, pacienteId, registroId, reloj.millis())
+    }
+
+    companion object {
+        private const val LETRAS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        private val azar = java.security.SecureRandom()
+
+        fun nuevoId(): String = UUID.randomUUID().toString()
+
+        /** Folio corto que se genera sin señal, sin 0/O ni 1/I para no confundir al dictarlo. */
+        fun nuevoFolio(): String = "ER-" + (1..6).map { LETRAS[azar.nextInt(LETRAS.length)] }.joinToString("")
+
+        /** «San Martín Peras · noviembre 2026». */
+        fun nombreJornada(comunidad: String, dia: LocalDate): String =
+            "$comunidad · ${YearMonth.from(dia).month.getDisplayName(TextStyle.FULL, Locale.forLanguageTag("es-MX"))} ${dia.year}"
+    }
+}
+
+private fun String.limpio(): String? = trim().ifEmpty { null }
+
+/** Solo los campos distintos a los de [antes]; uno vaciado no viaja, porque la API no deja borrar. */
+fun cambios(antes: Paciente, edadDeHoy: Int?, ahora: NuevaPaciente): CamposEditables {
+    fun distinto(nuevo: String, viejo: String?) = nuevo.limpio()?.takeIf { it != viejo.orEmpty() }
+    return CamposEditables(
+        nombre = distinto(ahora.nombre, antes.nombre),
+        apellidoPaterno = distinto(ahora.apellidoPaterno, antes.apellidoPaterno),
+        apellidoMaterno = distinto(ahora.apellidoMaterno, antes.apellidoMaterno),
+        nacimiento = distinto(ahora.nacimiento, antes.nacimiento),
+        edad = ahora.edad.trim().toIntOrNull()?.takeIf { it != edadDeHoy },
+        comunidad = distinto(ahora.comunidad, antes.comunidad),
+        municipio = distinto(ahora.municipio, antes.municipio),
+        entidadNacimiento = distinto(ahora.entidadNacimiento, antes.entidadNacimiento),
+        idExterno = distinto(ahora.idExterno, antes.idExterno),
+    )
+}
+
+internal fun Paciente.con(c: CamposEditables) = copy(
+    nombre = c.nombre ?: nombre,
+    apellidoPaterno = c.apellidoPaterno ?: apellidoPaterno,
+    apellidoMaterno = c.apellidoMaterno ?: apellidoMaterno,
+    nacimiento = c.nacimiento ?: nacimiento,
+    edad = c.edad ?: edad,
+    edadEn = c.edadEn ?: edadEn,
+    comunidad = c.comunidad ?: comunidad,
+    municipio = c.municipio ?: municipio,
+    entidadNacimiento = c.entidadNacimiento ?: entidadNacimiento,
+    idExterno = c.idExterno ?: idExterno,
+)
+
+private fun CamposEditables.con(c: CamposEditables) = CamposEditables(
+    c.nombre ?: nombre, c.apellidoPaterno ?: apellidoPaterno, c.apellidoMaterno ?: apellidoMaterno, c.nacimiento ?: nacimiento,
+    c.edad ?: edad, c.edadEn ?: edadEn, c.comunidad ?: comunidad, c.municipio ?: municipio,
+    c.entidadNacimiento ?: entidadNacimiento, c.idExterno ?: idExterno,
+)

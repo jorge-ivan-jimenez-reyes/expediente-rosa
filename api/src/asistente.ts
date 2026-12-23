@@ -37,11 +37,13 @@ const horaTxt = (iso: string) => new Intl.DateTimeFormat('es-MX', { hour: '2-dig
 const TIPO: Record<string, string> = { mastografia: 'mastografía', ultrasonido: 'ultrasonido', papanicolaou: 'papanicolaou', exploracion: 'exploración' };
 const tipoTxt = (t: string) => TIPO[t] ?? t;
 const nombreDe = (p: Pick<PacienteA, 'nombre' | 'apellidoPaterno' | 'apellidoMaterno'>) => [p.nombre, p.apellidoPaterno, p.apellidoMaterno].filter(Boolean).join(' ');
+// «Bethesda ASCUS» y «ASC-US», «BIRADS 3» y «BI-RADS: 3»: la clasificación llega como texto libre.
+const mismaClasificacion = (t: string) => clave(t).replace(/\basc[-\s]?(us|h)\b/g, 'asc-$1').replace(/\bbi-?\s?rads\s*:?\s*/g, 'bi-rads ').replace(/\s+/g, ' ');
 const plural = (n: number, uno: string, varios: string) => `${n} ${n === 1 ? uno : varios}`;
 // «A», «A y B», «A, B y C»
 export const enumerar = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} y ${xs[xs.length - 1]}`);
 // «vencida» habla de la paciente; «vencido», del estudio.
-const plazoTxt = (dias: number, o = 'a') => (dias < 0 ? `vencid${o} hace ${plural(-dias, 'día', 'días')}` : dias === 0 ? 'vence hoy' : `quedan ${plural(dias, 'día', 'días')}`);
+const plazoTxt = (dias: number, vencido: boolean, o = 'a') => (vencido && dias === 0 ? `vencid${o} hace menos de 1 día` : dias < 0 ? `vencid${o} hace ${plural(-dias, 'día', 'días')}` : dias === 0 ? 'vence hoy' : `quedan ${plural(dias, 'día', 'días')}`);
 
 // --- Filas ya calculadas (lo que ve el modelo y la tabla «Datos usados») -----
 export type FilaSeguimiento = { folio: string; pacienteId: string; nombre: string; comunidad: string; estado: string; tipo: string; clasificacion: string | null; motivo: string; diasRestantes: number; vencido: boolean };
@@ -171,6 +173,10 @@ export function interpretar(pregunta: string, f: Fuente, comunidadElegida?: stri
     const extranas = sinReconocer(q, conocidas);
     if (extranas.length) avisos.push(`No reconocí ${enumerar(extranas.map((x) => `«${x}»`))} y la respuesta no lo toma en cuenta.`);
   }
+  // Un folio o un nombre se busca en todas las comunidades, aunque en el panel haya una elegida.
+  else if (comunidadElegida?.trim()) {
+    for (const p of mencionadas.slice(0, 3)) if (!coincide({ comunidad: filtros.comunidad }, p)) avisos.push(`${p.folio} es de ${p.comunidad}, no de ${filtros.comunidad}.`);
+  }
   return { intencion, filtros, mencionadas: mencionadas.slice(0, 3), total: mencionadas.length, sinFolio, avisos };
 }
 
@@ -222,7 +228,7 @@ export function calcular(f: Fuente, fl: Filtros) {
   });
   const bitacora: FilaBitacora[] = f.bitacora
     .filter((b) => b.tipo !== 'consulta-asistente')
-    .filter((b) => !fl.comunidad || (b.pacienteId ? (porId.get(b.pacienteId) && coincide(lugar, porId.get(b.pacienteId)!)) : (!b.comunidad || claveComunidad(b.comunidad) === claveComunidad(fl.comunidad))))
+    .filter((b) => !(fl.comunidad || fl.estado) || (b.pacienteId ? (porId.get(b.pacienteId) && coincide(lugar, porId.get(b.pacienteId)!)) : (!b.comunidad || (!!fl.comunidad && claveComunidad(b.comunidad) === claveComunidad(fl.comunidad)))))
     .slice(0, 40)
     .map((b) => ({ cuando: b.cuando, tipo: b.tipo, autor: b.autor || 'sin registro', folio: b.folio ?? null }));
   return { seguimiento, patologia, resumen, jornadas, bitacora };
@@ -235,7 +241,7 @@ export function lineaDeTiempo(p: PacienteA, f: Fuente): LineaDeTiempo {
     visitas: [...p.visitas].sort((a, b) => aFecha(a.fecha).getTime() - aFecha(b.fecha).getTime()).map((v) => ({ fecha: v.fecha, comunidad: v.comunidad ?? p.comunidad, jornada: v.jornada ?? null })),
     estudios: [...p.estudios].sort((a, b) => aFecha(a.fecha).getTime() - aFecha(b.fecha).getTime()).map((e) => ({ tipo: e.tipo, fecha: e.fecha, resultado: e.resultado ?? 'pendiente', clasificacion: e.clasificacion ?? null, etapa: e.etapa ?? null })),
     seguimiento: f.seguimiento.filter((s) => s.pacienteId === p.id).sort((a, b) => a.limite - b.limite).map((s) => ({
-      tipo: s.tipo, motivo: porEstudio.get(s.estudioId)?.clasificacion ?? s.motivo ?? 'resultado anormal', plazo: plazoTxt(Math.ceil((s.limite - f.ahora) / DIA_MS), 'o'),
+      tipo: s.tipo, motivo: porEstudio.get(s.estudioId)?.clasificacion ?? s.motivo ?? 'resultado anormal', plazo: plazoTxt(Math.ceil((s.limite - f.ahora) / DIA_MS), s.limite < f.ahora, 'o'),
     })),
     bitacora: f.bitacora.filter((b) => b.pacienteId === p.id && b.tipo !== 'consulta-asistente').slice(0, 8)
       .map((b) => ({ cuando: b.cuando, tipo: b.tipo, autor: b.autor || 'sin registro', folio: b.folio ?? null })),
@@ -253,7 +259,7 @@ const QUE: Record<string, [string, string]> = {
   'conflicto-rechazar': ['rechazó 1 cambio en conflicto', 'rechazó {n} cambios en conflicto'],
   'duplicado-unir': ['unió 1 par de fichas duplicadas', 'unió {n} pares de fichas duplicadas'],
   'duplicado-separar': ['separó 1 par de fichas', 'separó {n} pares de fichas'],
-  'seguimiento-atendido': ['marcó 1 paciente como avisada', 'marcó {n} pacientes como avisadas'],
+  'seguimiento-atendido': ['marcó 1 paciente como atendida', 'marcó {n} pacientes como atendidas'],
   avisado: ['marcó 1 paciente como avisada', 'marcó {n} pacientes como avisadas'],
   interpretacion: ['interpretó 1 papanicolaou', 'interpretó {n} papanicolaous'],
   'jornada-programada': ['programó 1 jornada', 'programó {n} jornadas'],
@@ -269,7 +275,7 @@ function textoSeguimiento(filas: FilaSeguimiento[], fl: Filtros) {
   const filtradas = filas.filter((s) =>
     (!fl.soloVencidos || s.vencido) &&
     (!fl.tipo || s.tipo === fl.tipo) &&
-    (!fl.clasificacion || clave(`${s.clasificacion ?? ''} ${s.motivo}`).replace(/\s+/g, ' ').includes(clave(fl.clasificacion))));
+    (!fl.clasificacion || mismaClasificacion(`${s.clasificacion ?? ''} ${s.motivo}`).includes(mismaClasificacion(fl.clasificacion))));
   // Una línea por paciente, con su plazo más urgente (las filas ya vienen por límite).
   const porPaciente = new Map<string, FilaSeguimiento>();
   for (const s of filtradas) if (!porPaciente.has(s.pacienteId)) porPaciente.set(s.pacienteId, s);
@@ -280,7 +286,7 @@ function textoSeguimiento(filas: FilaSeguimiento[], fl: Filtros) {
   if (!ps.length) return `0 pacientes${desc ? ' ' + desc : ''} ${que}.`;
   const vencidas = ps.filter((s) => s.vencido).length;
   const cuenta = fl.soloVencidos || !vencidas ? '' : ` (${vencidas} ${vencidas === 1 ? 'vencida' : 'vencidas'})`;
-  const lista = ps.slice(0, 8).map((s) => `${s.folio} (${plazoTxt(s.diasRestantes)})`);
+  const lista = ps.slice(0, 8).map((s) => `${s.folio} (${plazoTxt(s.diasRestantes, s.vencido)})`);
   const resto = ps.length - lista.length;
   return `${sujeto} ${que}${cuenta}: ${enumerar(resto > 0 ? [...lista, `${resto} más`] : lista)}.`;
 }
@@ -315,7 +321,7 @@ function textoHoy(f: Fuente, c: ReturnType<typeof calcular>, fl: Filtros) {
     porAutor.set(a, m);
   }
   // La bitácora viene de la más nueva a la más vieja: quien actuó más reciente va primero.
-  const autores = [...porAutor.entries()].slice(0, 2);
+  const autores = [...porAutor.entries()].slice(0, 2), demas = [...porAutor.values()].slice(2);
   const frases = autores.map(([a, m]) => {
     const todos = [...m.entries()].filter(([t]) => QUE[t]).map(([t, n]) => (n === 1 ? QUE[t][0] : QUE[t][1].replace('{n}', String(n))));
     // «registró 2 estudios y 2 visitas» en vez de repetir el verbo.
@@ -323,10 +329,11 @@ function textoHoy(f: Fuente, c: ReturnType<typeof calcular>, fl: Filtros) {
     const hechos = [...(registros.length ? [`registró ${enumerar(registros)}`] : []), ...todos.filter((x) => !x.startsWith('registró '))];
     return hechos.length ? `${quien(a)} ${enumerar(hechos)}` : '';
   }).filter(Boolean);
+  if (demas.length) frases.push(`y ${plural(demas.length, 'persona más', 'personas más')} con ${plural(demas.reduce((n, m) => n + [...m.values()].reduce((a, b) => a + b, 0), 0), 'movimiento', 'movimientos')}`);
   // Estudios registrados o interpretados hoy que quedaron en seguimiento.
   const idsHoy = new Set(f.bitacora.filter((b) => diaDe(b.cuando) === hoy && (b.tipo === 'estudio' || b.tipo === 'interpretacion')).map((b) => b.estudioId).filter(Boolean));
   const nuevos = f.seguimiento.filter((s) => idsHoy.has(s.estudioId) && deAqui(s.pacienteId)).length;
-  const seg = nuevos ? `${plural(nuevos, 'estudio anormal entró', 'estudios anormales entraron')} a seguimiento.` : '';
+  const seg = nuevos ? `${plural(nuevos, 'estudio entró', 'estudios entraron')} a seguimiento.` : '';
   return [frases.length ? `${lugar ? `Movimientos de hoy de ${lugar}` : 'Hoy'}: ${frases.join('; ')}.` : '', seg, cola].filter(Boolean).join(' ');
 }
 
@@ -377,7 +384,7 @@ function contextoTexto(f: Fuente, d: Omit<DatosUsados, 'caracteres' | 'folios'>)
   }
   const listas: [string, string[]][] = [
     ['SEGUIMIENTO SIN ATENDER (folio | estudio | clasificación | plazo | comunidad):',
-      d.seguimiento.map((s) => `${s.folio} | ${tipoTxt(s.tipo)} | ${s.clasificacion ?? s.motivo} | ${plazoTxt(s.diasRestantes, 'o')} | ${s.comunidad}`)],
+      d.seguimiento.map((s) => `${s.folio} | ${tipoTxt(s.tipo)} | ${s.clasificacion ?? s.motivo} | ${plazoTxt(s.diasRestantes, s.vencido, 'o')} | ${s.comunidad}`)],
     ['PAPANICOLAOUS ESPERANDO AL PATÓLOGO (folio | días esperando | comunidad):',
       d.patologia.map((x) => `${x.folio} | ${x.diasEsperando} | ${x.comunidad}`)],
     ['JORNADAS PROGRAMADAS (fecha | comunidad | estado | pacientes con expediente | estudios pendientes):',
@@ -393,7 +400,9 @@ function contextoTexto(f: Fuente, d: Omit<DatosUsados, 'caracteres' | 'folios'>)
   for (let i = listas.length - 1; i >= 0 && texto.length > LIMITE_CONTEXTO; i--) {
     while (listas[i][1].length && texto.length > LIMITE_CONTEXTO) { listas[i][1].pop(); texto = armar(); }
   }
-  return texto.length > LIMITE_CONTEXTO ? texto.slice(0, LIMITE_CONTEXTO) : texto;
+  // La calculada nunca se corta: es lo que el modelo tiene que redactar.
+  const cola = final.map((x) => `\n\n${x}`).join('');
+  return texto.length > LIMITE_CONTEXTO ? texto.slice(0, LIMITE_CONTEXTO - cola.length) + cola : texto;
 }
 
 export type Armado = { contexto: string; datos: DatosUsados; sinModelo: string };
@@ -425,18 +434,13 @@ export function armar(pregunta: string, f: Fuente, comunidad?: string): Armado {
 // horas y bitácora donde cualquier número aparece. La calculada se corta en trozos (en la
 // puntuación y en «y») y la redacción tiene que ser esos mismos trozos, completos y en orden,
 // unidos solo por puntuación y unas pocas palabras de enlace. Así cada cifra sigue pegada a lo
-// que cuenta y a su folio, y lo que no se reconoce se rechaza. Todo es obligatorio salvo tres
-// detalles: los días que quedan entre paréntesis, la comunidad junto al folio de la paciente
-// y el encabezado de una lista de folios. Si falta algún plazo, los demás van entre paréntesis:
-// en «SMP-014 y JUX-007, quedan 15 días» el plazo parecería de las dos.
+// que cuenta y a su folio, y lo que no se reconoce se rechaza. Nada es opcional: un plazo o una
+// comunidad que falta puede ser justo lo que decide a quién llamar primero.
 type Trozo = {
   t: string[];
   grupo: boolean;       // iba entre paréntesis: dato del trozo anterior
   oracion: number;
   union: string;        // lo que había entre el trozo anterior y este
-  opcional: boolean;    // la redacción lo puede omitir
-  plazo: boolean;       // días de la paciente cuyo folio va justo antes
-  lista: boolean;       // encabezado con conteo de una lista de folios: «2 pacientes de X con BI-RADS 4…:»
 };
 const FOLIO = /^[A-Z]{1,4}-[A-Z0-9]{3,8}$/;
 const NO_FOLIO = /^(BI-RADS|ASC-US|ASC-H)$/;
@@ -473,7 +477,7 @@ function trozos(calculada: string[]): Trozo[] {
   let dentro = false, oracion = 0, union: string[] = [], actual: Trozo | null = null;
   for (const x of calculada) {
     if (!CORTE.test(x)) {
-      if (!actual) { actual = { t: [], grupo: dentro, oracion, union: union.join(' '), opcional: false, plazo: false, lista: false }; salida.push(actual); union = []; }
+      if (!actual) { actual = { t: [], grupo: dentro, oracion, union: union.join(' ') }; salida.push(actual); union = []; }
       actual.t.push(x);
       continue;
     }
@@ -483,29 +487,14 @@ function trozos(calculada: string[]): Trozo[] {
     else if (x === ')') dentro = false;
     else if (!dentro && /[.;:]/.test(x)) oracion++;
   }
-  salida.forEach((z, k) => {
-    const lista = salida.slice(k + 1).find((s) => !s.grupo);
-    z.lista = !z.grupo && /^\d+$/.test(z.t[0]) && !!lista && lista.oracion === z.oracion + 1 && lista.union.endsWith(':') && esFolio(lista.t[0]);
-    const anterior = salida[k - 1];
-    z.plazo = z.grupo && !!anterior && !anterior.grupo && esFolio(anterior.t[0]);
-    // La comunidad se omite entera o nada: «San Pedro y San Pablo Ayutla» son dos trozos.
-    const comunidad = z.union === ',' && !!anterior?.grupo && esFolio(anterior.t[0]) && !(salida[k + 1]?.grupo && !salida[k + 1].union.includes('('));
-    z.opcional = z.lista || (z.grupo && ((z.plazo && z.t[0] === 'quedan') || comunidad));
-  });
   return salida;
 }
 
-// ¿Se puede usar el trozo j después del último usado (k - 1)?
-function alcanza(zs: Trozo[], k: number, j: number) {
-  // Un paréntesis no cambia de dueño: solo se llega a él saltando otros paréntesis.
-  return zs.slice(k, j).every((z) => z.opcional && (z.grupo || !zs[j]?.grupo));
-}
-
 // ¿Son un enlace válido las palabras que quedaron entre dos trozos?
-function enlaza(zs: Trozo[], k: number, j: number, entre: string) {
-  const z = zs[j];
-  if (j === k && entre === z.union) return true;
-  if (z.grupo) return /^[,(]? ?(le|con|esta|tiene)?$/.test(entre);
+function enlaza(zs: Trozo[], k: number, entre: string) {
+  const z = zs[k];
+  if (entre === z.union) return true;
+  if (z.grupo) return false;
   const abre = '(es|son|hay|tiene|tienen|a)?';
   if (k === 0) return new RegExp(`^${abre}$`).test(entre);
   // Dentro de una oración solo hay comas y «y»; entre dos, un corte de verdad y obligatorio. Si no,
@@ -514,35 +503,17 @@ function enlaza(zs: Trozo[], k: number, j: number, entre: string) {
   const separa = nueva ? (z.union.endsWith(':') ? '[.:]' : '([.;]|[.,;]? ?y)') : /y$/.test(z.union) ? '([,;]|,? ?y)' : ',';
   // Antes de un folio hace falta un corte: si no, la cifra anterior parecería suya.
   const falta = nueva || esFolio(z.t[0]);
-  return new RegExp(`^\\)? ?(${separa})${falta ? '' : '?'} ?${abre}$`).test(entre);
+  return new RegExp(`^${zs[k - 1].grupo ? '\\) ?' : ''}(${separa})${falta ? '' : '?'} ?${abre}$`).test(entre);
 }
 
 function mismaInformacion(r: string[], zs: Trozo[]): boolean {
-  const en = (i: number, t: string[]) => t.length > 0 && t.every((x, n) => r[i + n] === x);
-  // i: palabra de la redacción; k: siguiente trozo. La clasificación por la que se filtró la
-  // lista vale para todos sus folios, así que puede ir después de cualquiera.
-  // falta: hay pacientes sin su plazo (omitido, o contadas en «y 8 más»); suelto: hay un plazo
-  // sin paréntesis. Las dos cosas juntas se rechazan.
-  const seguir = (i: number, k: number, falta: boolean, suelto: boolean): boolean => {
-    const omite = (j: number) => falta || zs.slice(k, j).some((z) => z.plazo) || /^\d+ mas$/.test(zs[j]?.t.join(' ') ?? '');
-    if (k > 0 && alcanza(zs, k, zs.length) && !(suelto && omite(zs.length)) && /^[).]*$/.test(r.slice(i).join(''))) return true;
-    const ultimo = zs[k - 1];
-    const encabezado = ultimo && zs.find((z) => z.lista && (z.oracion === ultimo.oracion || z.oracion + 1 === ultimo.oracion));
-    for (let n = 0; n <= 4 && i + n < r.length; n++) {
-      const entre = r.slice(i, i + n).join(' ');
-      if (encabezado?.t.includes(r[i + n]) && CLASIFICACION.test(r[i + n]) && /^\)? ?,? ?(con|tiene|tienen)$/.test(entre) && seguir(i + n + 1, k, falta, suelto)) return true;
-      for (let j = k; j < zs.length; j++) {
-        if (!alcanza(zs, k, j) || !enlaza(zs, k, j, entre)) continue;
-        const { t, lista, plazo } = zs[j];
-        const f = omite(j), s = suelto || (plazo && !entre.startsWith('('));
-        if (f && s) continue;
-        // De una lista basta el conteo («Son 2: …»): los folios que siguen son obligatorios.
-        for (const forma of lista ? [t, t.slice(0, 2), t.slice(0, 1)] : [t]) if (en(i + n, forma) && seguir(i + n + forma.length, j + 1, f, s)) return true;
-      }
-    }
-    return false;
-  };
-  return seguir(0, 0, false, false);
+  let i = 0;
+  for (const [k, { t }] of zs.entries()) {
+    const n = [0, 1, 2, 3, 4].find((n) => t.every((x, m) => r[i + n + m] === x) && enlaza(zs, k, r.slice(i, i + n).join(' ')));
+    if (n === undefined) return false;
+    i += n + t.length;
+  }
+  return zs.length > 0 && (zs.at(-1)!.grupo ? /^\)\.*$/ : /^\.*$/).test(r.slice(i).join(''));
 }
 
 export function revisar(respuesta: string, calculada: string): { ok: boolean; motivo?: string } {
@@ -550,13 +521,9 @@ export function revisar(respuesta: string, calculada: string): { ok: boolean; mo
   if (respuesta.includes('|')) return { ok: false, motivo: 'copió una tabla' };
   const r = palabras(respuesta), c = palabras(calculada);
   const nuevas = r.filter((x) => !c.includes(x));
-  // Primero lo que se puede nombrar; el motivo nunca lleva el texto del modelo.
-  const folio = nuevas.find(esFolio);
-  if (folio) return { ok: false, motivo: `folio ${folio}` };
-  const clasificacion = nuevas.find((x) => CLASIFICACION.test(x));
-  if (clasificacion) return { ok: false, motivo: `clasificación ${clasificacion.toUpperCase()}` };
-  const numero = nuevas.find((x) => /^\d+$/.test(x));
-  if (numero) return { ok: false, motivo: `número ${numero}` };
+  // El motivo se ve en el panel: dice qué clase de dato sobró, nunca el dato inventado.
+  const sobra = nuevas.some(esFolio) ? 'un folio' : nuevas.some((x) => CLASIFICACION.test(x)) ? 'una clasificación' : nuevas.some((x) => /^\d+$/.test(x)) ? 'una cifra' : null;
+  if (sobra) return { ok: false, motivo: `${sobra} que no está en los datos` };
   return mismaInformacion(r, trozos(c)) ? { ok: true } : { ok: false, motivo: 'agregó, cambió o quitó algo' };
 }
 

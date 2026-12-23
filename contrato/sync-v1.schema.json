@@ -67,13 +67,18 @@
                     "type": "string"
                   },
                   "consentimiento": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])(T([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d+)?)?(Z|[+-]([01]\\d|2[0-3]):[0-5]\\d))?$",
+                    "description": "ISO 8601: AAAA-MM-DD, con hora y zona si las hay"
                   },
                   "creadaPor": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "creada": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])(T([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d+)?)?(Z|[+-]([01]\\d|2[0-3]):[0-5]\\d))?$",
+                    "description": "ISO 8601: AAAA-MM-DD, con hora y zona si las hay"
                   },
                   "entidadNacimiento": {
                     "type": "string",
@@ -119,10 +124,12 @@
                 "type": "object",
                 "properties": {
                   "id": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "pacienteId": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "tipo": {
                     "type": "string",
@@ -215,7 +222,8 @@
                     "minLength": 1
                   },
                   "pacienteId": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "fecha": {
                     "type": "string",
@@ -384,7 +392,8 @@
                 "type": "object",
                 "properties": {
                   "pacienteId": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "campos": {
                     "type": "object",

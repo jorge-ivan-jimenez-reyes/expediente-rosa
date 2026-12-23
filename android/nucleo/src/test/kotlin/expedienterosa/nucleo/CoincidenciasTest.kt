@@ -19,7 +19,7 @@ class CoincidenciasTest {
     )
     @Serializable data class Casos(
         val umbral: Double, val normalizar: List<Texto>, val fonetica: List<Palabra>,
-        val jaroWinkler: List<Par>, val llavesBloque: List<Llaves>, val comparar: List<Comparacion>,
+        val jaroWinkler: List<Par>, val llavesBloque: List<Llaves>, val llavesBusqueda: List<Llaves>, val comparar: List<Comparacion>,
     )
 
     private val casos = contrato<Casos>("casos-coincidencias.json")
@@ -39,6 +39,10 @@ class CoincidenciasTest {
 
     @TestFactory fun llavesBloque() = cada(casos.llavesBloque, { "${it.paciente.apellidoPaterno} en ${it.hoy}" }) {
         assertEquals(it.esperado, Coincidencias.llavesBloque(it.paciente, it.hoy))
+    }
+
+    @TestFactory fun llavesBusqueda() = cada(casos.llavesBusqueda, { "${it.paciente.apellidoPaterno} ${it.paciente.apellidoMaterno}" }) {
+        assertEquals(it.esperado, Coincidencias.llavesBusqueda(it.paciente, it.hoy))
     }
 
     @TestFactory fun comparar() = cada(casos.comparar, { it.id }) {

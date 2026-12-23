@@ -53,6 +53,11 @@
     {"hoy": 2028, "paciente": {"nombre": "Leticia", "apellidoPaterno": "de la O", "apellidoMaterno": "Paz", "edad": 40, "edadEn": "2026-12-20"}, "esperado": ["ap:o", "am:pas", "ap-anio:o:1986"]},
     {"hoy": 2026, "paciente": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "nacimiento": "01/08/1986"}, "esperado": ["ap:rami"]}
   ],
+  "llavesBusqueda": [
+    {"hoy": 2026, "paciente": {"nombre": "Leticia", "apellidoPaterno": "Ortiz", "apellidoMaterno": "Ramírez", "nacimiento": "1986-08-01"}, "esperado": ["ap:orti", "am:rami", "ap-anio:ort:1986", "ap:rami", "am:orti", "ap-anio:ram:1986"]},
+    {"hoy": 2026, "paciente": {"nombre": "Leticia", "apellidoPaterno": "Ramírez"}, "esperado": ["ap:rami"]},
+    {"hoy": 2026, "paciente": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ramírez", "edad": 40}, "esperado": ["ap:rami", "am:rami", "ap-anio:ram:1986"]}
+  ],
   "comparar": [
     {
       "id": "misma-escrita-distinto", "hoy": 2026,
@@ -263,6 +268,20 @@
       "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "nacimiento": " 1986-08-01"},
       "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 40},
       "puntaje": 0.7, "posible": false,
+      "razones": ["nombre parecido", "apellido paterno parecido"]
+    },
+    {
+      "id": "nacimiento-en-ceros-en-las-dos", "hoy": 2026,
+      "a": {"nombre": "Ana", "apellidoPaterno": "Ramos", "nacimiento": "0000-00-00"},
+      "b": {"nombre": "Ana", "apellidoPaterno": "Ramos", "nacimiento": "0000-00-00"},
+      "puntaje": 0.85, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido"]
+    },
+    {
+      "id": "nacimiento-con-letras-en-el-anio", "hoy": 2026,
+      "a": {"nombre": "Ana", "apellidoPaterno": "Ramos", "nacimiento": "1e03-01-01"},
+      "b": {"nombre": "Ana", "apellidoPaterno": "Ramos", "nacimiento": "1980-01-01"},
+      "puntaje": 0.85, "posible": true,
       "razones": ["nombre parecido", "apellido paterno parecido"]
     },
     {

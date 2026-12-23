@@ -115,10 +115,12 @@
                 "type": "object",
                 "properties": {
                   "id": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "pacienteId": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "tipo": {
                     "type": "string",
@@ -208,7 +210,8 @@
                     "minLength": 1
                   },
                   "pacienteId": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "fecha": {
                     "type": "string",
@@ -266,7 +269,8 @@
                 "type": "object",
                 "properties": {
                   "pacienteId": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "campos": {
                     "type": "object",

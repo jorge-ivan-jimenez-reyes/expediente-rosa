@@ -99,7 +99,7 @@
   const porId = new Map(pacientes.map((p) => [p.id, p]));
   const norm = (s) => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
   const filtra = (q) => (p) => (!q.estado || norm(p.estado) === norm(q.estado)) && (!q.comunidad || norm(p.comunidad) === norm(q.comunidad));
-  const enSeguimiento = (e) => e.resultado === 'anormal' && e.etapa !== 'avisado';
+  const enSeguimiento = (e) => e.resultado === 'anormal' && !e.atendida;
   const limiteDe = (e) => Date.parse(e.fecha + 'T00:00:00-06:00') + 15 * DIA;
   const pendientePatologia = (e) => e.tipo === 'papanicolaou' && (e.etapa === 'tomado' || e.etapa === 'en-laboratorio');
 
@@ -166,7 +166,7 @@
         const limite = limiteDe(e);
         return {
           estudioId: e.id, tipo: e.tipo, fecha: e.fecha, motivo: e.clasificacion && e.clasificacion !== 'Bethesda: Negativa' ? 'Bethesda anormal' : 'resultado anormal',
-          fechaLimite: new Date(limite).toISOString(), vencido: limite < Date.now(), diasRestantes: Math.ceil((limite - Date.now()) / DIA),
+          fechaLimite: new Date(limite).toISOString(), vencido: limite < Date.now(), diasRestantes: Math.ceil((limite - Date.now()) / DIA), avisadoEn: e.avisadoEn,
           paciente: { id: p.id, folio: p.folio, nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno, comunidad: p.comunidad },
         };
       })
@@ -185,11 +185,11 @@
     return { status: 200, datos: { ok: true, resultado, seguimiento: resultado === 'anormal' } };
   }
 
-  function avisado(id, cuerpo) {
+  function marcar(id, cuerpo, tipo) {
     const e = estudios.find((x) => x.id === id);
     if (!e || !enSeguimiento(e)) return { status: 404, datos: { error: 'no está en seguimiento' } };
-    e.etapa = 'avisado';
-    bitacora.unshift({ id: `${Date.now()}-0`, cuando: new Date().toISOString(), tipo: 'avisado', autor: (cuerpo && cuerpo.autor) || null, dispositivo: 'panel', pacienteId: e.pacienteId, estudioId: e.id });
+    if (tipo === 'avisado') { e.etapa = 'avisado'; e.avisadoEn = new Date().toISOString(); } else e.atendida = true;
+    bitacora.unshift({ id: `${Date.now()}-0`, cuando: new Date().toISOString(), tipo, autor: (cuerpo && cuerpo.autor) || null, dispositivo: 'panel', pacienteId: e.pacienteId, estudioId: e.id });
     return { status: 200, datos: { ok: true } };
   }
 
@@ -292,8 +292,8 @@
     if (metodo === 'POST' && partes[0] === 'jornadas') return programar(cuerpo);
     if (metodo === 'DELETE' && partes[0] === 'jornadas' && partes[1]) return cancelar(partes[1], q);
     if (metodo === 'POST' && partes[0] === 'estudios' && partes[2] === 'interpretacion') return interpretar(partes[1], cuerpo || {});
-    if (metodo === 'POST' && partes[0] === 'estudios' && partes[2] === 'avisado') return avisado(partes[1], cuerpo);
-    if (metodo === 'POST' && partes[0] === 'seguimiento' && partes[2] === 'atendido') return avisado(partes[1], cuerpo);
+    if (metodo === 'POST' && partes[0] === 'estudios' && partes[2] === 'avisado') return marcar(partes[1], cuerpo, 'avisado');
+    if (metodo === 'POST' && partes[0] === 'seguimiento' && partes[2] === 'atendido') return marcar(partes[1], cuerpo, 'seguimiento-atendido');
     return { status: 404, datos: { error: 'sin datos de ejemplo para ' + url.pathname } };
   }
 

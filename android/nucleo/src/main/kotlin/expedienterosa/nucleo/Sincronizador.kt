@@ -1,0 +1,226 @@
+package expedienterosa.nucleo
+
+import java.time.Clock
+import java.util.Base64
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
+/** Qué pasó al ponerse al día. [falla] dice dónde se detuvo; lo anterior ya quedó guardado. */
+data class PuestaAlDia(val cola: ResultadoCola = ResultadoCola(), val falla: Falla? = null)
+
+/**
+ * Manda lo capturado y baja lo que hace falta, siempre una vuelta a la vez. Lo usan la pantalla y WorkManager.
+ * Todo lo que baja se guarda en una transacción que antes comprueba que siga la misma sesión.
+ */
+class Sincronizador(
+    private val almacen: Almacen,
+    private val api: ClienteApi,
+    private val secretos: Secretos,
+    private val reloj: Clock,
+    private val dispositivo: String,
+) {
+    private val candado = ReentrantLock()
+    private val MAXIMO_LOGO = 500_000
+
+    /** Primero manda y luego baja, para que lo bajado ya traiga lo recién mandado. */
+    fun ponerAlDia(): PuestaAlDia = candado.withLock {
+        var cola = ResultadoCola()
+        try {
+            val token = token()
+            cola = mandarYDecidir(token)
+            // Una app vieja sigue bajando a las pacientes, y al final dice que hay que actualizarla.
+            cola.interrupcion?.let { if (it.tipo != TipoFalla.APP_VIEJA) return PuestaAlDia(cola, it) }
+            bajarFaltantes(token)
+            bajarComunidades(token)
+            bajarOrganizacion()
+            PuestaAlDia(cola, cola.interrupcion)
+        } catch (f: Falla) {
+            PuestaAlDia(cola, f)
+        }
+    }
+
+    /** Baja a las pacientes de una comunidad y la deja como la de la jornada. Devuelve cuántas hay. */
+    fun prepararComunidad(comunidad: String): Int = candado.withLock {
+        val limpia = comunidad.trim()
+        if (limpia.isEmpty()) throw DatoInvalido("Escribe la comunidad.")
+        val token = token()
+        val cuantas = bajarComunidad(limpia, token)
+        almacen.ponerAjuste(Ajuste.COMUNIDAD, limpia)
+        cuantas
+    }
+
+    /** Al entrar: la primera captura puede ser sin señal y necesita el texto de consentimiento. */
+    fun bajarOrganizacion() {
+        val nueva = api.organizacion()
+        val anterior = almacen.leer<Organizacion>(Ajuste.ORGANIZACION)
+        almacen.escribir(Ajuste.ORGANIZACION, nueva)
+        if (nueva.logo == anterior?.logo && almacen.ajuste(Ajuste.LOGO) != null) return
+        // Sin logo se puede trabajar: que falle no detiene nada.
+        val bytes = nueva.logo?.let { ruta -> runCatching { api.logo(ruta) }.getOrNull() }?.takeIf { it.size <= MAXIMO_LOGO }
+        almacen.ponerAjuste(Ajuste.LOGO, bytes?.let { Base64.getEncoder().encodeToString(it) })
+    }
+
+    private fun mandarYDecidir(token: String): ResultadoCola {
+        var total = ResultadoCola()
+        // Si las decisiones dicen que la base es otra, lo confirmado volvió a la cola y hay que mandarlo.
+        repeat(3) {
+            val r = ColaEventos(almacen, dispositivo, reloj, api::sincronizar).sincronizar()
+            total = ResultadoCola(
+                total.aplicados + r.aplicados, total.repetidos + r.repetidos, total.conflictos + r.conflictos, r.noMandados,
+                total.posiblesDuplicados + r.posiblesDuplicados, total.cambioEpoca || r.cambioEpoca, r.interrupcion,
+            )
+            if (r.interrupcion != null) return total
+            try {
+                if (!bajarDecisiones(token)) return total
+            } catch (f: Falla) {
+                return total.copy(interrupcion = f) // lo mandado ya llegó y se tiene que decir
+            }
+            total = total.copy(cambioEpoca = true)
+        }
+        return total
+    }
+
+    /** Devuelve si la base cambió. */
+    private fun bajarDecisiones(token: String): Boolean {
+        var deCero = false
+        while (true) {
+            val cursor = almacen.ajuste(Ajuste.CURSOR)
+            val pagina = try {
+                api.decisiones(cursor)
+            } catch (f: Falla) {
+                // Un servidor sin esta ruta todavía recibe lo capturado.
+                if (f.tipo == TipoFalla.NO_EXISTE) return false else throw f
+            }
+            if (pagina == null) {
+                if (deCero) throw Falla(TipoFalla.NO_SE_ACEPTO)
+                deCero = true
+                guardar(token) { almacen.ponerAjuste(Ajuste.CURSOR, null) }
+                continue
+            }
+            // Una que esta versión no conoce no se salta: el cursor se queda antes de ella hasta actualizar la app.
+            val conocidas = pagina.decisiones.takeWhile { it.tipo == "unir" || it.tipo == "separar" }
+            val entera = conocidas.size == pagina.decisiones.size
+            val cambio = guardar(token) {
+                val cambio = almacen.registrarEpoca(pagina.epoca)
+                if (!cambio) {
+                    conocidas.forEach(::aplicar)
+                    (if (entera) pagina.cursor else conocidas.lastOrNull()?.cursor)?.let { almacen.ponerAjuste(Ajuste.CURSOR, it) }
+                }
+                cambio
+            }
+            if (cambio) return true
+            if (!entera) throw Falla(TipoFalla.APP_VIEJA)
+            if (!pagina.hayMas || pagina.cursor == cursor) return false
+        }
+    }
+
+    /**
+     * `unir`: la ficha b se ve en a. Sus estudios y lo que siga en la cola conservan su id; el servidor redirige.
+     * `separar` no cambia nada aquí: el teléfono solo muestra los pares que manda el servidor.
+     */
+    private fun aplicar(d: Decision) {
+        if (d.tipo != "unir" || d.a == d.b) return
+        val b = almacen.ficha(d.b) ?: return
+        almacen.guardar(b.copy(fusionadaEn = d.a))
+        if (almacen.ficha(d.a) == null) almacen.pedirDespues(d.a)
+    }
+
+    private fun bajarFaltantes(token: String) {
+        val vistas = mutableSetOf<String>()
+        while (true) {
+            val id = (almacen.leer<Set<String>>(Ajuste.POR_PEDIR) ?: emptySet()).firstOrNull { it !in vistas } ?: return
+            vistas += id
+            val remota = try {
+                api.paciente(id)
+            } catch (f: Falla) {
+                if (f.tipo != TipoFalla.NO_EXISTE) throw f
+                null
+            }
+            guardar(token) {
+                val entera = remota == null || importar(listOf(remota))
+                val destino = remota?.fusionadaEn
+                if (destino != null && almacen.ficha(destino) == null) almacen.pedirDespues(destino)
+                // Si tiene algo sin mandar, se vuelve a pedir en la siguiente vuelta.
+                if (entera) almacen.escribir(Ajuste.POR_PEDIR, (almacen.leer<Set<String>>(Ajuste.POR_PEDIR) ?: emptySet()) - id)
+            }
+        }
+    }
+
+    private fun bajarComunidades(token: String) {
+        val hoy = reloj.hoy().toString()
+        val jornadas = try {
+            api.jornadas(hoy, dias = 30)
+        } catch (f: Falla) {
+            if (f.tipo != TipoFalla.NO_EXISTE) throw f
+            emptyList()
+        }
+        guardar(token) { almacen.escribir(Ajuste.JORNADAS, jornadas.sortedBy { it.fecha }) }
+        val porBajarOtraVez = almacen.ajustes(Ajuste.PREPARADA).values
+            .mapNotNull { runCatching { JsonContrato.decodeFromString<Preparacion>(it) }.getOrNull() }
+            .filter { it.etag == null }.map { it.comunidad }
+        (jornadas.map { it.comunidad } + listOfNotNull(almacen.ajuste(Ajuste.COMUNIDAD)) + porBajarOtraVez)
+            .distinctBy(::claveComunidad).forEach { bajarComunidad(it, token) }
+    }
+
+    private fun bajarComunidad(comunidad: String, token: String): Int {
+        val llave = Ajuste.PREPARADA + claveComunidad(comunidad)
+        val anterior = almacen.leer<Preparacion>(llave)
+        val bajada = api.pacientes(comunidad, anterior?.etag)
+        return guardar(token) {
+            val nueva = if (bajada == null) {
+                checkNotNull(anterior).copy(cuando = reloj.millis())
+            } else {
+                val entera = importar(bajada.pacientes) && bajada.ilegibles == 0
+                // Sin etag se vuelve a bajar: algo se saltó y no puede quedar así para siempre.
+                Preparacion(comunidad, bajada.pacientes.size, reloj.millis(), bajada.etag.takeIf { entera })
+            }
+            almacen.escribir(llave, nueva)
+            nueva.pacientes
+        }
+    }
+
+    /** Lo del servidor gana, salvo donde hay algo sin mandar. Devuelve `false` si por eso se saltó algo. */
+    private fun importar(lista: List<PacienteRemota>): Boolean {
+        val cola = almacen.eventos(EstadoEvento.PENDIENTE, EstadoEvento.APARTADO)
+        val conCambios = cola.filter { it.tipo == "alta" || it.tipo == "actualizacion" }.mapTo(mutableSetOf()) { it.pacienteId }
+        val registros = cola.mapNotNullTo(mutableSetOf()) { it.registroId }
+        var entera = true
+        for (r in lista) {
+            if (r.id in conCambios) entera = false else almacen.guardar(r.ficha())
+            for (e in r.estudios) if (e.id in registros) entera = false else almacen.guardar(e)
+            for (v in r.visitas) if (v.id in registros) entera = false else almacen.guardar(v)
+        }
+        return entera
+    }
+
+    /**
+     * Al salir de la cuenta: se queda solo lo que falta mandar, con la ficha de su paciente. Lo confirmado se
+     * borra. Espera a que termine la vuelta en curso.
+     */
+    fun borrarLoQueYaEstaEnElServidor() = candado.withLock {
+        almacen.enTransaccion {
+            val cola = almacen.eventos(EstadoEvento.PENDIENTE, EstadoEvento.APARTADO)
+            val vivas = Uniones.vivas(almacen.fichas())
+            val fichas = cola.flatMapTo(mutableSetOf()) { listOfNotNull(it.pacienteId, vivas[it.pacienteId]) }
+            almacen.conservarSolo(fichas, cola.mapNotNullTo(mutableSetOf()) { it.registroId })
+            almacen.ajustes(Ajuste.PREPARADA).keys.forEach { almacen.ponerAjuste(it, null) }
+            for (llave in listOf(Ajuste.JORNADAS, Ajuste.POR_PEDIR, Ajuste.COMUNIDAD, Ajuste.ENTIDAD, Ajuste.POR_BORRAR)) almacen.ponerAjuste(llave, null)
+        }
+    }
+
+    private fun token() = secretos.leer(ClienteApi.TOKEN) ?: throw Falla(TipoFalla.SESION_VENCIDA)
+
+    /** Alguien pudo salir, o entrar con otro rol, mientras bajaba: eso ya no se guarda. */
+    private fun <T> guardar(token: String, bloque: () -> T): T = almacen.enTransaccion {
+        if (secretos.leer(ClienteApi.TOKEN) != token) throw Falla(TipoFalla.SESION_VENCIDA)
+        bloque()
+    }
+}
+
+private fun PacienteRemota.ficha() = Ficha(
+    Paciente(
+        id, folio, nombre, apellidoPaterno, apellidoMaterno, nacimiento, edad, edadEn, comunidad, municipio,
+        consentimiento.orEmpty(), creadaPor, creada, entidadNacimiento, idExterno,
+    ),
+    version, fusionadaEn, firmaGuardada,
+)

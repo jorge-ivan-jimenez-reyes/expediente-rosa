@@ -71,6 +71,7 @@ async function coincide(contrasena: string, guardado: string): Promise<boolean> 
 
 /** Alta o cambio de contraseña. En los dos casos los tokens anteriores dejan de valer. */
 export async function crearUsuario(valkey: Valkey, d: { login: string; rol: Rol; nombre: string; cedula?: string; contrasena: string }) {
+  if (!/^\S.{0,79}$/.test(d.login.trim())) throw new Error('el usuario necesita de 1 a 80 caracteres'); // lo que acepta POST /sesion
   if (!ROLES.includes(d.rol)) throw new Error(`rol desconocido: ${d.rol}`);
   if (d.contrasena.length < 10) throw new Error('la contraseña necesita al menos 10 caracteres');
   const campos: Record<string, string> = { login: normalizarLogin(d.login), rol: d.rol, nombre: d.nombre, hash: await hashear(d.contrasena), generacion: nuevaGeneracion() };
@@ -273,10 +274,10 @@ async function cuentaDe(valkey: Valkey, llave: string): Promise<Cuenta | null> {
   return cuenta;
 }
 
-/** La cuenta del token, o null. Renueva el vencimiento con cada uso. */
-export async function cuentaDeToken(valkey: Valkey, token: string): Promise<Cuenta | null> {
+/** La cuenta del token, o null. Renueva el vencimiento con cada uso; un tablero que nadie toca no es uso. */
+export async function cuentaDeToken(valkey: Valkey, token: string, renovar = true): Promise<Cuenta | null> {
   const cuenta = await cuentaDe(valkey, llaveSesion(token));
-  if (cuenta) await valkey.expire(llaveSesion(token), DIAS_SESION * 86400);
+  if (cuenta && renovar) await valkey.expire(llaveSesion(token), DIAS_SESION * 86400);
   return cuenta;
 }
 

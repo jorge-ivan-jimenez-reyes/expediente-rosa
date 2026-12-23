@@ -67,6 +67,11 @@ export function llavesBloque(p: DatosPaciente): string[] {
   return llaves;
 }
 
+/** Con las que se busca: también con los apellidos volteados, que es como los escribe quien los oye al revés. */
+export const llavesBusqueda = (p: DatosPaciente): string[] => (p.apellidoMaterno
+  ? [...new Set([...llavesBloque(p), ...llavesBloque({ ...p, apellidoPaterno: p.apellidoMaterno, apellidoMaterno: p.apellidoPaterno })])]
+  : llavesBloque(p));
+
 export interface Resultado { puntaje: number; razones: string[] }
 
 export function comparar(a: DatosPaciente, b: DatosPaciente): Resultado {
@@ -82,7 +87,7 @@ export function comparar(a: DatosPaciente, b: DatosPaciente): Resultado {
   if (sPat > 0.9) razones.push('apellido paterno parecido');
 
   const ya = anioEstimado(a), yb = anioEstimado(b);
-  if (a.nacimiento && b.nacimiento && a.nacimiento === b.nacimiento) { puntaje += 0.15; razones.push('misma fecha de nacimiento'); }
+  if (ya && a.nacimiento && a.nacimiento === b.nacimiento) { puntaje += 0.15; razones.push('misma fecha de nacimiento'); }
   else if (ya && yb && Math.abs(ya - yb) <= 1) { puntaje += 0.1; razones.push('misma edad (±1 año)'); }
   else if (ya && yb) puntaje -= 0.15;
 
