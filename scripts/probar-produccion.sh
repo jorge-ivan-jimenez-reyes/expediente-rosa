@@ -3,12 +3,12 @@
 # No toca un despliegue existente: usa su propio nombre de proyecto, sus volúmenes y su puerto.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export VALKEY_CONTRASENA=$(openssl rand -hex 24) CLAVE_DATOS=$(openssl rand -base64 32) VERSION=prueba PUERTO_API=${PUERTO_API:-18787}
+export VALKEY_CONTRASENA=$(openssl rand -hex 24) CLAVE_DATOS=$(openssl rand -base64 32) VERSION=prueba-$$ PUERTO_API=${PUERTO_API:-$((20000 + $$ % 20000))}
 P="expediente-rosa-prueba-$$"
 # --env-file /dev/null: no leer un .env real que esté en la carpeta.
 dc() { docker compose --env-file /dev/null -p "$P" -f compose.prod.yml "$@"; }
 URL=http://127.0.0.1:$PUERTO_API/api
-trap 'dc down -v --remove-orphans >/dev/null 2>&1 || true' EXIT
+trap 'dc down -v --remove-orphans >/dev/null 2>&1 || true; docker rmi "expediente-rosa-api:$VERSION" >/dev/null 2>&1 || true' EXIT
 ok() { echo "  ok   $1"; }
 falla() { echo "  MAL  $1"; dc logs --tail 30; exit 1; }
 igual() { [[ "$2" == "$3" ]] && ok "$1" || falla "$1: esperaba «$3», llegó «$2»"; }
@@ -71,7 +71,7 @@ igual "SIGTERM termina limpio" "$(docker inspect "$A" --format '{{.State.ExitCod
 (( SECONDS - INICIO < 6 )) && ok "en menos de 6 s" || falla "tardó $((SECONDS - INICIO)) s"
 
 echo "Arranque inseguro"
-sale() { set +e; docker run --rm --network none "$@" expediente-rosa-api:prueba >/dev/null 2>&1; local c=$?; set -e; [[ $c != 0 ]]; }
+sale() { set +e; docker run --rm --network none "$@" "expediente-rosa-api:$VERSION" >/dev/null 2>&1; local c=$?; set -e; [[ $c != 0 ]]; }
 sale -e VALKEY_URL="redis://api:$VALKEY_CONTRASENA@valkey:6379" && ok "sin CLAVE_DATOS no arranca" || falla "arrancó sin CLAVE_DATOS"
 sale -e CLAVE_DATOS="$CLAVE_DATOS" -e VALKEY_URL=redis://valkey:6379 && ok "con Valkey sin contraseña no arranca" || falla "arrancó sin contraseña"
 echo "Todo bien."

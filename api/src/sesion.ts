@@ -11,6 +11,8 @@
 //   propio límite de intentos, y un ataque desde otro lado no lo deja fuera.
 // - El rol se relee de la cuenta en cada petición: nunca viene del cliente, y una baja o un
 //   cambio de rol aplica de inmediato.
+// - Restaurar un respaldo deja todas las cuentas con `suspendida` y sin generación (scripts/restaurar.sh):
+//   traen la contraseña y las bajas de ese día. Así no entran ni valen sus tokens hasta reactivarlas.
 import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual, type ScryptOptions } from 'node:crypto';
 import { isIP } from 'node:net';
 import { promisify } from 'node:util';
@@ -87,9 +89,32 @@ export async function cerrarSesiones(valkey: Valkey, login: string): Promise<boo
   return await valkey.eval(script, 1, K.usuario(normalizarLogin(login)), nuevaGeneracion()) === 1;
 }
 
-async function leerCuenta(valkey: Valkey, login: string, generacion: string): Promise<Cuenta | null> {
-  const h = await valkey.hgetall(K.usuario(login));
-  if (!h.login || !h.generacion || h.generacion !== generacion || !ROLES.includes(h.rol as Rol)) return null;
+export type CuentaGuardada = { login: string; rol: string; nombre: string; suspendida?: string };
+/** Todas las cuentas, por login. `suspendida` es la fecha en que se restauró el respaldo. */
+export async function listarCuentas(valkey: Valkey): Promise<CuentaGuardada[]> {
+  const llaves = new Set<string>();
+  let cursor = '0';
+  do {
+    const [sigue, lote] = await valkey.scan(cursor, 'MATCH', K.usuario('*'), 'COUNT', 1000);
+    cursor = sigue;
+    for (const l of lote) llaves.add(l);
+  } while (cursor !== '0');
+  const cuentas = await Promise.all([...llaves].map((l) => valkey.hgetall(l)));
+  return cuentas.filter((h) => h.login).map((h) => ({ login: h.login, rol: h.rol, nombre: h.nombre, ...(h.suspendida ? { suspendida: h.suspendida } : {}) }))
+    .sort((a, b) => (a.login < b.login ? -1 : 1));
+}
+
+/** Quita la suspensión con una generación nueva. false si la cuenta no existe o no estaba suspendida. */
+export async function reactivar(valkey: Valkey, login: string): Promise<boolean> {
+  const script = "if redis.call('HDEL', KEYS[1], 'suspendida') == 0 then return 0 end redis.call('HSET', KEYS[1], 'generacion', ARGV[1]) return 1";
+  return await valkey.eval(script, 1, K.usuario(normalizarLogin(login)), nuevaGeneracion()) === 1;
+}
+
+/** La cuenta como está ahora, o null si no existe, está suspendida o cambió de generación. */
+export async function leerCuenta(valkey: Valkey, login: string, generacion?: string): Promise<Cuenta | null> {
+  const h = await valkey.hgetall(K.usuario(normalizarLogin(login)));
+  if (!h.login || h.suspendida || !h.generacion || !ROLES.includes(h.rol as Rol)) return null;
+  if (generacion !== undefined && h.generacion !== generacion) return null;
   return { login: h.login, rol: h.rol as Rol, nombre: h.nombre, ...(h.cedula ? { cedula: h.cedula } : {}) };
 }
 
@@ -222,9 +247,9 @@ export async function entrar(valkey: Valkey, usuario: string, contrasena: string
 }
 
 async function abrirSesion(valkey: Valkey, login: string, contrasena: string, conocido: string | null): Promise<Entrada | null> {
-  const [hash, generacion] = await valkey.hmget(K.usuario(login), 'hash', 'generacion'); // juntos, en un solo paso
+  const [hash, generacion, suspendida] = await valkey.hmget(K.usuario(login), 'hash', 'generacion', 'suspendida'); // juntos, en un solo paso
   const bien = await coincide(contrasena, hash ?? HASH_FICTICIO);
-  if (!bien || !hash || !generacion) return null;
+  if (!bien || !hash || !generacion || suspendida) return null;
   const token = randomBytes(32).toString('base64url');
   const dispositivo = conocido ?? randomBytes(32).toString('base64url');
   // Las dos llevan la generación leída junto con el hash. Si la cuenta cambió mientras se

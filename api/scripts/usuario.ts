@@ -7,12 +7,17 @@
 //   pnpm usuario baja <login>          (sus sesiones dejan de valer al instante)
 //   pnpm usuario cerrar-sesiones <login>   (teléfono perdido: saca todos los aparatos; la contraseña
 //                                           no cambia, así que si pudo verse, haz también un alta)
+//   pnpm usuario lista                 (las cuentas y cuáles están suspendidas)
+//   pnpm usuario reactivar <login>     (después de restaurar un respaldo; vuelve con la contraseña que
+//                                       tenía ese día. Si pudo verse o la cambió después, haz un alta)
+//   pnpm usuario reactivar --todas <código>   (el código sale en la lista: hay que verla primero, porque
+//                                              ahí vuelven las bajas posteriores al respaldo)
 //   pnpm usuario demo                  (cuentas de la demo local; nunca en producción)
 //
 // VALKEY_URL dice a qué Valkey (por defecto redis://localhost:6379).
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import Valkey from 'iovalkey';
-import { cerrarSesiones, crearUsuario, darDeBaja, ROLES, type Rol } from '../src/sesion';
+import { cerrarSesiones, crearUsuario, darDeBaja, listarCuentas, reactivar, ROLES, type CuentaGuardada, type Rol } from '../src/sesion';
 
 export const DEMO_CONTRASENA = 'demo-eira-2026';
 export const CUENTAS_DEMO: { login: string; rol: Rol; nombre: string; cedula?: string }[] = [
@@ -22,7 +27,9 @@ export const CUENTAS_DEMO: { login: string; rol: Rol; nombre: string; cedula?: s
   { login: 'patologia', rol: 'patologia', nombre: 'Dra. Patricia Ruiz', cedula: '1234567' },
 ];
 
-const uso = () => { console.error('Uso: pnpm usuario alta <login> <rol> "<Nombre>" [cédula] | baja <login> | cerrar-sesiones <login> | demo'); process.exit(2); };
+/** Cambia si cambia la lista de suspendidas: reactivar todas vale solo para la lista que se vio. */
+const codigoDe = (suspendidas: CuentaGuardada[]) => createHash('sha256').update(JSON.stringify(suspendidas)).digest('hex').slice(0, 8);
+const uso = () => { console.error('Uso: pnpm usuario alta <login> <rol> "<Nombre>" [cédula] | baja <login> | cerrar-sesiones <login> | lista | reactivar <login> | reactivar --todas <código> | demo'); process.exit(2); };
 const [accion, ...resto] = process.argv.slice(2);
 const valkey = new Valkey(process.env.VALKEY_URL ?? 'redis://localhost:6379');
 try {
@@ -40,6 +47,23 @@ try {
     if (!resto[0]) uso();
     if (await cerrarSesiones(valkey, resto[0])) console.log(`Sesiones de ${resto[0]} cerradas en todos los aparatos.`);
     else { console.error(`No existe la cuenta ${resto[0]}.`); process.exitCode = 1; }
+  } else if (accion === 'lista') {
+    const cuentas = await listarCuentas(valkey), suspendidas = cuentas.filter((c) => c.suspendida);
+    for (const c of cuentas) console.log([c.login, c.rol, c.nombre, c.suspendida ? `SUSPENDIDA al restaurar (${c.suspendida})` : 'activa'].join('\t'));
+    if (suspendidas.length) console.log(`\n${suspendidas.length} suspendidas. Antes de reactivar, da de baja a quien ya no deba entrar.\nUna: reactivar <login>\nTodas las de esta lista: reactivar --todas ${codigoDe(suspendidas)}`);
+  } else if (accion === 'reactivar') {
+    const [login, codigo] = resto;
+    if (!login) uso();
+    let logins = [login];
+    if (login === '--todas') {
+      const suspendidas = (await listarCuentas(valkey)).filter((c) => c.suspendida);
+      if (codigo !== codigoDe(suspendidas)) throw new Error('primero mira la lista y usa el código que sale ahí; si la lista cambió, el código también');
+      logins = suspendidas.map((c) => c.login);
+    }
+    for (const l of logins) {
+      if (await reactivar(valkey, l)) console.log(`Cuenta ${l} reactivada, con la contraseña que tenía en el respaldo.`);
+      else { console.error(`La cuenta ${l} no existe o no está suspendida.`); process.exitCode = 1; }
+    }
   } else if (accion === 'demo') {
     if (process.env.NODE_ENV === 'production') throw new Error('las cuentas de la demo no se crean en producción');
     for (const c of CUENTAS_DEMO) await crearUsuario(valkey, { ...c, contrasena: DEMO_CONTRASENA });

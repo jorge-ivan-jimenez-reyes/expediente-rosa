@@ -23,7 +23,7 @@ import { decidirSeguimiento, estaIncompleto, type Seguimiento } from './reglas';
 import { cifrar, descifrar, sePuedeDescifrar, cifradoActivo, huellaDe } from './cifrado';
 import { guardarVector, camposVector, hayModuloSearch, crearIndice, indiceListo, knn, llaveVector } from './busqueda';
 import { armar, revisar, usarModelo, type Fuente, type BitacoraA } from './asistente';
-import { entrar, salir, cuentaDeToken, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
+import { entrar, salir, cuentaDeToken, leerCuenta, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
 
 // Antes de abrir la conexión: con una configuración insegura el proceso no llega a escuchar.
 const problemas = problemasDeConfig(process.env);
@@ -674,21 +674,30 @@ const app = new Hono<Entorno>().basePath('/api');
 const PUBLICAS = new Set(['GET /api/salud', 'GET /api/organizacion', 'POST /api/sesion']);
 const COOKIE = 'sesion';
 
-/** De quién es la petición, o null. Único punto donde se decide la identidad: para usar otro proveedor se cambia esto. */
+/**
+ * De quién es un token. Es lo único que cambia con otro proveedor (OIDC: verificar la firma y pasar de
+ * `sub` a login). Solo dice el login: rol, nombre, cédula y si la cuenta sigue activa salen de la cuenta local.
+ */
+export const identidad: { loginDe(token: string): Promise<string | null> } = {
+  loginDe: async (token) => (await cuentaDeToken(valkey, token))?.login ?? null,
+};
+
+/** De quién es la petición, o null. */
 async function autenticar(c: Context<Entorno>): Promise<{ cuenta: Cuenta; token: string } | null> {
   const bearer = c.req.header('authorization')?.match(/^Bearer (.+)$/)?.[1];
   // El panel usa la cookie (EventSource no manda headers); la app de iPhone, el header.
   const token = bearer ?? getCookie(c, COOKIE);
-  const cuenta = token ? await cuentaDeToken(valkey, token) : null;
+  const login = token ? await identidad.loginDe(token) : null;
+  const cuenta = login ? await leerCuenta(valkey, login) : null;
   return token && cuenta ? { cuenta, token } : null;
 }
 
 app.use('*', async (c, next) => {
   if (PUBLICAS.has(`${c.req.method} ${c.req.path}`)) return next();
-  const identidad = await autenticar(c);
-  if (!identidad) return c.json({ error: 'Necesitas entrar de nuevo.' }, 401);
-  c.set('cuenta', identidad.cuenta);
-  c.set('token', identidad.token);
+  const actual = await autenticar(c);
+  if (!actual) return c.json({ error: 'Necesitas entrar de nuevo.' }, 401);
+  c.set('cuenta', actual.cuenta);
+  c.set('token', actual.token);
   await next();
 });
 
@@ -949,12 +958,12 @@ app.get('/jornada/:comunidad/en-vivo', solo(...BRIGADA), (c) => {
         despertar = null;
         if (!cola.length && abierto) await stream.writeSSE({ event: 'latido', data: '{}' });
       }
-      const identidad = abierto ? await autenticar(c) : null;
-      if (!identidad) break; // cerró el tablero, o le cerraron la sesión con él abierto
+      const actual = abierto ? await autenticar(c) : null;
+      if (!actual) break; // cerró el tablero, o le cerraron la sesión con él abierto
       if (cola.length && abierto) { // uno por vuelta: la sesión se revisa antes de cada mensaje
         const aviso = JSON.parse(cola.shift()!) as { tipo: string };
         // El rol se relee: si se lo cambiaron con el tablero abierto, manda el nuevo.
-        await stream.writeSSE({ event: aviso.tipo, data: JSON.stringify(vista(identidad.cuenta.rol, 'aviso', aviso)) });
+        await stream.writeSSE({ event: aviso.tipo, data: JSON.stringify(vista(actual.cuenta.rol, 'aviso', aviso)) });
       }
     }
     await soltar();
