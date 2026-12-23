@@ -20,12 +20,12 @@ import { estaPendiente, vista } from './vista';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
 import { deCursor, paginaDuplicados } from './duplicados';
 import { clave, claveComunidad } from './texto';
-import { esTextoDe, leerOrganizacion } from './organizacion';
-import { decidirSeguimiento, estaIncompleto, type Seguimiento } from './reglas';
+import { leerOrganizacion, pendientesDe, publica, textoFirmado } from './organizacion';
+import { decidirSeguimiento, estaIncompleto, limiteDe, type Seguimiento } from './reglas';
 import { cifrar, descifrar, sePuedeDescifrar, cifradoActivo, huellaDe } from './cifrado';
 import { guardarVector, camposVector, hayModuloSearch, crearIndice, indiceListo, knn, llaveVector } from './busqueda';
 import { armar, revisar, usarModelo, type Fuente, type BitacoraA } from './asistente';
-import { entrar, salir, cuentaDeToken, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
+import { entrar, salir, cuentaDeToken, leerCuenta, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
 
 // Antes de abrir la conexión: con una configuración insegura el proceso no llega a escuchar.
 const problemas = problemasDeConfig(process.env);
@@ -34,6 +34,8 @@ if (problemas.length) {
   console.error('[config] la API no arranca en producción con esta configuración. Ver docs/despliegue.md.');
   process.exit(1);
 }
+
+export const ORGANIZACION = leerOrganizacion();
 
 export const valkey = new Valkey(process.env.VALKEY_URL ?? 'redis://localhost:6379');
 
@@ -91,7 +93,6 @@ const K = {
   jornadas: 'jornadas',
 };
 
-export const DIAS_SEGUIMIENTO = 15;
 const DIA_MS = 24 * 60 * 60 * 1000;
 const fechaMs = (f: string) => { const t = Date.parse(f); return Number.isNaN(t) ? Date.now() : t; };
 /** Lo que contestó un pipeline. Si un comando falló se lanza: un dato que no se pudo leer no es un cero. */
@@ -130,8 +131,7 @@ async function leerVisitas(pacienteId: string): Promise<TVisita[]> {
   if (!ids.length) return [];
   const p = valkey.pipeline();
   for (const id of ids) p.hgetall(K.visita(id));
-  const filas = (await p.exec()) ?? [];
-  return filas.map(([, h]) => h as Record<string, string>).filter((h) => h?.id) as unknown as TVisita[];
+  return (sinErrores(await p.exec()) as Record<string, string>[]).filter((h) => h.id) as unknown as TVisita[];
 }
 
 // Versión, huella y firma van cifradas: la huella dice qué texto es igual que la versión.
@@ -212,14 +212,12 @@ async function escuchar(canal: string, fn: (msg: string) => void) {
 function comandosSeguimiento(e: TEstudio, regla: Seguimiento, desde = e.fecha): Comando[] {
   const parsed = Date.parse(desde);
   const base = Number.isNaN(parsed) ? Date.now() : parsed;
-  let limite = base + DIAS_SEGUIMIENTO * DIA_MS;
-  if (regla.plazo === '6-meses') { const d = new Date(base); d.setUTCMonth(d.getUTCMonth() + 6); limite = d.getTime(); }
   return [
     ['hset', K.segEstudio(e.id), 'estudioId', e.id, 'pacienteId', e.pacienteId, 'tipo', e.tipo, 'fecha', e.fecha, 'motivo', regla.motivo],
-    ['zadd', K.seguimiento, limite, e.id],
+    ['zadd', K.seguimiento, limiteDe(regla, base, ORGANIZACION.reglas.plazos), e.id],
   ];
 }
-const registrarSeguimiento = (...a: Parameters<typeof comandosSeguimiento>) => valkey.multi(comandosSeguimiento(...a)).exec();
+const registrarSeguimiento = async (...a: Parameters<typeof comandosSeguimiento>) => sinErrores(await valkey.multi(comandosSeguimiento(...a)).exec());
 
 // --- Un evento de /sync = una unidad ------------------------------------------
 // Todo lo que escribe un evento (datos, índices, seguimiento, patología, tablero,
@@ -625,7 +623,7 @@ const aplicarConsentimiento = (recibido: TConsentimiento, origen: Origen, cierre
     ...datos, pacienteId: viva.id, sincronizo: origen.sincronizo,
     version: cifrar(version), huellaTexto: cifrar(huellaTexto), firma: cifrar(JSON.stringify(firma)),
     // No se rechaza: la paciente sí firmó. Alguien tiene que ver qué texto fue.
-    ...(esTextoDe(ORGANIZACION, version, huellaTexto) ? {} : { textoDesconocido: '1' }),
+    ...(textoFirmado(ORGANIZACION, version, huellaTexto) ? {} : { textoDesconocido: '1' }),
     ...(viva.id === recibido.pacienteId ? {} : { fichaOriginal: recibido.pacienteId }),
   };
   return aplicarUnidad({
@@ -936,21 +934,30 @@ const app = new Hono<Entorno>().basePath('/api');
 const PUBLICAS = new Set(['GET /api/salud', 'GET /api/organizacion', 'POST /api/sesion']);
 const COOKIE = 'sesion';
 
-/** De quién es la petición, o null. Único punto donde se decide la identidad: para usar otro proveedor se cambia esto. */
+/**
+ * De quién es un token. Es lo único que cambia con otro proveedor (OIDC: verificar la firma y pasar de
+ * `sub` a login). Solo dice el login: rol, nombre, cédula y si la cuenta sigue activa salen de la cuenta local.
+ */
+export const identidad: { loginDe(token: string): Promise<string | null> } = {
+  loginDe: async (token) => (await cuentaDeToken(valkey, token))?.login ?? null,
+};
+
+/** De quién es la petición, o null. */
 async function autenticar(c: Context<Entorno>): Promise<{ cuenta: Cuenta; token: string } | null> {
   const bearer = c.req.header('authorization')?.match(/^Bearer (.+)$/)?.[1];
   // El panel usa la cookie (EventSource no manda headers); la app de iPhone, el header.
   const token = bearer ?? getCookie(c, COOKIE);
-  const cuenta = token ? await cuentaDeToken(valkey, token) : null;
+  const login = token ? await identidad.loginDe(token) : null;
+  const cuenta = login ? await leerCuenta(valkey, login) : null;
   return token && cuenta ? { cuenta, token } : null;
 }
 
 app.use('*', async (c, next) => {
   if (PUBLICAS.has(`${c.req.method} ${c.req.path}`)) return next();
-  const identidad = await autenticar(c);
-  if (!identidad) return c.json({ error: 'Necesitas entrar de nuevo.' }, 401);
-  c.set('cuenta', identidad.cuenta);
-  c.set('token', identidad.token);
+  const actual = await autenticar(c);
+  if (!actual) return c.json({ error: 'Necesitas entrar de nuevo.' }, 401);
+  c.set('cuenta', actual.cuenta);
+  c.set('token', actual.token);
   await next();
 });
 
@@ -976,8 +983,7 @@ const firma = (c: { get: (k: 'cuenta') => Cuenta }) => ({ autor: quien(c), login
 /** Lo que esta cuenta puede ver de un dato (ver vista.ts). */
 const ver = (c: { get: (k: 'cuenta') => Cuenta }, clase: Parameters<typeof vista>[1], dato: object) => vista(c.get('cuenta').rol, clase, dato);
 
-const ORGANIZACION = leerOrganizacion();
-app.get('/organizacion', (c) => c.json(ORGANIZACION));
+app.get('/organizacion', (c) => c.json(publica(ORGANIZACION)));
 app.get('/salud', async (c) => c.json({ ok: true, valkey: await valkey.ping(), cifrado: cifradoActivo(), version: process.env.VERSION ?? 'desarrollo' }));
 
 const Entrar = z.object({ usuario: z.string().trim().min(1).max(80), contrasena: z.string().min(1).max(200) });
@@ -1256,12 +1262,12 @@ app.get('/jornada/:comunidad/en-vivo', solo(...BRIGADA), (c) => {
         despertar = null;
         if (!cola.length && abierto) await stream.writeSSE({ event: 'latido', data: '{}' });
       }
-      const identidad = abierto ? await autenticar(c) : null;
-      if (!identidad) break; // cerró el tablero, o le cerraron la sesión con él abierto
+      const actual = abierto ? await autenticar(c) : null;
+      if (!actual) break; // cerró el tablero, o le cerraron la sesión con él abierto
       if (cola.length && abierto) { // uno por vuelta: la sesión se revisa antes de cada mensaje
         const aviso = JSON.parse(cola.shift()!) as { tipo: string };
         // El rol se relee: si se lo cambiaron con el tablero abierto, manda el nuevo.
-        await stream.writeSSE({ event: aviso.tipo, data: JSON.stringify(vista(identidad.cuenta.rol, 'aviso', aviso)) });
+        await stream.writeSSE({ event: aviso.tipo, data: JSON.stringify(vista(actual.cuenta.rol, 'aviso', aviso)) });
       }
     }
     await soltar();
@@ -1362,32 +1368,38 @@ async function migrarEdad() {
 }
 
 // Al arrancar: completa lo que se cargó antes de C1/C4 (anormales sin seguimiento,
-// pacientes sin vector). Cada migración corre una sola vez (llave bandera).
+// pacientes sin vector). Cada migración corre una sola vez.
+// La bandera va al final: si se corta, al volver a arrancar se repite completa.
+async function unaVez(nombre: string, migrar: () => Promise<unknown>) {
+  if (await valkey.exists(`migracion:${nombre}`)) return;
+  await migrar();
+  await valkey.set(`migracion:${nombre}`, new Date().toISOString());
+}
 export async function preparar() {
-  if (await valkey.set('migracion:seguimiento-v1', new Date().toISOString(), 'NX')) {
+  await unaVez('seguimiento-v1', async () => {
     for (const id of await valkey.smembers(K.todas))
       for (const e of await leerEstudios(id)) if (e.resultado === 'anormal' && (await valkey.zscore(K.seguimiento, e.id)) == null) await registrarSeguimiento(e, decidirSeguimiento(e)!); // anormal siempre da plazo
-  }
-  if (await valkey.set('migracion:vectores-v1', new Date().toISOString(), 'NX')) {
+  });
+  await unaVez('vectores-v1', async () => {
     for (const id of await valkey.smembers(K.todas)) {
       const p = await leerPaciente(id);
       if (!p || (p as Record<string, unknown>).fusionadaEn) continue;
-      const m = valkey.multi(); guardarVector(m, id, p); await m.exec();
+      const m = valkey.multi(); guardarVector(m, id, p); sinErrores(await m.exec());
     }
-  }
+  });
   // Brigada: estudios cargados antes de tener etapa → mapa estudio→paciente y cola del patólogo.
-  if (await valkey.set('migracion:patologia-v1', new Date().toISOString(), 'NX')) {
+  await unaVez('patologia-v1', async () => {
     for (const id of await valkey.smembers(K.todas)) {
       const m = valkey.multi();
       for (const e of await leerEstudios(id)) {
         m.hset(K.estudioPaciente, e.id, id);
         if (e.etapa === 'en-laboratorio') m.zadd(K.patologia, 'NX', fechaMs(e.fecha), e.id);
       }
-      await m.exec();
+      sinErrores(await m.exec());
     }
-  }
-  // Comunidades guardadas con acento en la llave. La bandera va al final: si se corta, se repite completa.
-  if (!(await valkey.exists('migracion:comunidades-v1'))) {
+  });
+  // Comunidades guardadas con acento en la llave.
+  await unaVez('comunidades-v1', async () => {
     const anterior = (c: string) => c.toLowerCase().trim();
     for (const id of await valkey.smembers(K.todas)) {
       const c = await valkey.hget(K.paciente(id), 'comunidad');
@@ -1396,14 +1408,10 @@ export async function preparar() {
       // El conteo de hoy. Los de otros días caducan solos.
       if (await valkey.exists(`jornada:${anterior(c)}:${hoy()}`)) await valkey.renamenx(`jornada:${anterior(c)}:${hoy()}`, K.jornada(c, hoy()));
     }
-    await valkey.set('migracion:comunidades-v1', new Date().toISOString());
-  }
+  });
   await leerEpoca();
   await rellenarDecisiones();
-  if (!(await valkey.exists('migracion:edad-v1'))) {
-    await migrarEdad();
-    await valkey.set('migracion:edad-v1', new Date().toISOString());
-  }
+  await unaVez('edad-v1', migrarEdad);
   const m = await obtenerMotor();
   // Altas guardadas justo antes de una caída, sin su búsqueda de duplicados.
   for (const id of await valkey.smembers(K.porBuscar)) await completarDuplicados(id);
@@ -1751,11 +1759,11 @@ app.get('/resumen', solo(...COORD), async (c) => {
     const venc = await valkey.zrangebyscore(K.seguimiento, '-inf', Date.now());
     const pv = valkey.pipeline();
     for (const id of venc) pv.hget(K.segEstudio(id), 'pacienteId');
-    seguimientoVencido = ((await pv.exec()) ?? []).filter(([, pid]) => personas.has(pid as string)).length;
+    seguimientoVencido = sinErrores(await pv.exec()).filter((pid) => personas.has(pid as string)).length;
     const pares = await valkey.zrange(K.duplicados, 0, -1);
     const pd = valkey.pipeline();
     for (const llave of pares) pd.hmget(llave, 'a', 'b');
-    duplicadosPendientes = ((await pd.exec()) ?? []).filter(([, ab]) => (ab as string[]).some((id) => personas.has(id))).length;
+    duplicadosPendientes = sinErrores(await pd.exec()).filter((ab) => (ab as string[]).some((id) => personas.has(id))).length;
   }
 
   const orden = <T extends { personas: number; estudios: number }>(xs: T[]) => xs.filter((g) => g.personas || g.estudios).sort((a, b) => b.personas - a.personas || b.estudios - a.estudios);
@@ -1822,7 +1830,7 @@ app.post('/jornadas', solo(...COORD), async (c) => {
   const campos: Record<string, string> = { id: j.id, comunidad, estado, fecha, equipo: JSON.stringify(equipo), autor, creada: j.creada! };
   if (municipio) campos.municipio = municipio;
   if (nota) campos.nota = nota;
-  await valkey.multi().hset(K.jornadaProgramada(j.id), campos).zadd(K.jornadas, epochDia(fecha), j.id).exec();
+  sinErrores(await valkey.multi().hset(K.jornadaProgramada(j.id), campos).zadd(K.jornadas, epochDia(fecha), j.id).exec());
   // Bitácora: quién programó y a dónde. Ni pacientes ni datos clínicos.
   await bitacora({ tipo: 'jornada-programada', ...firma(c), jornadaId: j.id, comunidad });
   return c.json(j, 201);
@@ -1837,7 +1845,7 @@ app.get('/jornadas', solo(...TODOS), async (c) => {
   if (!ids.length) return c.json([]);
   const p = valkey.pipeline();
   for (const id of ids) p.hgetall(K.jornadaProgramada(id));
-  const jornadas = ((await p.exec()) ?? []).map(([, h]) => h as Record<string, string>).filter((h) => h?.id).map(aJornada);
+  const jornadas = (sinErrores(await p.exec()) as Record<string, string>[]).filter((h) => h.id).map(aJornada);
   // Por comunidad (sin acentos ni mayúsculas): pacientes no fusionadas y estudios
   // pendientes, que no son los mismos para todos los roles (ver estaPendiente). Una sola lectura para todas las jornadas.
   const quiero = new Set(jornadas.map((j) => claveComunidad(j.comunidad)));
@@ -1857,7 +1865,7 @@ app.get('/jornadas', solo(...TODOS), async (c) => {
 app.delete('/jornadas/:id', solo(...COORD), async (c) => {
   const id = c.req.param('id');
   const comunidad = await valkey.hget(K.jornadaProgramada(id), 'comunidad');
-  const [[, quitado]] = (await valkey.multi().zrem(K.jornadas, id).del(K.jornadaProgramada(id)).exec()) as [[unknown, number], ...unknown[]];
+  const [quitado] = sinErrores(await valkey.multi().zrem(K.jornadas, id).del(K.jornadaProgramada(id)).exec());
   if (!quitado && !comunidad) return c.json({ error: 'no existe' }, 404);
   await bitacora({ tipo: 'jornada-cancelada', ...firma(c), jornadaId: id, comunidad: comunidad ?? undefined });
   return c.json({ ok: true });
@@ -1883,7 +1891,7 @@ export async function fuenteAsistente(): Promise<Fuente> {
   const seg = chunk2(await valkey.zrange(K.seguimiento, 0, -1, 'WITHSCORES'));
   const ps = valkey.pipeline();
   for (const [id] of seg) ps.hgetall(K.segEstudio(id));
-  const infos = ((await ps.exec()) ?? []).map(([, h]) => h as Record<string, string>);
+  const infos = sinErrores(await ps.exec()) as Record<string, string>[];
   const seguimiento = seg.map(([estudioId, score], i) => {
     const h = infos[i] ?? {};
     return { estudioId, pacienteId: h.pacienteId ?? '', tipo: h.tipo, fecha: h.fecha, motivo: h.motivo, limite: Number(score) };
@@ -1909,7 +1917,7 @@ export async function fuenteAsistente(): Promise<Fuente> {
   const ids = await valkey.zrangebyscore(K.jornadas, inicio, `(${inicio + 30 * DIA_MS}`);
   const pj = valkey.pipeline();
   for (const id of ids) pj.hgetall(K.jornadaProgramada(id));
-  const jornadas = ((await pj.exec()) ?? []).map(([, h]) => h as Record<string, string>).filter((h) => h?.id).map(aJornada)
+  const jornadas = (sinErrores(await pj.exec()) as Record<string, string>[]).filter((h) => h.id).map(aJornada)
     .map((j) => ({ fecha: j.fecha, comunidad: j.comunidad, estado: j.estado, equipo: j.equipo }));
 
   return { ahora: Date.now(), pacientes, seguimiento, patologia, bitacora, jornadas };
@@ -1924,7 +1932,7 @@ app.post('/asistente', solo(...COORD), async (c) => {
   if (!body.success) return c.json({ error: body.error.issues }, 400);
   const { pregunta, comunidad } = body.data;
   const a = armar(pregunta, await fuenteAsistente(), comunidad || undefined);
-  const r = await usarModelo(ASISTENTE_BIN, { pregunta, contexto: a.contexto });
+  const r = await usarModelo(ASISTENTE_BIN, { pregunta, contexto: a.contexto, organizacion: ORGANIZACION.nombreLegal ?? ORGANIZACION.nombre });
   let respuesta = a.sinModelo, motor: 'apple' | 'sin-modelo' = 'sin-modelo', motivo: string | undefined;
   if (r?.ok) {
     const rev = revisar(r.respuesta, a.sinModelo);
@@ -1964,6 +1972,8 @@ raiz.get('/panel', (c) => c.redirect('/panel/'));
 raiz.use('/panel/*', serveStatic({ root: PANEL_DIR, rewriteRequestPath: (p) => p.replace(/^\/panel/, '') }));
 
 if (process.env.NODE_ENV !== 'test') {
+  if (!process.env.ORGANIZACION) console.warn(`[organizacion] falta ORGANIZACION: se atiende como ${ORGANIZACION.nombre}, que es de ejemplo`);
+  for (const p of pendientesDe(ORGANIZACION)) console.warn(`[organizacion] NO USAR CON PACIENTES REALES: ${p}`);
   cifradoActivo(); // carga la llave al arrancar: avisa en el log si falta CLAVE_DATOS
   preparar().then((m) => console.log(`[busqueda] motor: ${m}`)).catch((e) => console.error('[preparar]', e));
   // Si el modelo está activado, lo precalienta en segundo plano: la primera respuesta en frío tarda ~20–30 s.

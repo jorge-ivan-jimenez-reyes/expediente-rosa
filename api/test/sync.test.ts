@@ -1,6 +1,7 @@
 // Pruebas de la API contra un Valkey real, en la DB 15 para no tocar los datos
 // de la demo (DB 0). Requiere `docker compose up valkey`.
 import ejemplo from '../../contrato/ejemplos/sync-respuesta.json';
+import organizacion from '../../panel/organizaciones/ejemplo.json';
 import protocolo1 from '../../contrato/ejemplos/protocolo-1.json';
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -14,9 +15,9 @@ process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
 // Una organización con su texto vigente, el de los ejemplos del contrato, y uno anterior.
 const texto = (version: string, parrafos: string[]) => ({ version, titulo: 'Texto ficticio', parrafos, ficticio: true });
 process.env.ORGANIZACION = join(mkdtempSync(join(tmpdir(), 'org-')), 'o.json');
-writeFileSync(process.env.ORGANIZACION, JSON.stringify({ nombre: 'Organización Ficticia', estados: ['Puebla'], consentimiento: texto('demo-1', protocolo1.textoDeEjemplo), consentimientosAnteriores: [texto('demo-0', ['Texto anterior.'])] }));
+writeFileSync(process.env.ORGANIZACION, JSON.stringify({ ...organizacion, nombre: 'Organización Ficticia', estados: ['Puebla'], consentimiento: texto('demo-1', protocolo1.textoDeEjemplo), consentimientosAnteriores: [texto('demo-0', ['Texto anterior.'])] }));
 
-const { default: raiz, valkey, cerrar, DIAS_SEGUIMIENTO } = await import('../src/index');
+const { default: raiz, valkey, cerrar } = await import('../src/index');
 const app = comoRol(raiz, valkey, 'coordinacion');
 
 const DIA = 24 * 60 * 60 * 1000;
@@ -110,7 +111,7 @@ describe('seguimiento de anormales (C1)', () => {
     expect(lista.map((s: any) => s.estudioId)).toEqual([viejo.id, nuevo.id]);
     expect(lista[0]).toMatchObject({ vencido: true, tipo: 'papanicolaou', paciente: { id: p.id, folio: p.folio } });
     expect(lista[1].vencido).toBe(false);
-    expect(Date.parse(lista[1].fechaLimite) - Date.parse(nuevo.fecha)).toBe(DIAS_SEGUIMIENTO * DIA);
+    expect(Date.parse(lista[1].fechaLimite) - Date.parse(nuevo.fecha)).toBe(15 * DIA);
 
     expect((await post(`/api/seguimiento/${viejo.id}/atendido`)).status).toBe(200);
     expect((await get('/api/seguimiento?comunidad=huehuetla')).map((s: any) => s.estudioId)).toEqual([nuevo.id]);

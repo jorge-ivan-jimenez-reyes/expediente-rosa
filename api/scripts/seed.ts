@@ -19,7 +19,7 @@ const API_URL = (process.env.API_URL ?? 'http://localhost:8787/api').replace(/\/
 const login = await fetch(`${API_URL}/sesion`, {
   method: 'POST',
   headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ usuario: process.env.SEED_USUARIO ?? 'coordinacion', contrasena: process.env.SEED_CONTRASENA ?? 'demo-eira-2026' }),
+  body: JSON.stringify({ usuario: process.env.SEED_USUARIO ?? 'coordinacion', contrasena: process.env.SEED_CONTRASENA ?? 'demo-rosa-2026' }),
 });
 if (!login.ok) {
   console.error(`No se pudo entrar (${login.status}): ${await login.text()}. ¿Corriste «pnpm usuario demo»?`);

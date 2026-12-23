@@ -1,4 +1,4 @@
-// asistente: lee de stdin {"pregunta": "...", "contexto": "..."} y escribe a stdout {"respuesta": "..."}.
+// asistente: lee de stdin {"pregunta": "...", "contexto": "...", "organizacion": "..."} y escribe a stdout {"respuesta": "..."}.
 // El contexto lo arma la API con las cifras ya calculadas; el modelo solo redacta.
 // Todo corre en esta Mac con Foundation Models: nada sale a la nube.
 //
@@ -13,6 +13,7 @@ import FoundationModels
 struct Entrada: Decodable {
     var pregunta: String?
     var contexto: String?
+    var organizacion: String?
     var calentar: Bool?
 }
 
@@ -27,8 +28,8 @@ func salir(_ codigo: Int32, error: String) -> Never {
     exit(codigo)
 }
 
-let instrucciones = """
-    Eres el asistente de Coordinación de una organización que hace jornadas de tamizaje de cáncer \
+func instrucciones(_ organizacion: String) -> String { """
+    Eres el asistente de Coordinación de \(organizacion), que hace jornadas de tamizaje de cáncer \
     de mama y cervicouterino en comunidades rurales de México. Respondes preguntas con los datos que te da \
     el sistema en DATOS.
     Reglas:
@@ -42,7 +43,7 @@ let instrucciones = """
     sin saludo, sin listas y sin formato.
     - No des diagnósticos, interpretaciones médicas ni recomendaciones clínicas.
     - Solo cuando lo que preguntan no aparece en DATOS, responde: No tengo ese dato.
-    """
+    """ }
 
 // MARK: - Entrada
 
@@ -96,7 +97,7 @@ let pregunta = (entrada.pregunta ?? "").trimmingCharacters(in: .whitespacesAndNe
 let contexto = (entrada.contexto ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 guard !pregunta.isEmpty else { salir(2, error: "falta la pregunta") }
 
-let sesion = LanguageModelSession(model: modelo, instructions: instrucciones)
+let sesion = LanguageModelSession(model: modelo, instructions: instrucciones(entrada.organizacion ?? "la organización"))
 let prompt = "DATOS:\n\(contexto.isEmpty ? "(sin datos)" : contexto)\n\nPREGUNTA: \(pregunta)"
 
 do {

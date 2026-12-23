@@ -754,6 +754,31 @@ describe('migración a edadEn e idExterno', () => {
     expect(n).toBeGreaterThan(6);
   }, 120_000); // arranca la API dos veces por cada escritura
 
+  it('las migraciones de antes también se completan si la API cae a la mitad', async () => {
+    const eventos = [alta(vecina), est(estudio(vecina.id, { id: 'viejo-anormal', resultado: 'anormal' })), est(estudio(vecina.id, { id: 'viejo-pap', tipo: 'papanicolaou', etapa: 'en-laboratorio', resultado: undefined }))];
+    const montarViejas = async () => {
+      await vaciar();
+      await sync(...eventos);
+      const seg = await otro.keys('seguimiento*'), vec = await otro.keys('buscar:paciente:*'), pat = await otro.keys('patologia*'), mapa = await otro.keys('estudio*paciente*');
+      expect([seg, vec, pat, mapa].map((x) => x.length > 0)).toEqual([true, true, true, true]);
+      await otro.multi().del(...seg, ...vec, ...pat, ...mapa).exec();
+    };
+    await montarViejas();
+    await preparar();
+    const esperado = await foto();
+    expect(Object.keys(esperado)).toEqual(expect.arrayContaining(['seguimiento', 'patologia:pendientes']));
+    let n = 1;
+    for (; ; n++) {
+      await montarViejas();
+      const revivir = caerEn(n);
+      await preparar().catch(() => {});
+      if (!revivir()) break;
+      await preparar();
+      expect(await foto(), `caída en la escritura ${n}`).toEqual(esperado);
+    }
+    expect(n).toBeGreaterThan(8);
+  }, 120_000);
+
   it('una corrección que entra a media migración no se pisa', async () => {
     await montar();
     let cruzo = false;
