@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,6 +43,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -83,6 +85,32 @@ class JornadaModelo(private val telefono: Telefono) : ViewModel() {
         }
     }
 
+    /** Para nombrar a las del aviso que sí están en el teléfono. */
+    val nombres: StateFlow<Map<String, String>> = telefono.fichas
+        .map { f -> f.todas.associate { it.id to (f.viva(it.id) ?: it).paciente.nombreCompleto } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+    private val _buscada = MutableStateFlow(EstadoGuardar<String>())
+    val buscada: StateFlow<EstadoGuardar<String>> = _buscada
+
+    fun buscar(paciente: String) {
+        if (_buscada.value.guardando) return
+        _buscada.value = EstadoGuardar(guardando = true)
+        viewModelScope.launch {
+            _buscada.value = try {
+                telefono.traerPaciente(paciente)
+                EstadoGuardar(listo = paciente)
+            } catch (f: Falla) {
+                EstadoGuardar(error = when (f.tipo) {
+                    TipoFalla.NO_EXISTE -> "El servidor no tiene a esta paciente. Avisa a coordinación."
+                    TipoFalla.SESION_VENCIDA, TipoFalla.SIN_PERMISO -> "${f.mensaje} ${f.tipo.queHacer}"
+                    else -> "${f.mensaje} Inténtalo otra vez con señal."
+                })
+            }
+        }
+    }
+
+    fun abierta() { _buscada.value = EstadoGuardar() }
+
     fun enterado(estudios: Set<String>) { viewModelScope.launch { intentar { telefono.enterado(estudios) } } }
 
     fun salir() {
@@ -98,10 +126,13 @@ class JornadaModelo(private val telefono: Telefono) : ViewModel() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun JornadaPantalla(modelo: JornadaModelo, contexto: Contexto, haySenal: Boolean, sinBloqueo: Boolean, entrar: () -> Unit) {
+fun JornadaPantalla(modelo: JornadaModelo, contexto: Contexto, haySenal: Boolean, sinBloqueo: Boolean, entrar: () -> Unit, abrir: (String) -> Unit) {
     val sync by modelo.sync.collectAsStateWithLifecycle()
     val cola by modelo.cola.collectAsStateWithLifecycle()
     val preparar by modelo.preparar.collectAsStateWithLifecycle()
+    val nombres by modelo.nombres.collectAsStateWithLifecycle()
+    val buscada by modelo.buscada.collectAsStateWithLifecycle()
+    LaunchedEffect(buscada.listo) { buscada.listo?.let { modelo.abierta(); abrir(it) } }
     var saliendo by rememberSaveable { mutableStateOf(false) }
     if (saliendo) Confirmar("¿Salir?", textoSalir(cola.porMandar, haySenal), "Salir", modelo::salir) { saliendo = false }
 
@@ -120,7 +151,7 @@ fun JornadaPantalla(modelo: JornadaModelo, contexto: Contexto, haySenal: Boolean
                 }
             }
             Pendientes(cola, contexto, sync, haySenal, modelo::sincronizar)
-            if (contexto.porAvisar.isNotEmpty()) PorConfirmar(contexto.porAvisar.size) { modelo.enterado(contexto.porAvisar) }
+            if (contexto.porAvisar.isNotEmpty()) PorConfirmar(contexto.porAvisar, contexto.pacientePorConfirmar, nombres, buscada, modelo::buscar) { modelo.enterado(contexto.porAvisar) }
             Preparar(contexto, preparar, haySenal, modelo::bajar)
             Tarjeta(Modifier.widthIn(max = ANCHO)) {
                 Seccion("Cuenta")
@@ -183,13 +214,25 @@ private fun Pendientes(cola: EstadoCola, contexto: Contexto, sync: EstadoSync, h
 
 /** El servidor no toma como definitiva la lectura de un papanicolaou si la cuenta que lo sube es de enfermería. */
 @Composable
-private fun PorConfirmar(cuantos: Int, enterado: () -> Unit) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
+private fun PorConfirmar(
+    estudios: Set<String>, pacientes: Map<String, String>, nombres: Map<String, String>, buscada: EstadoGuardar<String>, buscar: (String) -> Unit, enterado: () -> Unit,
+) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
+    val cuantos = estudios.size
     Seccion("Resultados por confirmar")
     Aviso(
         if (cuantos == 1) "1 papanicolaou con lectura de un médico se subió con una cuenta de enfermería. Quedó pendiente hasta que patología lo confirme."
         else "$cuantos papanicolaous con lectura de un médico se subieron con una cuenta de enfermería. Quedaron pendientes hasta que patología los confirme.",
         rosa.ambar, R.drawable.ic_pendiente,
     )
+    val ids = estudios.mapNotNull { pacientes[it] }.distinct()
+    val sinNombre = ids.filter { it !in nombres }
+    for (id in ids) {
+        val texto = nombres[id]?.let { "Ver a $it" } ?: if (sinNombre.size == 1) "Buscar a la paciente" else "Buscar a la paciente ${sinNombre.indexOf(id) + 1}"
+        BotonSecundario(texto, { buscar(id) }, Modifier.fillMaxWidth(), activo = !buscada.guardando)
+    }
+    if (sinNombre.isNotEmpty()) Nota("Sus datos se borraron de este teléfono al salir de la cuenta. Con señal se vuelven a bajar.")
+    buscada.error?.let { Aviso(it) }
+    if (estudios.any { it !in pacientes }) Nota("De lo que se subió con una versión anterior de la app no se sabe de qué paciente es: pregunta en coordinación.")
     Text("Avisa a coordinación o a quien los capturó.", style = Letra.cuerpo)
     BotonSecundario("Entendido", enterado, Modifier.fillMaxWidth())
 }

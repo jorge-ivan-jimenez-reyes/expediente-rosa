@@ -19,7 +19,8 @@ import expedienterosa.nucleo.Secretos
 import expedienterosa.nucleo.Sincronizador
 import expedienterosa.nucleo.TipoFalla
 import expedienterosa.nucleo.Uniones
-import expedienterosa.nucleo.escribir
+import expedienterosa.nucleo.enterado
+import expedienterosa.nucleo.heredarAvisos
 import expedienterosa.nucleo.leer
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
 import java.time.Clock
@@ -64,6 +66,8 @@ data class Contexto(
     val porConfirmar: Set<String> = emptySet(),
     /** De los por confirmar, los que esta cuenta no ha leído: ver [Ajuste.AVISAR]. */
     val porAvisar: Set<String> = emptySet(),
+    /** De qué paciente es cada uno: ver [Ajuste.PACIENTE_POR_CONFIRMAR]. */
+    val pacientePorConfirmar: Map<String, String> = emptyMap(),
     /** Ids de fichas: ver [Ajuste.FICHAS_POR_CONCILIAR] y [Ajuste.NO_ESTAN]. */
     val fichasPorConciliar: Set<String> = emptySet(),
     val noEstan: Set<String> = emptySet(),
@@ -111,6 +115,7 @@ class Telefono(
 
     /** Abre la base. Lanza si está dañada o no hay espacio; se puede repetir. */
     suspend fun abrir() = withContext(hilo) {
+        almacen.heredarAvisos()
         // Si la app se cerró a media salida, aquí se termina.
         if (almacen.ajuste(Ajuste.POR_BORRAR) != null) return@withContext terminarSalida()
         // El nombre guardado no prueba quién es: sin un token que se pueda leer hay que volver a entrar. No se borra
@@ -141,7 +146,8 @@ class Telefono(
                 jornadas = leer(Ajuste.JORNADAS, ListSerializer(Jornada.serializer())).orEmpty(),
                 porConciliar = ids(Ajuste.POR_CONCILIAR),
                 porConfirmar = ids(Ajuste.POR_CONFIRMAR),
-                porAvisar = ids(Ajuste.AVISAR + cuenta?.login) intersect ids(Ajuste.POR_CONFIRMAR),
+                porAvisar = (ids(Ajuste.AVISAR + cuenta?.login) + (ids(Ajuste.AVISOS_HEREDADOS) - ids(Ajuste.AVISOS_LEIDOS + cuenta?.login))) intersect ids(Ajuste.POR_CONFIRMAR),
+                pacientePorConfirmar = leer(Ajuste.PACIENTE_POR_CONFIRMAR, MapSerializer(String.serializer(), String.serializer())).orEmpty(),
                 fichasPorConciliar = ids(Ajuste.FICHAS_POR_CONCILIAR),
                 noEstan = ids(Ajuste.NO_ESTAN),
                 vencida = a[Ajuste.VENCIDA] != null,
@@ -228,11 +234,12 @@ class Telefono(
 
     /** Quien usa el teléfono ya leyó que [estudios] están por confirmar. Los que llegaron después se le vuelven a decir. */
     suspend fun enterado(estudios: Set<String>) = enDisco {
-        almacen.enTransaccion {
-            val llave = Ajuste.AVISAR + almacen.leer<Cuenta>(CUENTA)?.login
-            almacen.escribir(llave, almacen.leer<Set<String>>(llave).orEmpty() - estudios)
-        }
+        almacen.leer<Cuenta>(CUENTA)?.let { almacen.enterado(it.login, estudios) }
+        Unit
     }
+
+    /** Deja en el teléfono la ficha de [id], de la que quizá solo quedó el id. Sin señal funciona si ya estaba. */
+    suspend fun traerPaciente(id: String) = enDisco { if (almacen.ficha(id) == null) sincronizador.traerPaciente(id) }
 
     suspend fun ponerAlDia(): PuestaAlDia = trabajando {
         val r = try {

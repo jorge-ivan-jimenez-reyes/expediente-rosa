@@ -160,7 +160,7 @@ private fun Dentro(telefono: Telefono, buscar: BuscarModelo, contexto: Contexto,
                 )
             }
             composable<RutaJornada> {
-                JornadaPantalla(viewModel { JornadaModelo(telefono) }, contexto, haySenal, sinBloqueo, entrar = { nav.navigate(RutaEntrar) })
+                JornadaPantalla(viewModel { JornadaModelo(telefono) }, contexto, haySenal, sinBloqueo, entrar = { nav.navigate(RutaEntrar) }, abrir = { nav.navigate(RutaExpediente(it)) })
             }
             composable<RutaRevision> { RevisionPantalla(viewModel { RevisionModelo(telefono) }, haySenal) }
             composable<RutaEntrar> {

@@ -369,6 +369,53 @@ class TelefonoTest {
         assertEquals(setOf(primero, "segundo"), telefono.contexto.first().porConfirmar) // siguen sin confirmar
     }
 
+    @Test fun `quien sale mientras sube el papanicolaou de un médico se entera al volver`() = runBlocking {
+        telefono.entrar("medico-1", "x")
+        val pap = telefono.capturar { estudio(alta(NuevaPaciente("Rosa", "Ficticia", edad = "52", comunidad = "C"), organizacion, Firma.de("dedo", listOf(listOf(0f to 0f, 1f to 1f)))).id, NuevoEstudio(TipoEstudio.PAPANICOLAOU, ResultadoEstudio.ANORMAL)) }.id
+        telefono.salir()
+        telefono.entrar("enfermeria-1", "x")
+        var salida: kotlinx.coroutines.Job? = null
+        // El servidor ya lo guardó y la respuesta viene en camino cuando toca «Salir».
+        servidor.perderRespuesta = { p ->
+            if (p.ruta == "/sync" && salida == null) {
+                salida = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { telefono.salir() }
+                repeat(200) { if (telefono.almacen.ajuste(Telefono.CUENTA) != null) Thread.sleep(10) }
+            }
+            false
+        }
+        telefono.ponerAlDia()
+        salida!!.join()
+        assertFalse(telefono.haySesion())
+        for (quien in listOf("enfermeria-1", "medico-1")) {
+            telefono.entrar(quien, "x")
+            assertEquals(quien, setOf(pap), telefono.contexto.first().porAvisar)
+            telefono.salir()
+        }
+    }
+
+    @Test fun `los avisos de la versión anterior, que no dicen de quién son, le salen a cada cuenta hasta que los lea`() = runBlocking {
+        telefono.entrar("enfermeria-1", "x")
+        enFondo {
+            // La primera versión solo guardaba cuáles; una de prueba ya decía de quién era alguno.
+            telefono.almacen.ponerAjuste(Ajuste.POR_CONFIRMAR, """["viejo","de-otra"]""")
+            telefono.almacen.ponerAjuste(Ajuste.AVISAR + "medico-1", """["de-otra"]""")
+        }
+        app.reiniciar()
+        telefono.abrir()
+        assertEquals(setOf("viejo"), telefono.contexto.first().porAvisar)
+        telefono.enterado(setOf("viejo"))
+        app.reiniciar()
+        telefono.abrir()
+        assertEquals(emptySet<String>(), telefono.contexto.first().porAvisar)
+        telefono.salir()
+        telefono.entrar("medico-1", "x")
+        assertEquals(setOf("viejo", "de-otra"), telefono.contexto.first().porAvisar)
+        telefono.enterado(setOf("de-otra")) // leído por todas a las que les tocaba: no vuelve como si fuera de antes
+        app.reiniciar()
+        telefono.abrir()
+        assertEquals(setOf("viejo"), telefono.contexto.first().porAvisar)
+    }
+
     // Los formularios, sin pantalla.
 
     @Test fun `la edad solo viaja si la persona la tocó`() {

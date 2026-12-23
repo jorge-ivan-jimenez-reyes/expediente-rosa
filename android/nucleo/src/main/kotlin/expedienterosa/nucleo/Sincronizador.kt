@@ -26,8 +26,9 @@ class Sincronizador(
     fun ponerAlDia(): PuestaAlDia = candado.withLock {
         var cola = ResultadoCola()
         try {
+            val sube = almacen.leer<Cuenta>(Ajuste.CUENTA)?.login // antes que el token: si sale entre los dos, ya no hay token
             val token = token()
-            cola = mandarYDecidir(token)
+            cola = mandarYDecidir(token, sube)
             // Una app vieja sigue bajando a las pacientes, y al final dice que hay que actualizarla.
             cola.interrupcion?.let { if (it.tipo != TipoFalla.APP_VIEJA) return PuestaAlDia(cola, it) }
             val pedidas = mutableSetOf<String>()
@@ -62,11 +63,11 @@ class Sincronizador(
         almacen.ponerAjuste(Ajuste.LOGO, bytes?.let { Base64.getEncoder().encodeToString(it) })
     }
 
-    private fun mandarYDecidir(token: String): ResultadoCola {
+    private fun mandarYDecidir(token: String, sube: String?): ResultadoCola {
         var total = ResultadoCola()
         // Si las decisiones dicen que la base es otra, lo confirmado volvió a la cola y hay que mandarlo.
         repeat(3) {
-            val r = ColaEventos(almacen, dispositivo, reloj, api::sincronizar).sincronizar()
+            val r = ColaEventos(almacen, dispositivo, reloj, sube, api::sincronizar).sincronizar()
             total = ResultadoCola(
                 total.aplicados + r.aplicados, total.repetidos + r.repetidos, total.conflictos + r.conflictos, r.noMandados, r.porReintentar,
                 total.posiblesDuplicados + r.posiblesDuplicados, total.cambioEpoca || r.cambioEpoca, r.interrupcion,
@@ -131,24 +132,38 @@ class Sincronizador(
         while (true) {
             val id = almacen.conjunto(Ajuste.POR_PEDIR).firstOrNull { it !in vistas } ?: return
             vistas += id
-            val remota = try {
-                api.paciente(id)
-            } catch (f: Falla) {
-                if (f.tipo != TipoFalla.NO_EXISTE) throw f
-                null
-            }
-            guardar(token) {
-                val entera = remota == null || importar(listOf(remota))
-                val destino = remota?.fusionadaEn
-                if (destino != null && almacen.ficha(destino) == null) almacen.pedirDespues(destino)
-                val noEsta = remota == null && id in almacen.conjunto(Ajuste.FICHAS_POR_CONCILIAR)
-                // Si su alta sigue en esta cola no está perdida: falta que entre.
-                val altaAqui = almacen.eventos(EstadoEvento.PENDIENTE, EstadoEvento.APARTADO).any { it.tipo == "alta" && it.pacienteId == id }
-                if (noEsta && !altaAqui) almacen.agregarA(Ajuste.NO_ESTAN, listOf(id))
-                // Si tiene algo sin mandar se vuelve a pedir en la siguiente vuelta, y si no está, por si otro teléfono la manda.
-                if (entera && !noEsta) almacen.escribir(Ajuste.POR_PEDIR, almacen.conjunto(Ajuste.POR_PEDIR) - id)
-            }
+            bajarUna(token, id)
         }
+    }
+
+    /** `null` si el servidor no la tiene. */
+    private fun bajarUna(token: String, id: String): PacienteRemota? {
+        val remota = try {
+            api.paciente(id)
+        } catch (f: Falla) {
+            if (f.tipo != TipoFalla.NO_EXISTE) throw f
+            null
+        }
+        guardar(token) {
+            val entera = remota == null || importar(listOf(remota))
+            val destino = remota?.fusionadaEn
+            if (destino != null && almacen.ficha(destino) == null) almacen.pedirDespues(destino)
+            val noEsta = remota == null && id in almacen.conjunto(Ajuste.FICHAS_POR_CONCILIAR)
+            // Si su alta sigue en esta cola no está perdida: falta que entre.
+            val altaAqui = almacen.eventos(EstadoEvento.PENDIENTE, EstadoEvento.APARTADO).any { it.tipo == "alta" && it.pacienteId == id }
+            if (noEsta && !altaAqui) almacen.agregarA(Ajuste.NO_ESTAN, listOf(id))
+            // Si tiene algo sin mandar se vuelve a pedir en la siguiente vuelta, y si no está, por si otro teléfono la manda.
+            if (entera && !noEsta) almacen.escribir(Ajuste.POR_PEDIR, almacen.conjunto(Ajuste.POR_PEDIR) - id)
+        }
+        return remota
+    }
+
+    /** Baja a una paciente de la que solo se tiene el id, con lo que esta cuenta puede ver, y a la que quedó si se unió a otra. */
+    fun traerPaciente(id: String) = candado.withLock {
+        val token = token()
+        val vistas = mutableSetOf<String>()
+        var cual: String? = id
+        while (cual != null && vistas.add(cual)) cual = (bajarUna(token, cual) ?: throw Falla(TipoFalla.NO_EXISTE)).fusionadaEn
     }
 
     private fun bajarComunidades(token: String) {
@@ -204,7 +219,10 @@ class Sincronizador(
         val ids = lista.mapTo(mutableSetOf()) { it.id }
         for (llave in listOf(Ajuste.FICHAS_POR_CONCILIAR, Ajuste.NO_ESTAN)) almacen.quitarDe(llave, ids)
         val leidos = lista.flatMap { it.estudios }.filter { it.etapa == Etapa.INTERPRETADO.codigo || it.etapa == Etapa.AVISADO.codigo }
-        almacen.quitarDe(Ajuste.POR_CONFIRMAR, leidos.mapTo(mutableSetOf()) { it.id })
+        val confirmados = leidos.mapTo(mutableSetOf()) { it.id }
+        almacen.quitarDe(Ajuste.POR_CONFIRMAR, confirmados)
+        almacen.leer<Map<String, String>>(Ajuste.PACIENTE_POR_CONFIRMAR)?.takeIf { it.keys.any(confirmados::contains) }
+            ?.let { almacen.escribir(Ajuste.PACIENTE_POR_CONFIRMAR, it - confirmados) }
         return entera
     }
 

@@ -657,6 +657,30 @@ class SincronizadorTest {
         assertEquals(emptySet<String>(), telefono.almacen.leer<Set<String>>(Ajuste.POR_CONFIRMAR))
     }
 
+    @Test fun `del aviso solo se guardan ids, y la ficha baja con lo que puede ver quien lo abre`() {
+        val telefono = Telefono("medico")
+        val f = telefono.alta()
+        val pap = telefono.captura.estudio(f.id, NuevoEstudio(TipoEstudio.PAPANICOLAOU, ResultadoEstudio.ANORMAL, "Bethesda: HSIL"))
+        telefono.sync.borrarLoQueYaEstaEnElServidor()
+        telefono.entrar("enfermeria")
+        telefono.sync.ponerAlDia()
+        telefono.sync.borrarLoQueYaEstaEnElServidor()
+        val de = { telefono.almacen.leer<Map<String, String>>(Ajuste.PACIENTE_POR_CONFIRMAR) }
+        assertEquals(mapOf(pap.id to f.id), de())
+        assertEquals(0, telefono.almacen.fichas().size)
+        // Coordinación la unió con otra: también baja la que quedó.
+        val viva = Telefono("coordinacion").run { alta("Otra").also { sync.ponerAlDia() } }
+        servidor.decidir("unir", viva.id, f.id)
+        servidor.registros[pap.id] = kotlinx.serialization.json.JsonObject(servidor.registros[pap.id]!! + mapOf("etapa" to kotlinx.serialization.json.JsonPrimitive("interpretado"), "resultado" to kotlinx.serialization.json.JsonPrimitive("anormal")))
+        telefono.entrar("enfermeria")
+        telefono.sync.traerPaciente(f.id)
+        assertEquals(viva.id, telefono.vivas()[f.id])
+        assertNull(telefono.almacen.estudios[pap.id]!!.resultado)
+        // Patología ya lo leyó: se quita el aviso y también de quién era.
+        assertEquals(emptyMap<String, String>(), de())
+        assertEquals(TipoFalla.NO_EXISTE, assertThrows(Falla::class.java) { telefono.sync.traerPaciente("no-existe") }.tipo)
+    }
+
     @Test fun `si el evento está dañado, el resultado que quedó en el teléfono no se borra al salir`() {
         val medico = Telefono("medico")
         val e = medico.captura.estudio(medico.alta().id, NuevoEstudio(TipoEstudio.MASTOGRAFIA, ResultadoEstudio.ANORMAL, "BI-RADS 5", Conducta.REFERENCIA, "nota"))

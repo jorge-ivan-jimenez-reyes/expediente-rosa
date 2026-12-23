@@ -73,6 +73,12 @@ object Ajuste {
     const val POR_CONFIRMAR = "por-confirmar"
     /** De esos, los que a esta cuenta le falta leer: la que capturó y la que subió. Le sigue el login. */
     const val AVISAR = "avisar:"
+    /** De qué paciente es cada uno de los por confirmar. Solo ids: el nombre se baja con los permisos de quien abre el aviso. */
+    const val PACIENTE_POR_CONFIRMAR = "paciente-por-confirmar"
+    /** Los que apuntó una versión que no decía a quién avisar: le salen a cada cuenta hasta que los lea. */
+    const val AVISOS_HEREDADOS = "avisos-heredados"
+    /** De esos, los que ya leyó una cuenta. Le sigue el login. */
+    const val AVISOS_LEIDOS = "avisos-leidos:"
     /** Quién usa el teléfono. No es secreto: el token va aparte, cifrado. */
     const val CUENTA = "cuenta"
     const val ORGANIZACION = "organizacion"
@@ -141,6 +147,25 @@ internal fun Almacen.quitarDe(llave: String, ids: Set<String>) {
     val hay = conjunto(llave)
     if (hay.any { it in ids }) escribir(llave, hay - ids)
 }
+
+/** Una sola vez, al abrir: aparta los avisos que no dicen de quién son. Si el estudio sigue aquí, se sabe de qué paciente es. */
+fun Almacen.heredarAvisos() = enTransaccion {
+    if (ajuste(Ajuste.AVISOS_HEREDADOS) != null) return@enTransaccion
+    val conDuenia = ajustes(Ajuste.AVISAR).keys.flatMapTo(mutableSetOf()) { conjunto(it) }
+    val heredados = conjunto(Ajuste.POR_CONFIRMAR) - conDuenia
+    escribir(Ajuste.AVISOS_HEREDADOS, heredados)
+    val porConfirmar = conjunto(Ajuste.POR_CONFIRMAR)
+    apuntarPacientes(estudios().filter { it.id in porConfirmar }.associate { it.id to it.pacienteId })
+}
+
+/** La cuenta [login] ya leyó que [estudios] están por confirmar. */
+fun Almacen.enterado(login: String, estudios: Set<String>) = enTransaccion {
+    quitarDe(Ajuste.AVISAR + login, estudios)
+    agregarA(Ajuste.AVISOS_LEIDOS + login, conjunto(Ajuste.AVISOS_HEREDADOS) intersect estudios)
+}
+
+internal fun Almacen.apuntarPacientes(deEstudio: Map<String, String>) =
+    escribir(Ajuste.PACIENTE_POR_CONFIRMAR, leer<Map<String, String>>(Ajuste.PACIENTE_POR_CONFIRMAR).orEmpty() + deEstudio)
 
 /** Agrega fichas por pedir una por una. */
 internal fun Almacen.pedirDespues(id: String) = agregarA(Ajuste.POR_PEDIR, listOf(id))

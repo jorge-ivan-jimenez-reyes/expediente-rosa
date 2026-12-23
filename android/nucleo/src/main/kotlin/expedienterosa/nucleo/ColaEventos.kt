@@ -31,6 +31,8 @@ class ColaEventos(
     private val almacen: Almacen,
     private val dispositivo: String,
     private val reloj: Clock,
+    /** Login de quien manda. Se pide desde el principio: puede salir antes de que llegue la respuesta. */
+    private val sube: String? = null,
     private val enviar: (cuerpo: String) -> RespuestaSync,
 ) {
     fun sincronizar(): ResultadoCola {
@@ -166,16 +168,17 @@ class ColaEventos(
                 almacen.reemplazar(e.llave, e.copy(json = JsonContrato.encodeToString<Evento>(puesta)))
             }
         } else if (r.porConfirmar) {
-            evento.registroId?.let { porConfirmar(it, evento.cuenta) }
+            evento.registroId?.let { porConfirmar(it, r.redirigidoA ?: evento.pacienteId, evento.cuenta) }
         }
     }
 
     /** Se tienen que enterar quien lo capturó y quien lo subió, cada una por su lado. */
-    private fun porConfirmar(estudioId: String, capturo: String?) {
+    private fun porConfirmar(estudioId: String, pacienteId: String, capturo: String?) {
+        almacen.apuntarPacientes(mapOf(estudioId to pacienteId))
         val ya = almacen.conjunto(Ajuste.POR_CONFIRMAR)
         if (estudioId in ya) return
         almacen.escribir(Ajuste.POR_CONFIRMAR, ya + estudioId)
-        for (login in setOfNotNull(capturo, almacen.leer<Cuenta>(Ajuste.CUENTA)?.login)) almacen.agregarA(Ajuste.AVISAR + login, listOf(estudioId))
+        for (login in setOfNotNull(capturo, sube)) almacen.agregarA(Ajuste.AVISAR + login, listOf(estudioId))
     }
 
     /** La segunda espera a saber qué pasó con la primera: de eso depende con qué versión viaja. */

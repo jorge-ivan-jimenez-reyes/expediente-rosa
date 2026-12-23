@@ -46,7 +46,7 @@ class ColaEventosTest {
     private val almacen = AlmacenEnMemoria()
     private val servidor = Contestador()
     private val reloj = RelojDePrueba()
-    private val cola = ColaEventos(almacen, "telefono-1", reloj, servidor::recibir)
+    private val cola = ColaEventos(almacen, "telefono-1", reloj, enviar = servidor::recibir)
 
     private fun json(llave: String) = JsonContrato.encodeToString<Evento>(
         Evento.DeVisita(llave, Visita("visita-$llave", "paciente-0001", "2026-11-21", "Comunidad Ficticia", registradaPor = "enfermeria-1")),

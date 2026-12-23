@@ -327,6 +327,37 @@ class PantallasTest {
         hasta("no se quitó") { c.onAllNodesWithText("se subió con una cuenta de enfermería", substring = true).fetchSemanticsNodes().isEmpty() }
     }
 
+    @Test fun `el médico encuentra a la paciente desde el aviso aunque ya no esté en el teléfono`() {
+        runBlocking {
+            app.telefono.entrar("medico-1", "x")
+            app.telefono.capturar {
+                val f = alta(NuevaPaciente("Rosa", "Pendiente", edad = "40", comunidad = "C"), ServidorFalso.ORGANIZACION, FIRMA)
+                estudio(f.id, NuevoEstudio(TipoEstudio.PAPANICOLAOU, ResultadoEstudio.ANORMAL, "Bethesda: HSIL"))
+            }
+            app.telefono.salir()
+            app.telefono.entrar("enfermeria-1", "x")
+            app.telefono.ponerAlDia()
+            app.telefono.salir()
+        }
+        enBase {
+            assertEquals(0, app.telefono.almacen.fichas().size)
+            assertTrue(app.telefono.almacen.ajustes("").values.none { "Rosa" in it || "Pendiente" in it }) // solo quedan ids
+        }
+        entrar("medico")
+        tocar("Jornada")
+        esperar("se subió con una cuenta de enfermería")
+        servidor.enVezDe = { if (it.ruta.startsWith("/pacientes/")) 503 to "" else null }
+        c.onNode(hasText("Buscar a la paciente") and hasClickAction()).performScrollTo().performClick()
+        esperar("El servidor tuvo un problema")
+        servidor.enVezDe = { null }
+        c.onNode(hasText("Buscar a la paciente") and hasClickAction()).performScrollTo().performClick()
+        esperar("Rosa Pendiente")
+        ver("Por confirmar")
+        c.onNodeWithContentDescription("Atrás").performClick()
+        esperar("Ver a Rosa Pendiente") // ya está en el teléfono
+        captura("22-aviso-con-paciente")
+    }
+
     @Test fun `lo que quedó en duda al restaurar un respaldo no sale entre sus visitas`() {
         val id = sembrar()
         runBlocking { app.telefono.entrar("medico-1", "x"); app.telefono.prepararComunidad("San Ficticio", "") }
