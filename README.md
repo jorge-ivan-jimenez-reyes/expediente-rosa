@@ -180,7 +180,7 @@ Todo va bajo `/api`. El detalle de cada respuesta está en [`SPEC.md`](SPEC.md#e
 | `GET /bitacora` · `GET /estadisticas` · `GET /salud` | Bitácora, totales y estado de la API |
 | `POST /asistente` | Pregunta en español; cifras de la API redactadas por el modelo de Apple en la Mac |
 
-Valkey guarda cada paciente en un hash con versión, los estudios en listas y las visitas en un sorted set por fecha. Las llaves de envío van con `SET NX` y caducan en 30 días, y así un reenvío no duplica. Hay sets por apellido fonético y por apellido más año para comparar solo contra candidatas probables, y un índice vectorial de valkey-search sobre trigramas fonéticos del nombre. Duplicados, seguimiento, conflictos y muestras por interpretar van en sorted sets; la bitácora en un stream, y el conteo en vivo de la jornada en un canal pub/sub por comunidad. La lógica de coincidencias está en `api/src/coincidencias.ts` y su puerto en `ios/ExpedienteRosa/Coincidencias/`; las dos dan el mismo resultado con los casos de `api/test/coincidencias.test.ts`.
+Valkey guarda cada paciente en un hash con versión, los estudios en listas y las visitas en un sorted set por fecha. Las llaves de envío van con `SET NX` y caducan en 30 días, y así un reenvío no duplica. Hay sets por apellido fonético y por apellido más año para comparar solo contra candidatas probables, y un índice vectorial de valkey-search sobre trigramas fonéticos del nombre. Duplicados, seguimiento, conflictos y muestras por interpretar van en sorted sets; la bitácora en un stream, y el conteo en vivo de la jornada en un canal pub/sub por comunidad. La lógica de coincidencias está en `api/src/coincidencias.ts` y sus puertos en `ios/ExpedienteRosa/Coincidencias/` y `android/nucleo/`; los tres dan el mismo resultado con los casos de `contrato/casos-coincidencias.json`.
 
 ## Estructura
 
@@ -189,6 +189,8 @@ api/src/                 API Hono: rutas, coincidencias, búsqueda, cifrado, asi
 asistente/               binario Swift con Foundation Models que redacta las respuestas del asistente
 api/scripts/seed.ts      carga de datos ficticios por POST /api/sync
 api/test/                pruebas (vitest)
+contrato/                casos de coincidencias, JSON Schema de /api/sync y ejemplos, para todos los clientes
+android/                 lógica en Kotlin para una futura app; todavía no hay app (ver android/README.md)
 ios/project.yml          proyecto XcodeGen
 ios/ExpedienteRosa/      app: Modelo, Sync, Coincidencias, Inteligencia, Pantallas, Recursos
 ios/ExpedienteRosaTests/ pruebas XCTest

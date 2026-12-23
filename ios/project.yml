@@ -45,7 +45,10 @@ targets:
   ExpedienteRosaTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [ExpedienteRosaTests]
+    sources:
+      - ExpedienteRosaTests
+      - path: ../contrato/casos-coincidencias.json
+        buildPhase: resources
     dependencies:
       - target: ExpedienteRosa
     settings:

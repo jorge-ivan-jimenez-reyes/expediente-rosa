@@ -1,0 +1,25 @@
+name: Android
+
+on:
+  push:
+    branches: [main]
+    paths: ['android/**', 'contrato/**', '.github/workflows/android.yml']
+  pull_request:
+    paths: ['android/**', 'contrato/**', '.github/workflows/android.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nucleo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: android/probar.sh

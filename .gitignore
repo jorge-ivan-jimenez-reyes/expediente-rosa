@@ -10,3 +10,6 @@ DerivedData
 .DS_Store
 .pnpm-store
 asistente/.build
+android/.gradle
+android/.kotlin
+android/**/build

@@ -7,6 +7,7 @@
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",
+    "contrato": "tsx scripts/contrato.ts",
     "start": "tsx src/index.ts",
     "test": "vitest run",
     "tipos": "tsc --noEmit",
@@ -20,6 +21,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
+    "ajv": "^8.20.0",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
     "vitest": "^3.2.7"
