@@ -28,7 +28,7 @@ struct EstudioDTO: Codable, Sendable, Hashable {
     var pacienteId: String
     var tipo: String
     var fecha: String
-    var resultado: String
+    var resultado: String?        // no viene en lo que baja una cuenta de enfermería
     var nota: String?
     var registradoPor: String
     // Reto 1
