@@ -312,21 +312,24 @@ final class Sincronizador {
 
             for e in d.estudios ?? [] {
                 let tipo = TipoEstudio(rawValue: e.tipo) ?? .exploracion
-                let resultado = Resultado(rawValue: e.resultado) ?? .pendiente
+                let resultado = e.resultado.map { Resultado(rawValue: $0) ?? .pendiente }
                 let fecha = Fechas.leer(e.fecha) ?? .now
                 let conducta = e.conducta.flatMap(Conducta.init(rawValue:))
                 let etapa = e.etapa.flatMap(Etapa.init(rawValue:))
                 if let ya = estudioPorId[e.id] {
-                    ya.pacienteId = e.pacienteId; ya.tipo = tipo; ya.resultado = resultado
-                    ya.fecha = fecha; ya.nota = e.nota; ya.registradoPor = e.registradoPor
-                    ya.visitaId = e.visitaId; ya.clasificacion = e.clasificacion; ya.conducta = conducta
+                    ya.pacienteId = e.pacienteId; ya.tipo = tipo
+                    ya.fecha = fecha; ya.registradoPor = e.registradoPor; ya.visitaId = e.visitaId
+                    // Sin resultado, el servidor recortó lo clínico: se queda lo que ya había en el teléfono.
+                    if let resultado {
+                        ya.resultado = resultado; ya.nota = e.nota; ya.clasificacion = e.clasificacion; ya.conducta = conducta
+                    }
                     // Etapa: la del servidor gana si viene (el patólogo la mueve en el panel); si no, se queda la local.
                     if let etapa { ya.etapa = etapa }
                     if let por = e.interpretadoPor { ya.interpretadoPor = por }
                     if let en = Fechas.leer(e.interpretadoEn) { ya.interpretadoEn = en }
                 } else {
                     let nuevo = Estudio(id: e.id, pacienteId: e.pacienteId, tipo: tipo, fecha: fecha,
-                                        resultado: resultado, nota: e.nota, registradoPor: e.registradoPor,
+                                        resultado: resultado ?? .pendiente, nota: e.nota, registradoPor: e.registradoPor,
                                         visitaId: e.visitaId, clasificacion: e.clasificacion, conducta: conducta,
                                         etapa: etapa, interpretadoPor: e.interpretadoPor,
                                         interpretadoEn: Fechas.leer(e.interpretadoEn))

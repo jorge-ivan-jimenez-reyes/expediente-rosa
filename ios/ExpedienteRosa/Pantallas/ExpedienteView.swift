@@ -244,7 +244,7 @@ struct FilaEstudio: View {
 extension FilaEstudio {
     @ViewBuilder fileprivate var chips: some View {
         if veResultado {
-            Chip(texto: estudio.resultado.nombre, icono: Tema.icono(estudio.resultado),
+            Chip(texto: estudio.resultadoSinBajar ? "Resultado sin bajar" : estudio.resultado.nombre, icono: Tema.icono(estudio.resultado),
                  color: Tema.color(estudio.resultado))
         }
         if let etapa = estudio.etapa, let texto = estudio.etapaTexto {

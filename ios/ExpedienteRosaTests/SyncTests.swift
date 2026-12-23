@@ -69,6 +69,32 @@ final class SyncTests: XCTestCase {
         XCTAssertNotNil(Fechas.leer("2025-05-10"))
     }
 
+    // A enfermería el servidor no le manda el resultado: la bajada entra igual y no borra lo que el médico ya bajó aquí.
+    func testBajarSinResultadoNoTruenaNiBorra() throws {
+        func dto(_ estudio: String) throws -> PacienteDTO {
+            try JSONDecoder().decode(PacienteDTO.self, from: Data("""
+            {"id":"p-prueba-003","folio":"ER-CCCCCC","nombre":"Herminia","apellidoPaterno":"Zacarías","nacimiento":"1979-03-02","comunidad":"Prueba",
+             "consentimiento":"2026-11-21T10:00:00.000Z","creadaPor":"enf","creada":"2026-11-21T10:00:00Z","estudios":[\(estudio)]}
+            """.utf8))
+        }
+        let recortado = #"{"id":"e-3","pacienteId":"p-prueba-003","tipo":"papanicolaou","fecha":"2026-11-21","registradoPor":"enf","etapa":"interpretado"}"#
+        let completo = #"{"id":"e-3","pacienteId":"p-prueba-003","tipo":"papanicolaou","fecha":"2026-11-21","registradoPor":"enf","etapa":"interpretado","resultado":"anormal","clasificacion":"Bethesda: HSIL","conducta":"referencia","nota":"colposcopia"}"#
+        let ctx = try nuevoContexto()
+        let sync = Sincronizador(contexto: ctx, api: caida, vigilarRed: false)
+
+        try sync.importar([dto(recortado)])
+        let e = try XCTUnwrap(ctx.fetch(FetchDescriptor<Estudio>()).first)
+        XCTAssertTrue(e.resultadoSinBajar, "ya hay resultado, pero este teléfono no lo tiene: no debe leerse como pendiente")
+
+        try sync.importar([dto(completo)])
+        XCTAssertFalse(e.resultadoSinBajar)
+        try sync.importar([dto(recortado)])
+        XCTAssertEqual(e.resultado, .anormal)
+        XCTAssertEqual(e.clasificacion, "Bethesda: HSIL")
+        XCTAssertEqual(e.conducta, .referencia)
+        XCTAssertEqual(e.nota, "colposcopia")
+    }
+
     // A5: 3 altas sin servidor → se levanta → sincronizar → Valkey tiene 3 → repetir no duplica
     func testTresAltasSinSenalLuegoSincroniza() async throws {
         try XCTSkipIf(ProcessInfo.processInfo.environment["API_PRUEBAS"] == nil, "sin API_PRUEBAS")
