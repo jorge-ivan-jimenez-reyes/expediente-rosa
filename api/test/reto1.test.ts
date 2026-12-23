@@ -4,7 +4,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { aceptar, atender, comoRol } from './ayuda';
 
-process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_RETO1 ?? 'redis://localhost:6379/14';
+process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_RETO1 ?? new URL('/14', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
 
 const { default: raiz, valkey, cerrar } = await import('../src/index');

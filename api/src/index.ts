@@ -1192,9 +1192,9 @@ app.post('/sync', solo(...BRIGADA), async (c) => {
 // para poder reconocerlas sin señal.
 app.get('/pacientes', solo(...BRIGADA), etag(), async (c) => {
   const comunidad = c.req.query('comunidad')?.trim();
-  // Todas las comunidades de un golpe, solo coordinación: un teléfono de brigada baja la de su jornada.
-  if (!comunidad && c.get('cuenta').rol !== 'coordinacion') return c.json({ error: 'Elige una comunidad para bajar a sus pacientes.' }, 400);
-  const ids = comunidad ? await valkey.smembers(K.comunidad(comunidad)) : await valkey.smembers(K.todas);
+  // Todas de un golpe, nadie: con 60,000 son 75 MB y tumban la API. Las cifras del panel salen de /resumen.
+  if (!comunidad) return c.json({ error: 'Elige una comunidad para bajar a sus pacientes.' }, 400);
+  const ids = await valkey.smembers(K.comunidad(comunidad));
   const pacientes = [];
   for (const lote of enLotes(ids)) for (const p of await leerFichas(lote)) pacientes.push(ver(c, 'paciente', p));
   return c.json(pacientes);
@@ -1239,10 +1239,10 @@ app.post('/duplicados/resolver', solo(...COORD), async (c) => {
   const { a, b, decision, versiones } = body.data;
   if (a === b) return c.json({ error: 'Elige dos fichas distintas.' }, 400);
   const estado = decision === 'separar' ? await separar(a, b, firma(c), versiones) : await unir(a, b, firma(c), versiones);
-  if (estado === 'cambio') return c.json({ error: 'Una de las dos fichas cambió desde que la viste. Revísalas otra vez.' }, 409);
+  if (estado === 'cambio') return c.json({ error: 'Una de las dos fichas cambió desde que la viste. Revísalas otra vez.', motivo: estado }, 409);
   if (estado === 'no-existe') return c.json({ error: 'No encontramos una de las dos fichas.' }, 404);
-  if (estado === 'ya-unida') return c.json({ error: 'Una de las dos fichas ya se había unido.' }, 409);
-  if (estado === 'distintas') return c.json({ error: 'Alguien ya marcó estas dos fichas como distintas.' }, 409);
+  if (estado === 'ya-unida') return c.json({ error: 'Una de las dos fichas ya se había unido.', motivo: estado }, 409);
+  if (estado === 'distintas') return c.json({ error: 'Alguien ya marcó estas dos fichas como distintas.', motivo: estado }, 409);
   return c.json({ ok: true });
 });
 

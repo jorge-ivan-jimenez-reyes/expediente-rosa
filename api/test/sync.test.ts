@@ -148,9 +148,9 @@ describe('tablero en vivo (C2)', () => {
   });
 
   it('manda por SSE el estado y después cada alta en cuanto llega', async () => {
-    const c = 'Pantepec';
+    const c = `Pantepec ${randomUUID()}`; // los avisos no distinguen bases: otra suite podría estar usando la misma
     const ctrl = new AbortController();
-    const r = await app.request(`/api/jornada/${c}/en-vivo`, { signal: ctrl.signal });
+    const r = await app.request(`/api/jornada/${encodeURIComponent(c)}/en-vivo`, { signal: ctrl.signal });
     expect(r.headers.get('content-type')).toContain('text/event-stream');
     const lector = r.body!.getReader();
     const dec = new TextDecoder();
@@ -168,7 +168,7 @@ describe('tablero en vivo (C2)', () => {
     await sync([alta(p)]);
     await leerHasta(/event: alta[\s\S]*\n\n/);
     const datos = JSON.parse(texto.split('event: alta')[1].match(/data: (.*)/)![1]);
-    expect(datos).toMatchObject({ tipo: 'alta', pacienteId: p.id, conteo: { comunidad: 'pantepec', altas: 1 } });
+    expect(datos).toMatchObject({ tipo: 'alta', pacienteId: p.id, conteo: { comunidad: c.toLowerCase(), altas: 1 } });
     ctrl.abort();
     await lector.cancel().catch(() => {});
   });

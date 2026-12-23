@@ -1193,6 +1193,17 @@ describe('segunda revisión independiente', () => {
     } finally { conLlave(); dicho.mockRestore(); }
   });
 
+  it('cuando no se puede unir, dice por qué', async () => {
+    const a = rosa(), b = ana(), c = paciente({ nombre: 'Celia', apellidoPaterno: 'Nava' });
+    await v1(alta(a), alta(b), alta(c));
+    const resolver = async (x: any, y: any, decision: string, versiones?: object) => { const r = await post(coord, '/api/duplicados/resolver', { a: x.id, b: y.id, decision, versiones }); return [r.status, ((await r.json()) as any).motivo]; };
+    expect(await resolver(a, b, 'unir', { a: 1, b: 9 })).toEqual([409, 'cambio']);
+    expect(await resolver(a, c, 'separar')).toEqual([200, undefined]);
+    expect(await resolver(a, c, 'unir')).toEqual([409, 'distintas']);
+    expect(await resolver(a, b, 'unir', { a: 1, b: 1 })).toEqual([200, undefined]);
+    expect(await resolver(a, b, 'separar')).toEqual([409, 'ya-unida']);
+  });
+
   it('un toque no es una firma', async () => {
     const p = rosa(), firma = (...trazos: number[][][]) => con(consentimiento(p.id, { firma: { metodo: 'dedo', trazos } }));
     await v1(alta(p));
