@@ -8,7 +8,7 @@ import { comoRol } from './ayuda';
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379/15';
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
 
-const { default: raiz, valkey, cerrar, DIAS_SEGUIMIENTO } = await import('../src/index');
+const { default: raiz, valkey, cerrar } = await import('../src/index');
 const app = comoRol(raiz, valkey, 'coordinacion');
 
 const DIA = 24 * 60 * 60 * 1000;
@@ -102,7 +102,7 @@ describe('seguimiento de anormales (C1)', () => {
     expect(lista.map((s: any) => s.estudioId)).toEqual([viejo.id, nuevo.id]);
     expect(lista[0]).toMatchObject({ vencido: true, tipo: 'papanicolaou', paciente: { id: p.id, folio: p.folio } });
     expect(lista[1].vencido).toBe(false);
-    expect(Date.parse(lista[1].fechaLimite) - Date.parse(nuevo.fecha)).toBe(DIAS_SEGUIMIENTO * DIA);
+    expect(Date.parse(lista[1].fechaLimite) - Date.parse(nuevo.fecha)).toBe(15 * DIA);
 
     expect((await post(`/api/seguimiento/${viejo.id}/atendido`)).status).toBe(200);
     expect((await get('/api/seguimiento?comunidad=huehuetla')).map((s: any) => s.estudioId)).toEqual([nuevo.id]);

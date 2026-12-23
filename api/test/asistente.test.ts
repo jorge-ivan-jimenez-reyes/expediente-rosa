@@ -3,7 +3,7 @@
 // temporal, que solo existe en las pruebas que lo escriben.
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { armar, interpretar, revisar, usarModelo, LIMITE_CONTEXTO, type Fuente } from '../src/asistente';
@@ -19,7 +19,7 @@ delete process.env.ASISTENTE_MODELO;
 // Un binario que sí existe, deja marca al correr y contesta lo que se le diga.
 function binarioFalso(respuesta: string) {
   writeFileSync(join(TMP, 'salida.json'), JSON.stringify({ respuesta }));
-  writeFileSync(BIN, `#!/bin/sh\ncat > /dev/null\ntouch '${MARCA}'\ncat '${join(TMP, 'salida.json')}'\n`, { mode: 0o755 });
+  writeFileSync(BIN, `#!/bin/sh\ncat > '${MARCA}'\ncat '${join(TMP, 'salida.json')}'\n`, { mode: 0o755 });
 }
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -395,7 +395,7 @@ describe('POST /api/asistente', async () => {
     vi.stubEnv('ASISTENTE_MODELO', '1');
     binarioFalso('Hay 1 paciente con BI-RADS 4: T-001.');
     const d = await (await preguntar({ pregunta: PREGUNTA, autor: 'Ana (coordinación)' })).json() as any;
-    expect(existsSync(MARCA)).toBe(true);
+    expect(JSON.parse(readFileSync(MARCA, 'utf8')).organizacion).toBe('Fundación Ejemplo'); // el binario no trae escrita ninguna
     expect(Object.keys(d).sort()).toEqual(['datosUsados', 'motor', 'ms', 'respuesta']);
     expect(d).toMatchObject({ motor: 'apple', respuesta: 'Hay 1 paciente con BI-RADS 4: T-001.', ms: expect.any(Number) });
   });

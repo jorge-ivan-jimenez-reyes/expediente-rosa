@@ -18,12 +18,12 @@ import { ajustarEstudio, conEtapa, etapaDe, type TEstudio, type TEstudioGuardado
 import { estaPendiente, vista } from './vista';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
 import { clave, claveComunidad } from './texto';
-import { leerOrganizacion } from './organizacion';
-import { decidirSeguimiento, estaIncompleto, type Seguimiento } from './reglas';
+import { leerOrganizacion, pendientesDe, publica } from './organizacion';
+import { decidirSeguimiento, estaIncompleto, limiteDe, type Seguimiento } from './reglas';
 import { cifrar, descifrar, sePuedeDescifrar, cifradoActivo, huellaDe } from './cifrado';
 import { guardarVector, camposVector, hayModuloSearch, crearIndice, indiceListo, knn, llaveVector } from './busqueda';
 import { armar, revisar, usarModelo, type Fuente, type BitacoraA } from './asistente';
-import { entrar, salir, cuentaDeToken, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
+import { entrar, salir, cuentaDeToken, leerCuenta, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
 
 // Antes de abrir la conexión: con una configuración insegura el proceso no llega a escuchar.
 const problemas = problemasDeConfig(process.env);
@@ -32,6 +32,8 @@ if (problemas.length) {
   console.error('[config] la API no arranca en producción con esta configuración. Ver docs/despliegue.md.');
   process.exit(1);
 }
+
+export const ORGANIZACION = leerOrganizacion();
 
 export const valkey = new Valkey(process.env.VALKEY_URL ?? 'redis://localhost:6379');
 
@@ -81,7 +83,6 @@ const K = {
   jornadas: 'jornadas',
 };
 
-export const DIAS_SEGUIMIENTO = 15;
 const DIA_MS = 24 * 60 * 60 * 1000;
 const fechaMs = (f: string) => { const t = Date.parse(f); return Number.isNaN(t) ? Date.now() : t; };
 const chunk2 = (xs: string[]) => Array.from({ length: xs.length / 2 }, (_, i) => [xs[2 * i], xs[2 * i + 1]] as const);
@@ -174,11 +175,9 @@ async function escuchar(canal: string, fn: (msg: string) => void) {
 function comandosSeguimiento(e: TEstudio, regla: Seguimiento, desde = e.fecha): Comando[] {
   const parsed = Date.parse(desde);
   const base = Number.isNaN(parsed) ? Date.now() : parsed;
-  let limite = base + DIAS_SEGUIMIENTO * DIA_MS;
-  if (regla.plazo === '6-meses') { const d = new Date(base); d.setUTCMonth(d.getUTCMonth() + 6); limite = d.getTime(); }
   return [
     ['hset', K.segEstudio(e.id), 'estudioId', e.id, 'pacienteId', e.pacienteId, 'tipo', e.tipo, 'fecha', e.fecha, 'motivo', regla.motivo],
-    ['zadd', K.seguimiento, limite, e.id],
+    ['zadd', K.seguimiento, limiteDe(regla, base, ORGANIZACION.reglas.plazos), e.id],
   ];
 }
 const registrarSeguimiento = (...a: Parameters<typeof comandosSeguimiento>) => valkey.multi(comandosSeguimiento(...a)).exec();
@@ -674,21 +673,30 @@ const app = new Hono<Entorno>().basePath('/api');
 const PUBLICAS = new Set(['GET /api/salud', 'GET /api/organizacion', 'POST /api/sesion']);
 const COOKIE = 'sesion';
 
-/** De quién es la petición, o null. Único punto donde se decide la identidad: para usar otro proveedor se cambia esto. */
+/**
+ * De quién es un token. Es lo único que cambia con otro proveedor (OIDC: verificar la firma y pasar de
+ * `sub` a login). Solo dice el login: rol, nombre, cédula y si la cuenta sigue activa salen de la cuenta local.
+ */
+export const identidad: { loginDe(token: string): Promise<string | null> } = {
+  loginDe: async (token) => (await cuentaDeToken(valkey, token))?.login ?? null,
+};
+
+/** De quién es la petición, o null. */
 async function autenticar(c: Context<Entorno>): Promise<{ cuenta: Cuenta; token: string } | null> {
   const bearer = c.req.header('authorization')?.match(/^Bearer (.+)$/)?.[1];
   // El panel usa la cookie (EventSource no manda headers); la app de iPhone, el header.
   const token = bearer ?? getCookie(c, COOKIE);
-  const cuenta = token ? await cuentaDeToken(valkey, token) : null;
+  const login = token ? await identidad.loginDe(token) : null;
+  const cuenta = login ? await leerCuenta(valkey, login) : null;
   return token && cuenta ? { cuenta, token } : null;
 }
 
 app.use('*', async (c, next) => {
   if (PUBLICAS.has(`${c.req.method} ${c.req.path}`)) return next();
-  const identidad = await autenticar(c);
-  if (!identidad) return c.json({ error: 'Necesitas entrar de nuevo.' }, 401);
-  c.set('cuenta', identidad.cuenta);
-  c.set('token', identidad.token);
+  const actual = await autenticar(c);
+  if (!actual) return c.json({ error: 'Necesitas entrar de nuevo.' }, 401);
+  c.set('cuenta', actual.cuenta);
+  c.set('token', actual.token);
   await next();
 });
 
@@ -713,8 +721,7 @@ const firma = (c: { get: (k: 'cuenta') => Cuenta }) => ({ autor: quien(c), login
 /** Lo que esta cuenta puede ver de un dato (ver vista.ts). */
 const ver = (c: { get: (k: 'cuenta') => Cuenta }, clase: Parameters<typeof vista>[1], dato: object) => vista(c.get('cuenta').rol, clase, dato);
 
-const ORGANIZACION = leerOrganizacion();
-app.get('/organizacion', (c) => c.json(ORGANIZACION));
+app.get('/organizacion', (c) => c.json(publica(ORGANIZACION)));
 app.get('/salud', async (c) => c.json({ ok: true, valkey: await valkey.ping(), cifrado: cifradoActivo(), version: process.env.VERSION ?? 'desarrollo' }));
 
 const Entrar = z.object({ usuario: z.string().trim().min(1).max(80), contrasena: z.string().min(1).max(200) });
@@ -949,12 +956,12 @@ app.get('/jornada/:comunidad/en-vivo', solo(...BRIGADA), (c) => {
         despertar = null;
         if (!cola.length && abierto) await stream.writeSSE({ event: 'latido', data: '{}' });
       }
-      const identidad = abierto ? await autenticar(c) : null;
-      if (!identidad) break; // cerró el tablero, o le cerraron la sesión con él abierto
+      const actual = abierto ? await autenticar(c) : null;
+      if (!actual) break; // cerró el tablero, o le cerraron la sesión con él abierto
       if (cola.length && abierto) { // uno por vuelta: la sesión se revisa antes de cada mensaje
         const aviso = JSON.parse(cola.shift()!) as { tipo: string };
         // El rol se relee: si se lo cambiaron con el tablero abierto, manda el nuevo.
-        await stream.writeSSE({ event: aviso.tipo, data: JSON.stringify(vista(identidad.cuenta.rol, 'aviso', aviso)) });
+        await stream.writeSSE({ event: aviso.tipo, data: JSON.stringify(vista(actual.cuenta.rol, 'aviso', aviso)) });
       }
     }
     await soltar();
@@ -1539,7 +1546,7 @@ app.post('/asistente', solo(...COORD), async (c) => {
   if (!body.success) return c.json({ error: body.error.issues }, 400);
   const { pregunta, comunidad } = body.data;
   const a = armar(pregunta, await fuenteAsistente(), comunidad || undefined);
-  const r = await usarModelo(ASISTENTE_BIN, { pregunta, contexto: a.contexto });
+  const r = await usarModelo(ASISTENTE_BIN, { pregunta, contexto: a.contexto, organizacion: ORGANIZACION.nombreLegal ?? ORGANIZACION.nombre });
   let respuesta = a.sinModelo, motor: 'apple' | 'sin-modelo' = 'sin-modelo', motivo: string | undefined;
   if (r?.ok) {
     const rev = revisar(r.respuesta, a.sinModelo);
@@ -1579,6 +1586,8 @@ raiz.get('/panel', (c) => c.redirect('/panel/'));
 raiz.use('/panel/*', serveStatic({ root: PANEL_DIR, rewriteRequestPath: (p) => p.replace(/^\/panel/, '') }));
 
 if (process.env.NODE_ENV !== 'test') {
+  if (!process.env.ORGANIZACION) console.warn(`[organizacion] falta ORGANIZACION: se atiende como ${ORGANIZACION.nombre}, que es de ejemplo`);
+  for (const p of pendientesDe(ORGANIZACION)) console.warn(`[organizacion] NO USAR CON PACIENTES REALES: ${p}`);
   cifradoActivo(); // carga la llave al arrancar: avisa en el log si falta CLAVE_DATOS
   preparar().then((m) => console.log(`[busqueda] motor: ${m}`)).catch((e) => console.error('[preparar]', e));
   // Si el modelo está activado, lo precalienta en segundo plano: la primera respuesta en frío tarda ~20–30 s.

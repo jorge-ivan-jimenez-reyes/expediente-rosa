@@ -5,6 +5,7 @@
 #   scripts/demo-reset.sh --app    # servidor + app del simulador
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export ORGANIZACION=${ORGANIZACION:-eira} # la demo es con sus comunidades
 API=${API_URL:-http://localhost:8787/api}
 SIM=${SIM:-F7DE1147-312D-4C65-9299-567C648FB7A9}
 
@@ -13,18 +14,18 @@ docker compose exec -T valkey valkey-cli FLUSHDB >/dev/null
 
 echo "2/5 API: reiniciando"
 if [[ -n "$(docker compose ps -q --status running api)" ]]; then
-  docker compose restart api >/dev/null
+  docker compose up -d api >/dev/null && docker compose restart api >/dev/null
 else
   # Fuera de Docker la API necesita Valkey en localhost: docker-compose.dev.yml.
   pkill -f "tsx src/index.ts" 2>/dev/null || true
   sleep 1
   # Sin heredar stdin/stdout del script: si no, el script se queda esperando a la API.
-  (cd api && PORT=8787 nohup npx tsx src/index.ts </dev/null >/tmp/eira-api.log 2>&1 & disown) </dev/null >/dev/null 2>&1
+  (cd api && PORT=8787 nohup npx tsx src/index.ts </dev/null >/tmp/rosa-api.log 2>&1 & disown) </dev/null >/dev/null 2>&1
 fi
 for _ in $(seq 1 40); do curl -sf "$API/salud" >/dev/null && break; sleep 0.5; done
-curl -sf "$API/salud" >/dev/null || { echo "La API no respondió; revisa /tmp/eira-api.log"; exit 1; }
+curl -sf "$API/salud" >/dev/null || { echo "La API no respondió; revisa /tmp/rosa-api.log"; exit 1; }
 
-echo "3/5 Cuentas de la demo (contraseña demo-eira-2026) y pacientes ficticias"
+echo "3/5 Cuentas de la demo (contraseña demo-rosa-2026) y pacientes ficticias"
 if [[ -n "$(docker compose ps -q --status running api)" ]]; then
   docker compose exec -T api pnpm -s usuario demo >/dev/null # Valkey solo se ve desde el contenedor
 else
@@ -50,6 +51,6 @@ else
   echo "5/5 (app sin tocar; usa --app para reinstalarla)"
 fi
 
-TOKEN=$(curl -sf -X POST -H 'content-type: application/json' -d '{"usuario":"coordinacion","contrasena":"demo-eira-2026"}' "$API/sesion" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
+TOKEN=$(curl -sf -X POST -H 'content-type: application/json' -d '{"usuario":"coordinacion","contrasena":"demo-rosa-2026"}' "$API/sesion" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
 curl -s -H "authorization: Bearer $TOKEN" "$API/resumen" | python3 -c "import json,sys;d=json.load(sys.stdin);print('Listo:',d['personasUnicas'],'personas,',d['estudios']['total'],'estudios,',d['pendientesPatologia'],'papanicolaous en laboratorio')"
 curl -s -H "authorization: Bearer $TOKEN" "$API/jornadas" | python3 -c "import json,sys;[print('  jornada',j['fecha'],j['comunidad'],'·',j['pacientesPrevias'],'pacientes') for j in json.load(sys.stdin)]"

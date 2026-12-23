@@ -11,7 +11,7 @@ final class SyncTests: XCTestCase {
 
     /// La API local pide sesión: entra con la cuenta de la demo (`pnpm usuario demo`).
     private func entrarAlReal() async throws {
-        let e = try await real.entrar(usuario: "coordinacion", contrasena: "demo-eira-2026")
+        let e = try await real.entrar(usuario: "coordinacion", contrasena: "demo-rosa-2026")
         let token = e.token
         real.token = { token }
     }
