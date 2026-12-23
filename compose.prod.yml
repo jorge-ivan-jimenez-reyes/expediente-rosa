@@ -70,6 +70,16 @@ services:
     restart: unless-stopped
     logging: *logs
 
+  # Lo usan scripts/respaldar.sh y scripts/restaurar.sh; no se queda corriendo.
+  age:
+    profiles: [respaldo]
+    image: expediente-rosa-age:1.4.0
+    build: ./despliegue/age
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
 networks:
   interna: { internal: true }
   salida:
