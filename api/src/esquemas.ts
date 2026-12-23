@@ -90,7 +90,8 @@ const conAlgunCampo = <T extends z.ZodObject>(campos: T) => campos
   .refine((o) => o.edadEn === undefined || o.edad !== undefined, { path: ['edadEn'], error: 'edadEn va con edad' })
   .meta({ anyOf: Object.keys(campos.shape).map((campo) => ({ required: [campo] })), dependentRequired: { edadEn: ['edad'] } });
 export const CamposEditables = conAlgunCampo(Editables);
-const Visto = z.strictObject(Object.fromEntries(Object.entries(Editables.shape).map(([k, v]) => [k, v.nullable()])) as { [K in keyof typeof Editables.shape]: z.ZodNullable<(typeof Editables.shape)[K]> });
+// Solo se compara: aquí no se exige que valga. Lo que se veía pudo ser justo el error que se corrige.
+const Visto = z.strictObject(Object.fromEntries(Object.keys(Editables.shape).map((k) => [k, (k === 'edad' ? z.number() : z.string()).nullable().optional()])));
 export const Actualizacion = z.object({
   pacienteId: z.string().min(1),
   campos: CamposEditables,
