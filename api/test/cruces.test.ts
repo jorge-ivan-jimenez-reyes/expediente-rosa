@@ -321,17 +321,16 @@ describe('arranque', () => {
 });
 
 describe('datos rotos', () => {
-  it.each([['se perdió la firma', 'del'], ['perdió el trazo', 'hdel']] as const)('si %s, no dice que está guardada', async (_, como) => {
-    const p = paciente({ nombre: 'Eva', apellidoPaterno: 'Ruiz' }), c = consentimiento(p.id);
-    await sync(alta(p), con(c));
+  it.each([['se perdió la firma', 'del'], ['perdió el trazo', 'hdel'], ['el trazo quedó vacío', 'vacio']] as const)('si %s, no dice que está guardada', async (_, como) => {
+    const p = paciente({ nombre: 'Eva', apellidoPaterno: 'Ruiz' }), c = consentimiento(p.id), firmado = con(c);
+    await sync(alta(p), firmado);
     const vistas = async () => [(await get('/api/pacientes?comunidad=Tuxpan'))[0].firmaGuardada, (await get(`/api/pacientes/${p.id}`)).firmaGuardada];
     expect(await vistas()).toEqual([true, true]);
-    if (como === 'del') await otro.del(`consentimiento:${c.id}`); else await otro.hdel(`consentimiento:${c.id}`, 'firma');
+    if (como === 'del') await otro.del(`consentimiento:${c.id}`); else if (como === 'vacio') await otro.hset(`consentimiento:${c.id}`, 'firma', ''); else await otro.hdel(`consentimiento:${c.id}`, 'firma');
     expect(await vistas()).toEqual([false, false]);
     expect((await get(`/api/pacientes/${p.id}/consentimientos`)).map((x: any) => x.firma)).toEqual(como === 'del' ? [] : [null]);
     // El teléfono la vuelve a mandar: `repetido` le deja borrar su copia, así que aquí tiene que quedar.
-    const antes = (await sync(con(c))).resultados[0].estado;
-    expect(antes).toBe('repetido');
+    expect((await sync(firmado)).resultados[0].estado).toBe('repetido');
     expect(await vistas()).toEqual([true, true]);
     expect(await get(`/api/pacientes/${p.id}/consentimientos`)).toMatchObject([{ id: c.id, pacienteId: p.id, firma: c.firma, aceptado: c.aceptado }]);
   });

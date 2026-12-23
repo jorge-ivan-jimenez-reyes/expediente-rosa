@@ -90,10 +90,13 @@ const conAlgunCampo = <T extends z.ZodObject>(campos: T) => campos
   .refine((o) => o.edadEn === undefined || o.edad !== undefined, { path: ['edadEn'], error: 'edadEn va con edad' })
   .meta({ anyOf: Object.keys(campos.shape).map((campo) => ({ required: [campo] })), dependentRequired: { edadEn: ['edad'] } });
 export const CamposEditables = conAlgunCampo(Editables);
+const Visto = z.strictObject(Object.fromEntries(Object.entries(Editables.shape).map(([k, v]) => [k, v.nullable()])) as { [K in keyof typeof Editables.shape]: z.ZodNullable<(typeof Editables.shape)[K]> });
 export const Actualizacion = z.object({
   pacienteId: z.string().min(1),
   campos: CamposEditables,
   versionBase: z.number().int().min(1),
+  // Lo que decía el teléfono en esos campos antes de corregir. Tras restaurar un respaldo, la misma versión puede ser otra historia.
+  visto: Visto.optional(),
   autor: z.string(),
 });
 export const Evento = z.discriminatedUnion('tipo', [
