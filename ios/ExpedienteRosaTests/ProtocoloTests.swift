@@ -676,7 +676,7 @@ final class ProtocoloTests: XCTestCase {
         XCTAssertNil(FirmaCapturada(PKDrawing(), lienzo: lienzo, metodo: .dedo))
         XCTAssertNil(FirmaCapturada(PKDrawing(strokes: [trazo([CGPoint(x: 10, y: 10)])]), lienzo: lienzo, metodo: .dedo), "un punto")
         let raya = trazo([CGPoint(x: 10, y: 10), CGPoint(x: 90, y: 20)])
-        XCTAssertNil(FirmaCapturada(PKDrawing(strokes: Array(repeating: raya, count: 201)), lienzo: lienzo, metodo: .dedo))
+        XCTAssertNil(FirmaCapturada(PKDrawing(strokes: Array(repeating: trazo([CGPoint(x: 10, y: 10)]), count: 201)), lienzo: lienzo, metodo: .dedo), "muchos puntos")
         XCTAssertNotNil(FirmaCapturada(PKDrawing(strokes: Array(repeating: raya, count: 200)), lienzo: lienzo, metodo: .dedo))
     }
 

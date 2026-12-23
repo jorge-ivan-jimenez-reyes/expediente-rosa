@@ -20,7 +20,7 @@ struct FirmaCapturada: Sendable, Equatable {
 }
 
 extension FirmaCapturada {
-    /// nil si todavía no hay firma (nada, o solo puntos) o si pasa de 200 trazos.
+    /// nil si todavía no hay firma (nada, o solo puntos).
     init?(_ dibujo: PKDrawing, lienzo: CGSize, metodo: Metodo) {
         let curvas = dibujo.strokes.map { trazo in
             // El último punto va aparte: la interpolación puede quedarse un paso antes.
@@ -37,8 +37,8 @@ extension FirmaCapturada {
     /// Si un trazo se salió del lienzo, el cuadro crece hasta incluirlo: recortarlo la cambiaría.
     /// Al final quita puntos que casi no se notan, y más solo si hace falta para caber en el límite.
     static func normalizar(_ curvas: [[CGPoint]], lienzo: CGSize) -> [[[Double]]]? {
-        let curvas = curvas.filter { !$0.isEmpty }
-        guard !curvas.isEmpty, curvas.count <= maxTrazos else { return nil }
+        let curvas = losMasLargos(curvas.filter { !$0.isEmpty })
+        guard !curvas.isEmpty else { return nil }
         var cuadro = CGRect(origin: .zero, size: lienzo)
         for p in curvas.joined() { cuadro = cuadro.union(CGRect(origin: p, size: .zero)) }
         let lado = max(cuadro.width, cuadro.height)
@@ -58,6 +58,15 @@ extension FirmaCapturada {
                 if r.last != q { r.append(q) }
             }
         }
+    }
+
+    /// El contrato acepta 200 trazos. Si hay más se quitan los más cortos, que son toques sueltos, en vez de pedir
+    /// otra firma. El dibujo completo sigue en el teléfono.
+    private static func losMasLargos(_ curvas: [[CGPoint]]) -> [[CGPoint]] {
+        guard curvas.count > maxTrazos else { return curvas }
+        let largo = curvas.map { c in zip(c, c.dropFirst()).reduce(0.0) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) } }
+        let quedan = Set(curvas.indices.sorted { (largo[$0], $1) > (largo[$1], $0) }.prefix(maxTrazos))
+        return curvas.indices.filter(quedan.contains).map { curvas[$0] }
     }
 
     private static func redondo(_ v: CGFloat) -> Double { min(1, max(0, (Double(v) * 10_000).rounded() / 10_000)) }
