@@ -1049,16 +1049,17 @@
   // BI-RADS 0: falta otra imagen. No lleva plazo porque nadie del equipo médico lo ha definido.
   async function listaIncompletos(caja, comunidad) {
     const r = await pedir(conQuery('/api/seguimiento/incompletos', { comunidad }));
-    const titulo = h('div', { class: 'panel-cabeza' }, h('h2', { class: 'panel-titulo', id: 't-incompletos' }, 'Estudios incompletos'), h('p', {}, 'BI-RADS 0 sin otra imagen después. Todavía no tienen fecha límite.'));
+    const titulo = h('div', { class: 'panel-cabeza' }, h('h2', { class: 'panel-titulo', id: 't-incompletos' }, 'Estudios incompletos'), h('p', {}, 'Todavía no tienen fecha límite.'));
     caja.hidden = false;
     if (!r.ok) { caja.replaceChildren(titulo, h('p', { class: 'error' }, `No se pudieron leer los estudios incompletos (${porque(r)}).`)); return; }
     const filas = r.datos || [];
     if (!filas.length) { caja.hidden = true; return; }
     caja.replaceChildren(titulo, h('div', { class: 'tabla-caja' }, h('table', {},
-      h('thead', {}, h('tr', {}, ['Paciente', 'Comunidad', 'Estudio', 'Fecha'].map((t) => h('th', { scope: 'col' }, t)))),
+      h('thead', {}, h('tr', {}, ['Paciente', 'Comunidad', 'Estudio', 'Por qué', 'Fecha'].map((t) => h('th', { scope: 'col' }, t)))),
       h('tbody', {}, filas.map((f) => h('tr', {},
         h('td', {}, h('div', { class: 'persona' }, h('b', {}, nombreCompleto(f.paciente)), h('small', { class: 'mono' }, f.paciente.folio))),
-        h('td', {}, f.paciente.comunidad), h('td', {}, TIPO_ESTUDIO[f.tipo] || f.tipo), h('td', {}, fechaCorta(f.fecha))))))));
+        h('td', {}, f.paciente.comunidad), h('td', {}, TIPO_ESTUDIO[f.tipo] || f.tipo),
+        h('td', {}, f.motivo === 'por-confirmar' ? 'Llegó como anormal y patología no lo ha leído' : 'BI-RADS 0 sin otra imagen después'), h('td', {}, fechaCorta(f.fecha))))))));
   }
   function vistaSeguimientoVacia(cuerpo) {
     cuerpo.replaceChildren(vacioConMascota('Todas avisadas', 'Cuando patología marque un resultado anormal, la paciente aparece aquí con su fecha límite.'));

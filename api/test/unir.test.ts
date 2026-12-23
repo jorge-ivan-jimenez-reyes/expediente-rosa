@@ -460,6 +460,29 @@ describe('cola de duplicados al unir', () => {
     expect(await foto()).toEqual(hecha);
   });
 
+  it('una unión que llega tarde no pisa un «separar», y al revés', async () => {
+    await sync(alta(a), alta(b), alta(c));
+    expect(await separar(a, b)).toBe(200);
+    const separadas = await foto();
+    expect(await unir(a, b)).toBe(409);
+    expect(await unir(b, a)).toBe(409);
+    expect(await foto()).toEqual(separadas);
+    expect(await unir(a, c)).toBe(200);
+    const unidas = await foto();
+    expect(await separar(a, c)).toBe(409);
+    expect(await foto()).toEqual(unidas);
+    expect(await separar(a, b)).toBe(200); // reenviar lo que ya estaba hecho no cambia nada
+    expect(await foto()).toEqual(unidas);
+  });
+
+  it('si el par sigue en la cola, coordinación lo puede unir aunque la marca de distintas venga de otra ficha', async () => {
+    await sync(alta(a), alta(b), alta(c));
+    expect(await separar(b, c)).toBe(200);
+    expect(await unir(a, b)).toBe(200); // a hereda «distinta de c», y el par a con c sigue pendiente
+    expect(await cola()).toEqual([llavePar(a, c)]);
+    expect(await unir(a, c)).toBe(200);
+  });
+
   it('separar limpia un par viejo de fichas que ya no están', async () => {
     const [x, y] = [{ id: 'perdida-1' }, { id: 'perdida-2' }];
     await otro.zadd('duplicados', 0.9, llavePar(x, y));

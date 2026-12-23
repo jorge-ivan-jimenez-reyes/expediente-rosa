@@ -253,6 +253,8 @@ describe('protocolo 1', () => {
     const e = est(b.id);
     expect((await sync(e)).resultados).toEqual([{ llave: e.llave, estado: 'aplicado', redirigidoA: a.id }]);
     expect((await sync(e)).resultados).toEqual([{ llave: e.llave, estado: 'repetido', redirigidoA: a.id }]);
+    const otraVez = alta(b);
+    expect((await sync(otraVez)).resultados).toEqual([{ llave: otraVez.llave, estado: 'repetido', redirigidoA: a.id }]);
   });
 
   it('si uno falla por dentro, los demás entran y ese se puede reintentar', async () => {
