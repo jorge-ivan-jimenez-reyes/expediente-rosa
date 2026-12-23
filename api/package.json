@@ -18,7 +18,8 @@
     "caidas": "tsx scripts/caidas.ts",
     "carga:generar": "tsx scripts/generar.ts",
     "carga:medir": "tsx scripts/medir.ts",
-    "carga:memoria": "tsx scripts/memoria.ts"
+    "carga:memoria": "tsx scripts/memoria.ts",
+    "carga:completa": "tsx scripts/completa.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",
