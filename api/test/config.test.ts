@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { randomBytes } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
 import { problemasDeConfig } from '../src/config';
 
 const buena = {
@@ -31,4 +32,18 @@ describe('configuración de producción', () => {
   it('no repite el valor en el mensaje', () => {
     expect(problemasDeConfig({ ...buena, VALKEY_URL: 'redis://api:secreta@valkey:6379' }).join()).not.toContain('secreta');
   });
+});
+
+it('cada suite que borra su base tiene una para ella sola, contando la de búsqueda del CI', () => {
+  const leer = (ruta: string) => readFileSync(new URL(ruta, import.meta.url), 'utf8');
+  const usos = readdirSync(new URL('.', import.meta.url)).filter((f) => f.endsWith('.test.ts')).flatMap((f) => {
+    const t = leer(f);
+    if (f === 'busqueda.test.ts' || !/\.flushdb\(/.test(t)) return [];
+    const bases = [...t.matchAll(/new URL\('\/(\d+)'|localhost:6379\/(\d+)/g)].map((m) => m[1] ?? m[2]);
+    expect(bases, f).not.toEqual([]);
+    return [...new Set(bases)].map((base) => `${base} ${f}`);
+  });
+  usos.push(`${/VALKEY_BUNDLE_URL: \S+\/(\d+)/.exec(leer('../../.github/workflows/api.yml'))![1]} búsqueda`);
+  const bases = usos.map((u) => u.split(' ')[0]);
+  expect(new Set(bases).size, usos.sort().join(', ')).toBe(bases.length);
 });
