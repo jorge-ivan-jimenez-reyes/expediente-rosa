@@ -67,10 +67,11 @@ jobs:
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           sdk=$ANDROID_HOME/cmdline-tools/latest/bin
           yes | $sdk/sdkmanager --install emulator platform-tools "$IMAGEN" > /dev/null
+          export ANDROID_AVD_HOME=$HOME/.android/avd; mkdir -p $ANDROID_AVD_HOME # avdmanager y el emulador no buscan en la misma carpeta
           echo no | $sdk/avdmanager create avd -n prueba -k "$IMAGEN"
           nohup $ANDROID_HOME/emulator/emulator -avd prueba -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulador.log 2>&1 &
-          timeout 600 $ANDROID_HOME/platform-tools/adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          timeout 400 $ANDROID_HOME/platform-tools/adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
       - name: Camino real
         run: API=http://10.0.2.2:8787/api USUARIO=enfermera CONTRASENA=demo-rosa-2026 android/probar-emulador.sh
       - if: failure()
-        run: tail -30 emulador.log; docker compose logs --tail 40 api; $ANDROID_HOME/platform-tools/adb logcat -d -t 200 '*:E'
+        run: tail -30 emulador.log; docker compose logs --tail 40 api; timeout 30 $ANDROID_HOME/platform-tools/adb logcat -d -t 200 '*:E'
