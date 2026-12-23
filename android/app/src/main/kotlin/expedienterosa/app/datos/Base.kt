@@ -94,7 +94,7 @@ interface Tablas {
     @Query("SELECT * FROM estudio WHERE pacienteId IN (:pacientes) ORDER BY fecha DESC") fun verEstudios(pacientes: List<String>): Flow<List<FilaEstudio>>
     @Query("SELECT * FROM visita WHERE pacienteId IN (:pacientes) ORDER BY fecha DESC") fun verVisitas(pacientes: List<String>): Flow<List<FilaVisita>>
     /** Sin el JSON: la firma pesa y la pantalla no la usa. */
-    @Query("SELECT llave, tipo, pacienteId, creado, estado, motivo, reintentable, conflictoId FROM evento WHERE estado != 'CONFIRMADO' OR conflictoId IS NOT NULL ORDER BY orden")
+    @Query("SELECT llave, tipo, pacienteId, creado, estado, motivo, reintentable, conflictoId, cuenta FROM evento WHERE estado != 'CONFIRMADO' OR conflictoId IS NOT NULL ORDER BY orden")
     fun verCola(): Flow<List<EnCola>>
     @Query("SELECT * FROM ajuste") fun verAjustes(): Flow<List<FilaAjuste>>
 }
@@ -102,11 +102,15 @@ interface Tablas {
 /** Un registro que falta mandar, que no se pudo mandar o que espera a coordinación. */
 data class EnCola(
     val llave: String, val tipo: String, val pacienteId: String, val creado: Long, val estado: EstadoEvento,
-    val motivo: String?, val reintentable: Boolean, val conflictoId: String?,
+    val motivo: String?, val reintentable: Boolean, val conflictoId: String?, val cuenta: String?,
 ) {
     val falta get() = estado != EstadoEvento.CONFIRMADO
     /** El servidor ya la vio, o el teléfono no la puede leer, y no va a entrar sola. */
     val rechazada get() = falta && motivo != null
+    /** Un alta que hay que corregir a mano. */
+    val altaMala get() = tipo == "alta" && rechazada && !reintentable
+    /** Solo la corrige la cuenta que la capturó. De lo guardado por la primera versión no se sabe cuál fue. */
+    fun esDeOtra(login: String?) = altaMala && cuenta != null && cuenta != login
 }
 
 @Database(entities = [FilaFicha::class, FilaEstudio::class, FilaVisita::class, FilaEvento::class, FilaAjuste::class], version = 2)

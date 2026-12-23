@@ -400,7 +400,23 @@ class PantallasTest {
         ver("Rosa Rechazada · Alta")
         ver("El servidor no aceptó el dato «nombre»")
         captura("12-rechazado")
+        tocar("Buscar")
+        fun verla() { esperar("Rechazada, Rosa"); c.onNode(hasText("Rechazada, Rosa") and hasClickAction()).performScrollTo().performClick(); esperar("Sin mandar") }
+        campo("Comunidad").performScrollTo().performTextReplacement("San Ficticio")
+        verla()
+        boton("Editar datos").assertExists()
+        // Otra cuenta la ve y sabe de quién es, pero no la corrige.
+        pantalla.close()
+        runBlocking { app.telefono.salir(); app.telefono.entrar("enfermeria-2", "x") }
+        entrarYa()
+        campo("Comunidad").performScrollTo().performTextReplacement("San Ficticio")
+        verla()
+        ver("La capturó Persona Ficticia de Enfermeria y solo se corrige con su cuenta.")
+        c.onNodeWithText("Editar datos").assertDoesNotExist()
+        captura("21-alta-de-otra-cuenta")
     }
+
+    private fun entrarYa() { abrir(); esperar("Apellido paterno") }
 
     private fun respuestaQueRechaza(cuerpo: String): String {
         val eventos = JsonContrato.parseToJsonElement(cuerpo).jsonObject["eventos"] as kotlinx.serialization.json.JsonArray

@@ -128,27 +128,45 @@ class AlmacenRoomTest {
         assertEquals(Triple("k", null, true), Triple(e.llave, e.cuenta, e.enviado)) // no se sabe si salió: no se toca
     }
 
-    @Test fun `un alta que ya estaba rechazada en la versión anterior se arregla sin esperar otro rechazo`() = enFondo {
-        val p = expedienterosa.nucleo.Paciente(
-            id = "p", folio = "ER-ABC234", nombre = "Rosa", apellidoPaterno = "Ficticia", edad = 52, edadEn = "2026-12-20", comunidad = "C",
-            consentimiento = "2026-12-20T10:00:00-06:00", creadaPor = "Ana", creada = "2026-12-20T10:00:00-06:00",
-        )
-        baseVieja("rechazada.db") { db ->
-            db.execSQL("INSERT INTO ficha (id, folio, nombre, apellidoPaterno, edad, edadEn, comunidad, consentimiento, creadaPor, creada, version, firmaGuardada) VALUES ('p','ER-ABC234','Rosa','Ficticia',52,'2026-12-20','C','2026-12-20T10:00:00-06:00','Ana','2026-12-20T10:00:00-06:00',1,0)")
-            fun evento(llave: String, tipo: String, estado: String, motivo: String?, reintentable: Int) = db.execSQL(
-                "INSERT INTO evento (llave, json, tipo, pacienteId, creado, estado, motivo, reintentable) VALUES (?, ?, ?, 'p', 1, ?, ?, ?)",
-                arrayOf<Any?>(llave, JsonContrato.encodeToString<expedienterosa.nucleo.Evento>(expedienterosa.nucleo.Evento.DeAlta(llave, p)), tipo, estado, motivo, reintentable),
+    /** Rosa con el alta rechazada y el consentimiento esperándola, como los dejaba la versión 1. */
+    private fun rechazadaEnLaVersion1(nombreArchivo: String) {
+        // Los eventos son los que hace la captura de verdad.
+        val f = alta()
+        val (alta, consentimiento) = almacen.eventos(EstadoEvento.PENDIENTE)
+        val visita = captura.visita(f.id).let { almacen.eventos(EstadoEvento.PENDIENTE).last() }
+        val p = f.paciente
+        baseVieja(nombreArchivo) { db ->
+            db.execSQL(
+                "INSERT INTO ficha (id, folio, nombre, apellidoPaterno, edad, edadEn, comunidad, consentimiento, creadaPor, creada, version, firmaGuardada) VALUES (?,?,?,?,?,?,?,?,?,?,1,0)",
+                arrayOf<Any?>(p.id, p.folio, p.nombre, p.apellidoPaterno, p.edad, p.edadEn, p.comunidad, p.consentimiento, p.creadaPor, p.creada),
             )
-            evento("mala", "alta", "PENDIENTE", "dato-invalido:paciente.municipio", 0)
-            evento("incierta", "visita", "PENDIENTE", "error-interno", 1)
-            evento("sin-respuesta", "visita", "PENDIENTE", null, 0)
+            fun evento(e: EventoGuardado, motivo: String?, reintentable: Int) = db.execSQL(
+                "INSERT INTO evento (llave, json, tipo, pacienteId, registroId, creado, estado, motivo, reintentable) VALUES (?, ?, ?, ?, ?, 1, 'PENDIENTE', ?, ?)",
+                arrayOf<Any?>(e.llave, e.json, e.tipo, e.pacienteId, e.registroId, motivo, reintentable),
+            )
+            evento(alta, "dato-invalido:paciente.nombre", 0)
+            evento(consentimiento, "paciente-pendiente", 1)
+            evento(visita, "error-interno", 1)
         }
-        val antes = almacen.eventos(EstadoEvento.PENDIENTE).associate { it.llave to it.enviado }
-        assertEquals(mapOf("mala" to false, "incierta" to true, "sin-respuesta" to true), antes)
-        captura.corregir(almacen.ficha("p")!!, CamposEditables(municipio = "Municipio Ficticio"))
-        val cola = almacen.eventos(EstadoEvento.PENDIENTE)
-        assertEquals(listOf("alta", "visita", "visita"), cola.map { it.tipo }) // se arregló el alta misma
-        assertTrue(cola.first().json.contains("Municipio Ficticio"))
+    }
+    private fun leidos() = almacen.eventos(EstadoEvento.PENDIENTE).map { expedienterosa.nucleo.leerEvento(it.json)!! }
+
+    @Test fun `un alta que ya estaba rechazada en la versión anterior se arregla sin esperar otro rechazo`() = enFondo {
+        rechazadaEnLaVersion1("rechazada.db")
+        assertEquals(listOf("alta" to false, "consentimiento" to true, "visita" to true), almacen.eventos(EstadoEvento.PENDIENTE).map { it.tipo to it.enviado })
+        val antes = leidos().drop(1)
+        captura.corregir(almacen.fichas().single(), CamposEditables(municipio = "Municipio Ficticio"))
+        val alta = leidos().first() as expedienterosa.nucleo.Evento.DeAlta // se arregló el alta misma
+        assertEquals("Municipio Ficticio" to "Rocío Ficticia", alta.paciente.municipio to alta.paciente.creadaPor)
+        assertEquals(antes, leidos().drop(1)) // sigue siendo ella: su firma vale
+    }
+
+    @Test fun `al cambiar quién es, la firma que venía de la versión anterior no viaja`() = enFondo {
+        rechazadaEnLaVersion1("firma.db")
+        val nueva = Firma.de("dedo", listOf(listOf(0.3f to 0.3f, 0.9f to 0.9f)))
+        captura.corregir(almacen.fichas().single(), CamposEditables(nombre = "Rosalba"), nueva, ServidorFalso.ORGANIZACION)
+        assertEquals(listOf("alta", "consentimiento", "visita"), almacen.eventos(EstadoEvento.PENDIENTE).map { it.tipo })
+        assertEquals(nueva, (leidos()[1] as expedienterosa.nucleo.Evento.DeConsentimiento).consentimiento.firma)
     }
 
     @Test fun `una base dañada no se borra`() = enFondo {

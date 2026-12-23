@@ -117,13 +117,14 @@ fun ExpedientePantalla(
     val rol = contexto.rol
     // Un alta que el servidor no aceptó la arregla quien la capturó, sea del rol que sea: todavía no es una corrección.
     val noEsta = ficha?.id in contexto.noEstan
-    val altaMala = e.cola.any { it.tipo == "alta" && it.rechazada && !it.reintentable }
+    val altaMala = e.cola.firstOrNull { it.altaMala }
+    val corrige = if (altaMala == null) rol.corrigeDatos else !altaMala.esDeOtra(contexto.cuenta?.login)
     Scaffold(
         containerColor = rosa.fondo,
         snackbarHost = { SnackbarHost(avisos) }, // aquí y no en la raíz: así no tapa el botón de abajo
         topBar = {
             BarraDetalle("Expediente", atras) {
-                if (ficha != null && !noEsta && (rol.corrigeDatos || altaMala)) TextButton({ editar(ficha.id) }) { Text("Editar datos") }
+                if (ficha != null && !noEsta && corrige) TextButton({ editar(ficha.id) }) { Text("Editar datos") }
             }
         },
         bottomBar = {
@@ -143,7 +144,7 @@ fun ExpedientePantalla(
                     Encabezado(ficha, contexto, e.hoy)
                     if (noEsta) Aviso("El servidor volvió a un respaldo y ya no tiene a esta paciente. No se le puede capturar nada nuevo: avisa a coordinación.")
                     else if (ficha.id in contexto.fichasPorConciliar) Aviso("El servidor volvió a un respaldo y no ha vuelto a mandar a esta paciente. Confirma con ella que son sus datos.", rosa.ambar, R.drawable.ic_pendiente)
-                    if (e.cola.isNotEmpty()) SinMandar(e.cola)
+                    if (e.cola.isNotEmpty()) SinMandar(e.cola, ficha.paciente.creadaPor, contexto.cuenta?.login)
                     if (e.porConciliar.isNotEmpty()) PorConciliar(e.porConciliar)
                     Visitas(e, contexto)
                 }
@@ -166,11 +167,11 @@ private fun Encabezado(f: Ficha, contexto: Contexto, hoy: LocalDate) = Column(Mo
 }
 
 @Composable
-private fun SinMandar(cola: List<EnCola>) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
+private fun SinMandar(cola: List<EnCola>, capturo: String, login: String?) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
     Seccion("Sin mandar")
     val esperan = cola.count { it.falta && !it.rechazada }
     if (esperan > 0) Aviso(if (esperan == 1) "1 registro se manda cuando haya señal." else "$esperan registros se mandan cuando haya señal.", rosa.ambar, R.drawable.ic_pendiente)
-    for (r in cola.filter { it.rechazada }) Aviso("${nombreEvento(r.tipo)}: ${explicarRechazo(r.motivo, r.tipo)}")
+    for (r in cola.filter { it.rechazada }) Aviso("${nombreEvento(r.tipo)}: ${explicarRechazo(r.motivo, r.tipo, capturo.takeIf { r.esDeOtra(login) })}")
     if (cola.any { it.conflictoId != null }) Aviso("Algo de esta paciente espera a coordinación: en el servidor ya había otra cosa.", rosa.ambar, R.drawable.ic_pendiente)
 }
 

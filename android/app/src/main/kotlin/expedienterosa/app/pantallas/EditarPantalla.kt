@@ -63,7 +63,7 @@ class EditarModelo(private val telefono: Telefono, guardado: SavedStateHandle, p
                 firma.escribir(formulario.paraFirmar())
                 vista.poner(f)
             }
-            entroMal = telefono.base.tablas().verCola().first().any { it.pacienteId == id && it.tipo == "alta" && it.rechazada && !it.reintentable }
+            entroMal = telefono.base.tablas().verCola().first().any { it.pacienteId == id && it.altaMala }
         }
     }
 

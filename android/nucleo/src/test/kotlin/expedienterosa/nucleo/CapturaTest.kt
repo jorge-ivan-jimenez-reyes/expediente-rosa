@@ -107,17 +107,50 @@ class CapturaTest {
         assertNull(almacen.eventos(EstadoEvento.PENDIENTE).first().motivo)
     }
 
-    @Test fun `un alta que nunca entró queda a nombre de quien la corrige, y el consentimiento de quien lo recogió`() {
+    private fun con(login: String, nombre: String, rol: String = "enfermeria") = Captura(almacen, reloj) { Cuenta(login, rol, nombre) }
+
+    @Test fun `un alta que nunca entró solo la corrige la cuenta que la capturó, y sigue a su nombre`() {
         val f = captura.alta(rosa, organizacion, firma)
         rechazarAlta()
-        val beatriz = Captura(almacen, reloj) { Cuenta("enfermeria-2", "enfermeria", "Beatriz") }
-        beatriz.corregir(almacen.ficha(f.id)!!, CamposEditables(municipio = "Municipio Ficticio"))
-        val (alta, consentimiento) = eventos()
-        assertEquals("Beatriz", (alta as Evento.DeAlta).paciente.creadaPor)
-        assertEquals("Beatriz", almacen.ficha(f.id)!!.paciente.creadaPor)
-        assertEquals("enfermeria-2", almacen.eventos(EstadoEvento.PENDIENTE).first().cuenta)
-        assertEquals(f.paciente.creadaPor, (consentimiento as Evento.DeConsentimiento).consentimiento.registradoPor)
-        assertTrue(f.paciente.creadaPor != "Beatriz")
+        val antes = almacen.eventos(EstadoEvento.PENDIENTE)
+        val municipio = CamposEditables(municipio = "Municipio Ficticio")
+        for (otra in listOf(con("enfermeria-2", "Beatriz"), con("medico-1", "Dr. Ficticio", "medico"))) {
+            val e = assertThrows(DatoInvalido::class.java) { otra.corregir(almacen.ficha(f.id)!!, municipio) }
+            assertTrue(e.message!!.contains("Rocío Ficticia"))
+        }
+        // Tampoco mientras va en camino por segunda vez.
+        almacen.marcar(antes.first().copy(enviado = true))
+        assertThrows(DatoInvalido::class.java) { con("enfermeria-2", "Beatriz").corregir(almacen.ficha(f.id)!!, municipio) }
+        almacen.marcar(antes.first())
+        assertEquals(f to antes, almacen.ficha(f.id) to almacen.eventos(EstadoEvento.PENDIENTE))
+        // La misma cuenta, aunque le hayan corregido el nombre: no cambia quién la dio de alta.
+        con("enfermeria-1", "Rocío F. Ficticia").corregir(almacen.ficha(f.id)!!, municipio)
+        assertEquals("Rocío Ficticia" to "Municipio Ficticio", (eventos().first() as Evento.DeAlta).paciente.let { it.creadaPor to it.municipio })
+        assertEquals("Rocío Ficticia", almacen.ficha(f.id)!!.paciente.creadaPor)
+    }
+
+    @Test fun `si no se sabe qué cuenta capturó el alta rechazada, la corrige quien esté y sigue a nombre de quien la capturó`() {
+        val f = captura.alta(rosa, organizacion, firma)
+        rechazarAlta()
+        almacen.eventos(EstadoEvento.PENDIENTE).first().let { almacen.reemplazar(it.llave, it.copy(cuenta = null)) }
+        con("enfermeria-2", "Beatriz").corregir(almacen.ficha(f.id)!!, CamposEditables(municipio = "Municipio Ficticio"))
+        val alta = almacen.eventos(EstadoEvento.PENDIENTE).first()
+        assertEquals("Rocío Ficticia", (leerEvento(alta.json) as Evento.DeAlta).paciente.creadaPor)
+        assertNull(alta.cuenta) // no se inventa
+        val nueva = Firma.de("dedo", listOf(listOf(0.3f to 0.3f, 0.9f to 0.9f)))
+        rechazarAlta()
+        con("enfermeria-2", "Beatriz").corregir(almacen.ficha(f.id)!!, CamposEditables(nombre = "Rosalba"), nueva, organizacion)
+        val (otra, consentimiento) = eventos()
+        assertEquals("Rocío Ficticia" to "Beatriz", (otra as Evento.DeAlta).paciente.creadaPor to (consentimiento as Evento.DeConsentimiento).consentimiento.registradoPor)
+    }
+
+    @Test fun `la firma de la identidad anterior no viaja aunque no se sepa si ese consentimiento salió`() {
+        val f = captura.alta(rosa, organizacion, firma)
+        rechazarAlta()
+        almacen.eventos(EstadoEvento.PENDIENTE).last().let { almacen.marcar(it.copy(motivo = "paciente-pendiente", reintentable = true, enviado = true)) }
+        val nueva = Firma.de("dedo", listOf(listOf(0.3f to 0.3f, 0.9f to 0.9f)))
+        captura.corregir(almacen.ficha(f.id)!!, CamposEditables(nombre = "Rosalba"), nueva, organizacion)
+        assertEquals(nueva, eventos().filterIsInstance<Evento.DeConsentimiento>().single().consentimiento.firma)
     }
 
     @Test fun `solo viajan los campos que cambiaron`() {

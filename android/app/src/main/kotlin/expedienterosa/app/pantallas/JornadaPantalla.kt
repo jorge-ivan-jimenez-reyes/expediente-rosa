@@ -47,7 +47,7 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 /** Un registro que no entró, con el nombre de la paciente para poder avisar. */
-data class Rechazado(val quien: String, val cola: EnCola)
+data class Rechazado(val quien: String, val cola: EnCola, val capturo: String = "otra cuenta")
 
 data class EstadoCola(val porMandar: Int = 0, val rechazados: List<Rechazado> = emptyList(), val conflictos: Int = 0)
 
@@ -56,9 +56,11 @@ data class EstadoPreparar(val bajando: Boolean = false, val bajadas: Int? = null
 class JornadaModelo(private val telefono: Telefono) : ViewModel() {
     val sync: StateFlow<EstadoSync> = telefono.sync
     val cola: StateFlow<EstadoCola> = combine(telefono.base.tablas().verCola(), telefono.fichas) { cola, fichas ->
-        val nombres = fichas.todas.associate { it.id to it.paciente.nombreCompleto }
+        val pacientes = fichas.todas.associate { it.id to it.paciente }
         EstadoCola(
-            cola.count { it.falta }, cola.filter { it.rechazada }.map { Rechazado(nombres[it.pacienteId] ?: "Paciente que ya no está en el teléfono", it) },
+            cola.count { it.falta }, cola.filter { it.rechazada }.map { r ->
+                pacientes[r.pacienteId]?.let { Rechazado(it.nombreCompleto, r, it.creadaPor) } ?: Rechazado("Paciente que ya no está en el teléfono", r)
+            },
             cola.count { it.conflictoId != null },
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EstadoCola())
@@ -117,7 +119,7 @@ fun JornadaPantalla(modelo: JornadaModelo, contexto: Contexto, haySenal: Boolean
                     BotonPrincipal("Entrar", entrar)
                 }
             }
-            Pendientes(cola, sync, haySenal, modelo::sincronizar)
+            Pendientes(cola, contexto, sync, haySenal, modelo::sincronizar)
             if (contexto.porAvisar.isNotEmpty()) PorConfirmar(contexto.porAvisar.size) { modelo.enterado(contexto.porAvisar) }
             Preparar(contexto, preparar, haySenal, modelo::bajar)
             Tarjeta(Modifier.widthIn(max = ANCHO)) {
@@ -143,7 +145,7 @@ fun textoSalir(porMandar: Int, haySenal: Boolean): String {
 }
 
 @Composable
-private fun Pendientes(cola: EstadoCola, sync: EstadoSync, haySenal: Boolean, sincronizar: () -> Unit) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
+private fun Pendientes(cola: EstadoCola, contexto: Contexto, sync: EstadoSync, haySenal: Boolean, sincronizar: () -> Unit) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
             Text("${cola.porMandar}", style = Letra.cifra)
@@ -157,7 +159,7 @@ private fun Pendientes(cola: EstadoCola, sync: EstadoSync, haySenal: Boolean, si
         Aviso(if (cola.rechazados.size == 1) "1 registro no se pudo mandar" else "${cola.rechazados.size} registros no se pudieron mandar")
         for (r in cola.rechazados) Column(Modifier.semantics(mergeDescendants = true) {}) {
             Text("${r.quien} · ${nombreEvento(r.cola.tipo)}", style = Letra.nota.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
-            Nota(explicarRechazo(r.cola.motivo, r.cola.tipo))
+            Nota(explicarRechazo(r.cola.motivo, r.cola.tipo, r.capturo.takeIf { r.cola.esDeOtra(contexto.cuenta?.login) }))
         }
         Nota("Siguen guardados en este teléfono. No borres la app.")
     }

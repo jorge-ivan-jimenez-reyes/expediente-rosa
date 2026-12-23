@@ -154,15 +154,20 @@ class Captura(
             almacen.guardar(ficha.copy(paciente = paciente))
 
             val suyos = almacen.eventos(EstadoEvento.PENDIENTE).filter { it.pacienteId == fichaId }
-            val altaMala = suyos.firstOrNull { it.tipo == "alta" && it.motivo != null && !it.reintentable && !it.enviado }
-            if (altaMala != null) {
+            val altaMala = suyos.firstOrNull { it.tipo == "alta" && it.motivo != null && !it.reintentable }
+            // De lo guardado por la primera versión no se sabe la cuenta: lo arregla quien esté.
+            if (altaMala?.cuenta != null && altaMala.cuenta != cuenta().login) {
+                throw DatoInvalido("El alta de esta paciente la capturó ${ficha.paciente.creadaPor} y no ha entrado al servidor. Solo se puede corregir con su cuenta.")
+            }
+            if (altaMala != null && !altaMala.enviado) {
                 // El servidor no tiene a la paciente: se arregla el alta misma, que si no se rechazaría siempre.
-                // Queda a nombre de quien la arregla; el consentimiento, de quien lo recogió.
+                // Sigue a nombre de quien la capturó; el consentimiento, de quien lo recogió.
                 val esOtra = limpios.cambianQuienEs
-                val arreglada = paciente.copy(creadaPor = autor(), consentimiento = if (esOtra) reloj.ahoraIso() else paciente.consentimiento)
+                val arreglada = paciente.copy(consentimiento = if (esOtra) reloj.ahoraIso() else paciente.consentimiento)
                 almacen.guardar(ficha.copy(paciente = arreglada))
-                almacen.reemplazar(altaMala.llave, guardado(Evento.DeAlta(nuevoId(), arreglada), fichaId))
-                if (esOtra) volverAFirmar(arreglada, suyos.firstOrNull { it.tipo == "consentimiento" && !it.enviado }, firma, organizacion?.consentimiento)
+                almacen.reemplazar(altaMala.llave, guardado(Evento.DeAlta(nuevoId(), arreglada), fichaId).copy(cuenta = altaMala.cuenta))
+                // Aunque ya haya salido: sin el alta, el servidor no lo pudo guardar.
+                if (esOtra) volverAFirmar(arreglada, suyos.firstOrNull { it.tipo == "consentimiento" }, firma, organizacion?.consentimiento)
                 return@enTransaccion
             }
             // Dos seguidas de la misma persona van juntas, si la primera no ha salido. La de otra persona, o una que ya
