@@ -67,9 +67,10 @@ while cli info persistence | grep -qE '^aof_rewrite_(in_progress|scheduled):1'; 
 cli info persistence | grep -q '^aof_last_bgrewrite_status:ok' || { tail -5 log >&2; exit 1; }
 cli info keyspace
 cli eval "local t=redis.call('GET','migracion:llave') if t then return 'muestra '..t end
-  local c='0' repeat local r=redis.call('SCAN',c,'COUNT',1000,'TYPE','hash') c=r[1]
-  for _,k in ipairs(r[2]) do for _,x in ipairs(redis.call('HVALS',k)) do if x:sub(1,7)=='enc:v1:' then return 'muestra '..x end end end
-  until c=='0' return ''" 0
+  local b='[%w+/]' local forma='enc:v1:'..b:rep(16)..':'..b:rep(22)..'==:'..b..'*=*'
+  for _,tipo in ipairs({'hash','list'}) do local c='0' repeat local r=redis.call('SCAN',c,'COUNT',1000,'TYPE',tipo) c=r[1]
+  for _,k in ipairs(r[2]) do for _,x in ipairs(tipo=='hash' and redis.call('HVALS',k) or redis.call('LRANGE',k,0,-1)) do
+  local m=x:match(forma) if m then return 'muestra '..m end end end until c=='0' end return ''" 0
 cli shutdown nosave
 wait
 rm dump.rdb log

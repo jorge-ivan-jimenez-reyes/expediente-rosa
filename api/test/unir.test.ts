@@ -11,7 +11,7 @@ process.env.VALKEY_URL = URL_PRUEBA;
 delete process.env.CLAVE_DATOS; // en claro: así dos corridas se pueden comparar byte por byte
 
 const { default: app, valkey, cerrar, preparar } = await import('../src/index');
-const { aceptar, comoRol } = await import('./ayuda');
+const { aceptar, atender, comoRol } = await import('./ayuda');
 const { hayModuloSearch, crearIndice } = await import('../src/busqueda');
 const coord = comoRol(app, valkey, 'coordinacion'), patologa = comoRol(app, valkey, 'patologia');
 const otro = new Valkey(URL_PRUEBA);
@@ -307,7 +307,7 @@ describe('cruces con lo que está llegando', () => {
 
   it('atender un estudio mientras se une no lo revive ni deja su registro huérfano', async () => {
     await montar();
-    alLeer(b, async () => expect((await post(`/api/seguimiento/${anormal.id}/atendido`, {})).status).toBe(200));
+    alLeer(b, async () => expect((await atender(coord, anormal.id)).status).toBe(200));
     expect(await unir(a, b)).toBe(200);
     expect(await otro.exists('seguimiento', `seguimiento:estudio:${anormal.id}`)).toBe(0);
   });
