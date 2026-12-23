@@ -27,16 +27,17 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         API_URL: http://localhost:8787/api
-        API_URL_DISPOSITIVO: https://threatening-chosen-theme-elite.trycloudflare.com/api
+        # iPhone o iPad real: el servidor con HTTPS (docs/despliegue.md). Se cambia en la app, en Jornada › Servidor.
+        API_URL_DISPOSITIVO: https://expediente.wearefaber.com/api
         NSCameraUsageDescription: Para leer hojas de registro en papel de jornadas anteriores.
         NSMicrophoneUsageDescription: Para dictar el resultado de un estudio.
         NSSpeechRecognitionUsageDescription: Para convertir el dictado en texto dentro del teléfono.
         NSLocalNetworkUsageDescription: Para sincronizar con el servidor de la jornada.
         BGTaskSchedulerPermittedIdentifiers: [org.eira.expedienterosa.jornadas]
         UIBackgroundModes: [fetch]
+        # Solo HTTPS, salvo la red local (el simulador habla con la API de la Mac por localhost).
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
-          NSAllowsArbitraryLoads: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.eira.expedienterosa
@@ -45,7 +46,10 @@ targets:
   ExpedienteRosaTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [ExpedienteRosaTests]
+    sources:
+      - ExpedienteRosaTests
+      - path: ../contrato/casos-coincidencias.json
+        buildPhase: resources
     dependencies:
       - target: ExpedienteRosa
     settings:

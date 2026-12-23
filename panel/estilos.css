@@ -831,3 +831,15 @@ main:has(> .flotante) { padding-bottom: 112px; }
   .cajon[open] { animation: velo 160ms linear; }
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
 }
+
+/* Volver a entrar (la sesión venció a medio trabajo): diálogo nativo, la pantalla de atrás se queda. */
+dialog.reentrar { border: 0; border-radius: var(--radio-tarjeta); padding: var(--e6); width: min(100% - 2 * var(--e4), 420px); background: var(--superficie); color: var(--tinta); }
+dialog.reentrar::backdrop { background: rgb(0 0 0 / 0.35); }
+dialog.reentrar form { display: grid; gap: var(--e4); }
+dialog.reentrar h2 { font-size: var(--t-seccion); font-weight: 700; }
+dialog.reentrar p { color: var(--tinta-2); font-size: var(--t-cuerpo); }
+dialog.reentrar .acciones { display: flex; justify-content: flex-end; gap: var(--e3); }
+@media (prefers-reduced-motion: no-preference) {
+  dialog.reentrar[open] { animation: reentrar-entra 0.2s var(--curva); }
+  @keyframes reentrar-entra { from { opacity: 0; transform: translateY(8px) scale(0.98); } }
+}

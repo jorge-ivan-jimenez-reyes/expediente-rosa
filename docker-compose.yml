@@ -12,6 +12,8 @@ services:
       VALKEY_URL: redis://valkey:6379
       PORT: "8787"
       CLAVE_DATOS: ${CLAVE_DATOS:-}
+      NODE_ENV: ${NODE_ENV:-development}
+      PROXY_CONFIANZA: ${PROXY_CONFIANZA:-}
     ports: ["8787:8787"]
     volumes: [./api:/api, /api/node_modules, ./panel:/panel:ro]
     depends_on: [valkey]

@@ -69,12 +69,12 @@
   const vacioConMascota = (titulo, texto, ...extra) => h('div', { class: 'vacio-vista' },
     mascota('reposo', { tamano: 64 }), h('b', {}, titulo), h('p', {}, texto), ...extra);
 
-  // ---------- Usuario (no es login: solo quién eres) ----------
-  const LLAVE = 'expediente-rosa-panel:usuario';
-  const leerUsuario = () => { try { return JSON.parse(localStorage.getItem(LLAVE)); } catch { return null; } };
-  const guardarUsuario = (u) => { try { localStorage.setItem(LLAVE, JSON.stringify(u)); } catch { /* sin almacenamiento */ } };
-  const borrarUsuario = () => { try { localStorage.removeItem(LLAVE); } catch { /* nada */ } };
-  let usuario = leerUsuario();
+  // ---------- Cuenta ----------
+  // La sesión vive en una cookie HttpOnly que pone la API al entrar; aquí solo se guarda en
+  // memoria quién es (nombre, rol y cédula salen de la cuenta, no de lo que se escriba).
+  // `undefined` = todavía no se sabe; `null` = hay que entrar.
+  let usuario;
+  const PANEL_ROLES = ['coordinacion', 'patologia'];
 
   // ---------- API con respaldo de ejemplo ----------
   let ejemploListo = null;
@@ -90,18 +90,21 @@
   // 404 "de ruta" (Hono responde texto plano) vs. 404 de recurso (JSON con error).
   const esRutaFaltante = (res) => res.status === 404 && !(res.headers.get('content-type') || '').includes('json');
 
+  const llamar = (ruta, metodo, cuerpo) => fetch(ruta, {
+    method: metodo,
+    headers: cuerpo ? { 'content-type': 'application/json' } : undefined,
+    body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+  });
   async function pedir(ruta, { metodo = 'GET', cuerpo } = {}) {
     let res;
     try {
-      res = await fetch(ruta, {
-        method: metodo,
-        headers: cuerpo ? { 'content-type': 'application/json' } : undefined,
-        body: cuerpo ? JSON.stringify(cuerpo) : undefined,
-      });
+      res = await llamar(ruta, metodo, cuerpo);
+      // La sesión venció a medio trabajo: pide la contraseña sin perder la pantalla y reintenta una vez.
+      if (res.status === 401 && usuario && !usuario.ejemplo && await volverAEntrar()) res = await llamar(ruta, metodo, cuerpo);
     } catch {
       res = null; // sin API: usa el ejemplo
     }
-    if (!res || esRutaFaltante(res)) {
+    if (!res || esRutaFaltante(res) || usuario?.ejemplo) {
       const ej = await cargarEjemplo();
       const r = ej.responder(metodo, ruta, cuerpo);
       return { ok: r.status < 300, status: r.status, datos: r.datos, ejemplo: true };
@@ -165,6 +168,7 @@
     limpiar(); limpiar = () => {};
     const { ruta, q } = rutaActual();
     const vista = $('#vista');
+    if (usuario === undefined) await leerSesion();
     if (!usuario) { pintarBarra(null); return vistaEntrada(vista); }
     const permitidas = vistasDe(usuario).map((v) => v.id);
     // Coordinación llega a Patología solo desde un folio del asistente, en solo lectura.
@@ -193,7 +197,7 @@
       h('div', { class: 'quien' },
         cliente(),
         h('span', { class: 'usuario' }, h('b', {}, usuario.nombre), rol),
-        h('button', { class: 'boton quieto', type: 'button', onclick: () => { borrarUsuario(); usuario = null; ir(''); } }, 'Cambiar')),
+        h('button', { class: 'boton quieto', type: 'button', onclick: salir }, 'Salir')),
     );
     // En teléfono la navegación se desliza: deja visible la sección actual.
     const actual = barra.querySelector('.nav [aria-current="page"]');
@@ -212,43 +216,117 @@
   }
 
   // ---------- 1. Entrada ----------
+  const MSJ_ROL = 'Este panel es para coordinación y patología. Enfermería y medicina usan la app del teléfono.';
+  async function leerSesion() {
+    try {
+      const res = await fetch('/api/sesion');
+      if (res.ok) { const c = await res.json(); usuario = PANEL_ROLES.includes(c.rol) ? c : null; return; }
+      usuario = null;
+      if (esRutaFaltante(res)) sinServidor = true;
+    } catch {
+      usuario = null; sinServidor = true;
+    }
+  }
+  let sinServidor = false;
+
+  async function entrarCon(login, contrasena) {
+    let res;
+    try {
+      res = await fetch('/api/sesion', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ usuario: login, contrasena }) });
+    } catch {
+      return { error: 'No hay conexión con el servidor. Revisa tu internet e inténtalo otra vez.' };
+    }
+    let d = null; try { d = await res.json(); } catch { /* nada */ }
+    if (!res.ok) return { error: d?.error || 'No se pudo entrar. Inténtalo otra vez.' };
+    if (!PANEL_ROLES.includes(d.cuenta.rol)) { await fetch('/api/sesion', { method: 'DELETE' }).catch(() => {}); return { error: MSJ_ROL }; }
+    return { cuenta: d.cuenta };
+  }
+
+  async function salir() {
+    if (!usuario?.ejemplo) await fetch('/api/sesion', { method: 'DELETE' }).catch(() => {});
+    usuario = null;
+    ir('');
+  }
+
+  // Diálogo para volver a entrar sin perder lo que había en pantalla. Resuelve true si entró.
+  let reentrada = null;
+  function volverAEntrar() {
+    return (reentrada ??= new Promise((listo) => {
+      const contrasena = h('input', { type: 'password', name: 'contrasena', autocomplete: 'current-password', required: true });
+      const errorEl = h('p', { class: 'error', role: 'alert', hidden: true });
+      const boton = h('button', { class: 'boton principal', type: 'submit' }, 'Entrar');
+      const dlg = h('dialog', { class: 'reentrar', 'aria-labelledby': 'reentrar-titulo' },
+        h('form', {
+          onsubmit: async (ev) => {
+            ev.preventDefault();
+            boton.disabled = true; boton.textContent = 'Entrando…'; errorEl.hidden = true;
+            const r = await entrarCon(usuario.login, contrasena.value);
+            boton.disabled = false; boton.textContent = 'Entrar';
+            if (r.error) { errorEl.textContent = r.error; errorEl.hidden = false; contrasena.select(); return; }
+            usuario = r.cuenta; terminar(true);
+          },
+        },
+          h('h2', { id: 'reentrar-titulo' }, 'Vuelve a entrar'),
+          h('p', {}, `Pasó un tiempo sin actividad. Escribe tu contraseña para seguir como ${usuario.nombre}; lo que tienes en pantalla se queda.`),
+          h('label', { class: 'campo' }, h('span', {}, 'Contraseña'), contrasena),
+          errorEl,
+          h('div', { class: 'acciones' },
+            h('button', { class: 'boton quieto', type: 'button', onclick: () => terminar(false) }, 'Salir'),
+            boton)));
+      let hecho = false;
+      function terminar(ok) {
+        if (hecho) return; hecho = true;
+        dlg.close(); dlg.remove(); reentrada = null; listo(ok);
+        if (!ok) { usuario = null; ir(''); }
+      }
+      dlg.addEventListener('cancel', (ev) => { ev.preventDefault(); terminar(false); });
+      document.body.append(dlg);
+      dlg.showModal();
+      contrasena.focus();
+    }));
+  }
+
   function vistaEntrada(vista) {
-    document.title = 'Expediente Rosa · Panel';
+    document.title = 'Entrar · Expediente Rosa';
     // Saluda cuando ya se fue el arranque (si no, el primer saludo queda tapado).
     const saluda = mascota('reposo', { tamano: 48 });
     if (saluda) arranqueListo.then(() => { if (saluda.isConnected) Mascota.cambiar(saluda, 'saluda'); });
-    let rol = 'coordinacion';
-    const cedula = h('label', { class: 'campo', hidden: true },
-      h('span', {}, 'Cédula profesional (opcional)'),
-      h('input', { name: 'cedula', inputmode: 'numeric', autocomplete: 'off', maxlength: '12' }));
-    const nombre = h('input', { name: 'nombre', required: true, autocomplete: 'name', placeholder: 'Ej. Dra. Laura Méndez' });
-    const opcion = (valor, titulo, detalle) => h('div', { class: 'opcion' },
-      h('input', { type: 'radio', name: 'rol', id: 'rol-' + valor, value: valor, checked: valor === rol, onchange: () => { rol = valor; cedula.hidden = valor !== 'patologia'; } }),
-      h('label', { for: 'rol-' + valor }, h('b', {}, titulo), h('small', {}, detalle)));
+    const login = h('input', { name: 'usuario', required: true, autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false' });
+    const contrasena = h('input', { type: 'password', name: 'contrasena', required: true, autocomplete: 'current-password' });
+    const errorEl = h('p', { class: 'error', role: 'alert', hidden: true });
+    const boton = h('button', { class: 'boton principal', type: 'submit' }, 'Entrar');
     const form = h('form', {
-      onsubmit: (ev) => {
+      onsubmit: async (ev) => {
         ev.preventDefault();
-        const nom = nombre.value.trim();
-        if (!nom) { nombre.focus(); return; }
-        usuario = { rol, nombre: nom, cedula: rol === 'patologia' ? (cedula.querySelector('input').value.trim() || null) : null };
-        guardarUsuario(usuario);
+        if (!login.value.trim()) { login.focus(); return; }
+        boton.disabled = true; boton.setAttribute('aria-busy', 'true'); boton.textContent = 'Entrando…'; errorEl.hidden = true;
+        const r = await entrarCon(login.value.trim(), contrasena.value);
+        boton.disabled = false; boton.removeAttribute('aria-busy'); boton.textContent = 'Entrar';
+        if (r.error) { errorEl.textContent = r.error; errorEl.hidden = false; contrasena.value = ''; contrasena.focus(); return; }
+        usuario = r.cuenta;
         ir(vistasDe(usuario)[0].id);
       },
     },
-      h('fieldset', { class: 'roles' }, h('legend', {}, 'Área'),
-        opcion('coordinacion', 'Coordinación', 'Jornadas y seguimiento'),
-        opcion('patologia', 'Patología', 'Papanicolaous')),
-      h('label', { class: 'campo' }, h('span', {}, 'Tu nombre'), nombre),
-      cedula,
-      h('button', { class: 'boton principal', type: 'submit' }, 'Entrar'),
+      h('label', { class: 'campo' }, h('span', {}, 'Usuario'), login),
+      h('label', { class: 'campo' }, h('span', {}, 'Contraseña'), contrasena),
+      errorEl,
+      boton,
     );
+    // Sin servidor (el panel abierto como archivo o en una demo estática): datos de ejemplo.
+    const ejemplo = sinServidor ? h('button', {
+      class: 'boton quieto', type: 'button',
+      onclick: () => { usuario = { login: 'ejemplo', rol: 'coordinacion', nombre: 'Coordinación (ejemplo)', ejemplo: true }; ir(vistasDe(usuario)[0].id); },
+    }, 'Ver con datos de ejemplo') : null;
+    const local = ['localhost', '127.0.0.1'].includes(location.hostname);
     vista.replaceChildren(h('div', { class: 'entrada' }, h('div', { class: 'panel' },
       h('div', { class: 'cabeza-entrada' }, h('div', { class: 'marca' }, h('img', { src: '/panel/logo.svg', alt: '' }), h('b', {}, 'Expediente Rosa')), cliente()),
-      h('div', { class: 'titulo-entrada' }, saluda, h('h1', {}, '¿Quién eres?')),
+      h('div', { class: 'titulo-entrada' }, saluda, h('h1', {}, 'Entrar')),
       form,
-      h('p', { class: 'demo' }, 'Demo: sin contraseña.'),
+      ejemplo,
+      h('p', { class: 'demo' }, '¿No puedes entrar? Pídele a coordinación que te cambie la contraseña.'),
+      local ? h('p', { class: 'demo' }, 'Demo local: usuario coordinacion o patologia, contraseña demo-eira-2026.') : null,
     )));
-    nombre.focus();
+    login.focus();
   }
 
   // ---------- 2. Tablero ----------
@@ -582,9 +660,8 @@
           boton.setAttribute('aria-busy', 'true'); boton.textContent = 'Guardando…';
           errorEl.hidden = true;
           const anormal = clasificacion !== 'Negativa';
-          const cuerpo = { resultado: anormal ? 'anormal' : 'normal', clasificacion, patologo: usuario.nombre };
+          const cuerpo = { resultado: anormal ? 'anormal' : 'normal', clasificacion };
           if (nota.value.trim()) cuerpo.nota = nota.value.trim();
-          if (usuario.cedula) cuerpo.cedula = usuario.cedula;
           const r = await pedir(`/api/estudios/${encodeURIComponent(m.estudio.id)}/interpretacion`, { metodo: 'POST', cuerpo });
           guardando = false;
           boton.removeAttribute('aria-busy'); boton.textContent = 'Guardar interpretación';
@@ -657,7 +734,6 @@
   async function vistaJornadas(vista) {
     document.title = 'Jornadas · Expediente Rosa';
     let jornadas = [], comunidades = [], cerrado = false;
-    const autor = `${usuario.nombre} (coordinación)`;
 
     const meta = h('span', {}, 'Cargando…');
     const ejemplo = h('span', { class: 'pildora ejemplo', hidden: true, title: 'La API todavía no tiene /api/jornadas' }, h('span', { class: 'punto' }), 'Datos de ejemplo');
@@ -726,7 +802,7 @@
         const si = h('button', { class: 'boton peligro chico', type: 'button', onclick: async () => {
           clearTimeout(reloj);
           si.disabled = true; no.disabled = true; si.setAttribute('aria-busy', 'true'); si.textContent = 'Cancelando…';
-          const r = await pedir(conQuery(`/api/jornadas/${encodeURIComponent(j.id)}`, { autor }), { metodo: 'DELETE' });
+          const r = await pedir(`/api/jornadas/${encodeURIComponent(j.id)}`, { metodo: 'DELETE' });
           if (r.ok || r.status === 404) {
             avisar(`Jornada en ${j.comunidad} cancelada.`, { tipo: 'normal', detalle: r.ok ? 'Queda en la bitácora.' : 'Ya estaba cancelada.' });
             jornadas.splice(jornadas.indexOf(j), 1);
@@ -830,7 +906,6 @@
             estado: selEstado.value,
             fecha: fecha.value,
             equipo: equipo.value.split(',').map((x) => x.trim()).filter(Boolean),
-            autor,
           };
           if (nota.value.trim()) cuerpoJ.nota = nota.value.trim();
           const r = await pedir('/api/jornadas', { metodo: 'POST', cuerpo: cuerpoJ });
@@ -940,7 +1015,6 @@
       return;
     }
 
-    const autor = `${usuario.nombre} (coordinación)`;
     const tbody = h('tbody', {}, filas.map((f) => {
       const tr = h('tr', { 'data-id': f.estudioId, class: q.folio && f.paciente.folio === q.folio ? 'elegida' : null });
       const dias = Math.abs(f.diasRestantes);
@@ -950,9 +1024,9 @@
         onclick: async () => {
           boton.disabled = true; boton.setAttribute('aria-busy', 'true'); boton.textContent = 'Guardando…';
           const id = encodeURIComponent(f.estudioId);
-          let res = await pedirReal(`/api/estudios/${id}/avisado`, { autor });
+          let res = await pedirReal(`/api/estudios/${id}/avisado`, {});
           // La API vieja solo tiene /seguimiento/:id/atendido.
-          if (res.rutaFaltante) res = await pedir(`/api/seguimiento/${id}/atendido`, { metodo: 'POST', cuerpo: { autor } });
+          if (res.rutaFaltante) res = await pedir(`/api/seguimiento/${id}/atendido`, { metodo: 'POST', cuerpo: {} });
           if (res.ok || res.status === 404) {
             avisar(`${nombreCompleto(f.paciente)} marcada como avisada.`, { tipo: 'normal', detalle: res.ok ? 'Sale de la lista y queda en la bitácora.' : 'Ya no estaba en seguimiento.' });
             filas.splice(filas.indexOf(f), 1);
@@ -988,7 +1062,8 @@
   // Como pedir(), pero distingue «la ruta no existe» para probar otra ruta real antes del ejemplo.
   async function pedirReal(ruta, cuerpo) {
     try {
-      const res = await fetch(ruta, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(cuerpo) });
+      let res = await llamar(ruta, 'POST', cuerpo);
+      if (res.status === 401 && usuario && !usuario.ejemplo && await volverAEntrar()) res = await llamar(ruta, 'POST', cuerpo);
       if (esRutaFaltante(res)) return { rutaFaltante: true };
       let datos = null; try { datos = await res.json(); } catch { /* nada */ }
       return { ok: res.ok, status: res.status, datos };
@@ -1016,6 +1091,7 @@
     'jornada-programada': 'Programó una jornada',
     'jornada-cancelada': 'Canceló una jornada',
     'consulta-asistente': 'Consultó al asistente',
+    'cuenta-bloqueada': 'Frenó los intentos de entrar a una cuenta',
   };
   // Cada tipo cae en un grupo: el grupo da el ícono, la cifra del resumen y el filtro.
   // `siempre`: aparece en el resumen aunque vaya en cero (las cifras que coordinación revisa).
@@ -1031,6 +1107,7 @@
     { id: 'jornada-cancelada', nombre: 'Jornadas canceladas', uno: 'jornada cancelada', varios: 'jornadas canceladas', tipos: ['jornada-cancelada'] },
     { id: 'actualizacion', nombre: 'Correcciones', uno: 'corrección', varios: 'correcciones', tipos: ['actualizacion'] },
     { id: 'asistente', nombre: 'Consultas al asistente', uno: 'consulta al asistente', varios: 'consultas al asistente', tipos: ['consulta-asistente'] },
+    { id: 'cuenta', nombre: 'Cuentas frenadas', uno: 'cuenta frenada', varios: 'cuentas frenadas', tipos: ['cuenta-bloqueada'] },
     { id: 'otro', nombre: 'Otros', uno: 'otro movimiento', varios: 'otros movimientos', tipos: [] },
   ];
   const GRUPO_DE = Object.fromEntries(GRUPOS.flatMap((g) => g.tipos.map((t) => [t, g])));
@@ -1049,6 +1126,7 @@
     'jornada-cancelada': '<rect x="2.25" y="3.25" width="11.5" height="10.5" rx="2"/><path d="M2.25 6.75h11.5M5.5 1.75v3M10.5 1.75v3M6.25 9l3.5 3.25M9.75 9l-3.5 3.25"/>',
     actualizacion: '<path d="M10.75 2.25l3 3-8.25 8.25H2.5v-3z"/><path d="M9.25 3.75l3 3"/>',
     asistente: '<path d="M2.5 3.25h11v7.25h-6l-3 2.5v-2.5h-2z"/>',
+    cuenta: '<rect x="3.25" y="7" width="9.5" height="6.75" rx="1.75"/><path d="M5.25 7V5a2.75 2.75 0 0 1 5.5 0v2"/>',
     otro: '<circle cx="8" cy="8" r="6.25"/><circle cx="8" cy="8" r="1" fill="currentColor"/>',
     lote: '<path d="M8 1.75v7.5M5 6.5l3 3 3-3"/><path d="M2.25 9.75v2.75a1.25 1.25 0 0 0 1.25 1.25h9a1.25 1.25 0 0 0 1.25-1.25V9.75"/>',
   };
@@ -1068,7 +1146,13 @@
 
   // El autor tal cual llega. Si es un teléfono sin nombre (ios-xxxx), se dice que es un teléfono.
   const esTelefono = (a) => /^ios-/i.test(a || '');
-  const quienDe = (f) => f.autor || f.dispositivo || null;
+  const quienDe = (f) => f.autor || f.dispositivo || (f.tipo === 'cuenta-bloqueada' ? 'El servidor' : null);
+  // Si dos cuentas tienen el mismo nombre, se agrega el login a cada una; si no, basta el nombre.
+  const loginsDe = new Map();
+  function distinguirHomonimos(filas) {
+    for (const f of filas) if (f.login) loginsDe.set(f.autor, (loginsDe.get(f.autor) || new Set()).add(f.login));
+    return filas.map((f) => (f.login && loginsDe.get(f.autor).size > 1 ? { ...f, autor: `${f.autor} · ${f.login}` } : f));
+  }
   const autorTexto = (a) => (!a ? 'Sin registro' : esTelefono(a) ? `Teléfono ${a}` : a);
   function autorEl(f) {
     const a = quienDe(f);
@@ -1101,6 +1185,7 @@
       case 'jornada-programada': return ['programó una jornada', lugar];
       case 'jornada-cancelada': return ['canceló la jornada', lugar];
       case 'consulta-asistente': return 'consultó al asistente';
+      case 'cuenta-bloqueada': return ['frenó los intentos de entrar a la cuenta ', h('b', { class: 'lugar' }, f.cuenta), ' por demasiadas contraseñas malas'];
       default: {
         const t = QUE[f.tipo] || f.tipo;
         return [t[0].toLowerCase() + t.slice(1), f.pacienteId && !ella ? [' · ', F()] : ''];
@@ -1305,7 +1390,7 @@
         return;
       }
       ejemplo.hidden = !r.ejemplo;
-      const filas = (r.datos || []).slice().sort((a, b) => b.cuando.localeCompare(a.cuando));
+      const filas = distinguirHomonimos(r.datos || []).sort((a, b) => b.cuando.localeCompare(a.cuando));
       const nuevos = primera ? [] : filas.filter((f) => !ids.has(f.id));
       if (!primera && !nuevos.length && filas.length === todas.length) return; // nada cambió: no se repinta
       for (const f of filas) if (f.pacienteId && f.folio) folios.set(f.pacienteId, f.folio);
@@ -1392,7 +1477,7 @@
         const r = await pedir(conQuery('/api/bitacora', { limite: '200', pacienteId }));
         if (yo !== pedido || cerrado) return;
         if (!r.ok) { meta.textContent = ''; contenido.replaceChildren(h('p', { class: 'error' }, `No se pudo leer (${r.status}).`)); return; }
-        const filas = (r.datos || []).filter((f) => f.pacienteId === pacienteId || f.otraPacienteId === pacienteId)
+        const filas = distinguirHomonimos(r.datos || []).filter((f) => f.pacienteId === pacienteId || f.otraPacienteId === pacienteId)
           .sort((a, b) => b.cuando.localeCompare(a.cuando));
         if (!filas.length) { meta.textContent = 'Sin movimientos.'; contenido.replaceChildren(); return; }
         const primero = filas[filas.length - 1].cuando;
@@ -1512,7 +1597,7 @@
     t.estado = 'pensando'; t.inicio = Date.now();
     pintarTurno(t); alCambiar();
     if (avatarAsistente) Mascota.cambiar(avatarAsistente, 'buscando');
-    const r = await pedir('/api/asistente', { metodo: 'POST', cuerpo: { pregunta: t.pregunta, comunidad: t.comunidad || undefined, autor: `${usuario.nombre} (coordinación)` } });
+    const r = await pedir('/api/asistente', { metodo: 'POST', cuerpo: { pregunta: t.pregunta, comunidad: t.comunidad || undefined } });
     if (r.ok && r.datos?.respuesta) { t.estado = 'listo'; t.r = r.datos; if (r.datos.motor === 'apple') modeloCaliente = true; }
     else {
       t.estado = 'error';

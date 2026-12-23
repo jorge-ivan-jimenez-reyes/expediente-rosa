@@ -16,7 +16,7 @@ Queremos que una paciente que regresa sea reconocida aunque su nombre esté escr
 3. Segunda visita con su historial.
 4. Simulación verificable sin señal → sincroniza al volver.
 
-## Usuarios (sin login: selector de rol arriba)
+## Usuarios (cada quien entra con su cuenta; el rol sale de la cuenta)
 
 | Rol | Qué hace |
 |---|---|
@@ -40,7 +40,7 @@ Si Foundation Models no está disponible (simulador o iPhone sin Apple Intellige
 - Datos mínimos: no se piden dirección, teléfono ni CURP.
 - Consentimiento expreso y firmado: la LFPDPPP 2025 lo pide así para datos de salud.
 - La IA corre en el teléfono: los datos de salud no salen a la nube para usar el modelo.
-- Cada rol ve solo lo que necesita: enfermería no ve resultados.
+- Cada rol ve solo lo que necesita: enfermería no ve resultados. Hoy eso lo cumple la pantalla, no la API: `GET /pacientes` y `GET /seguimiento` sí le mandan resultados al teléfono de enfermería.
 - Solo datos ficticios.
 
 ## Arquitectura
@@ -49,11 +49,11 @@ Si Foundation Models no está disponible (simulador o iPhone sin Apple Intellige
 - **API** (`api/`, ya hecha y probada): Hono + Valkey.
   - Endpoints: `POST /api/sync`, `GET /api/pacientes?comunidad=`, `GET /api/pacientes/:id`, `GET /api/duplicados`, `POST /api/duplicados/resolver`, `GET /api/estadisticas`.
   - Valkey guarda pacientes (hash), estudios (lista), índice de coincidencias (sets por apellido fonético + año), envíos ya aplicados (`SET NX`), cola de duplicados (sorted set) y bitácora (stream).
-- **Coincidencias:** `api/src/coincidencias.ts`. La versión Swift debe dar el mismo resultado; los casos de `api/test/coincidencias.test.ts` son la referencia.
+- **Coincidencias:** `api/src/coincidencias.ts`. Las versiones en Swift y Kotlin deben dar el mismo resultado; los casos de `contrato/casos-coincidencias.json` son la referencia.
 
 ## Fuera de alcance hoy
 
-Login, WhatsApp, entrega de resultados en PDF (reto 4), panel web y despliegue en la nube (si sobra tiempo, la API va en un EC2).
+WhatsApp, entrega de resultados en PDF (reto 4), panel web y despliegue en la nube (si sobra tiempo, la API va en un EC2).
 
 ## Reparto por agente (carpetas separadas, nadie pisa a otro)
 
@@ -71,6 +71,8 @@ Orden: el 0 primero (15 min). Después 1, 2, 3 y 5 en paralelo. El 4 arranca con
 ## Endpoints
 
 Todos bajo `/api`. Los nuevos (Carril C) solo agregan; los contratos de `sync`, `pacientes` y `duplicados` no cambiaron.
+
+Sesión: `POST /sesion` con `{ usuario, contrasena }` → `{ token, cuenta: { login, rol, nombre, cedula? }, venceEnDias }` y una cookie para el panel; pide `Content-Type: application/json` (415 si no). También deja una cookie `dispositivo-…` de 180 días: ese aparato tiene su propio límite de intentos, y un ataque desde otro lado no lo bloquea. Se invalida con un cambio de contraseña, una baja o `cerrar-sesiones`. `GET /sesion` → la cuenta; `DELETE /sesion` la cierra. Todo lo demás, salvo `/salud`, pide `Authorization: Bearer <token>` o la cookie. 401 sin sesión, 403 si el rol no puede, 429 tras demasiados fallos, 413 si el cuerpo pasa de 16 KB (2 MB en `/sync`). Los roles de cada ruta están en `api/src/index.ts`, en `solo(...)`. Donde una ruta de abajo acepta `autor`, `patologo` o `cedula`, la API los ignora y usa los de la cuenta. La excepción es `/sync`: ahí el autor es quien capturó sin señal, y la cuenta que lo subió queda aparte en `sincronizo`.
 
 | Método y ruta | Devuelve |
 |---|---|
@@ -123,7 +125,7 @@ Lo pidió EIRA: al volver una brigada quieren ver cuántas personas atendieron p
 | Método y ruta | Devuelve |
 |---|---|
 | `GET /patologia?estado=&comunidad=` | Estudios en `en-laboratorio`, el que más espera primero: `[{ estudio{id, tipo, fecha, etapa}, paciente{id, folio, nombre, apellidoPaterno, apellidoMaterno, edad, comunidad}, estado, diasEsperando }]` |
-| `POST /estudios/:id/interpretacion` | Body `{ resultado: 'normal' \| 'anormal', clasificacion?: string (Bethesda: «Negativa», «ASC-US», «LSIL», «HSIL», «ASC-H», «AGC», «Carcinoma»), nota?: string ≤500, patologo: string, cedula?: string }` → `{ ok, seguimiento, estudio }`. Guarda resultado, clasificación, nota (cifrada), `etapa: 'interpretado'`, `interpretadoPor`, `interpretadoEn`; lo saca de `patologia:pendientes`. Si es anormal o la Bethesda no es «Negativa» (ni NILM), entra a `/seguimiento` con límite = hoy + 15 días y motivo «Bethesda X» o «resultado anormal». Bitácora `interpretacion` con autor = patólogo, pacienteId y estudioId, sin datos clínicos. 400 cuerpo inválido, 404 no existe, 409 ya interpretado o avisado |
+| `POST /estudios/:id/interpretacion` | Body `{ resultado: 'normal' \| 'anormal', clasificacion?: string (Bethesda: «Negativa», «ASC-US», «LSIL», «HSIL», «ASC-H», «AGC», «Carcinoma»), nota?: string ≤500, patologo: string, cedula?: string }` → `{ ok, seguimiento, estudio }`. Guarda resultado, clasificación, nota (cifrada), `etapa: 'interpretado'`, `interpretadoPor`, `interpretadoEn`; lo saca de `patologia:pendientes`. Si es anormal o la Bethesda no es «Negativa» (ni NILM), entra a `/seguimiento` con límite = hoy + 15 días y motivo «Bethesda X» o «resultado anormal». Bitácora `interpretacion` con autor = patólogo, pacienteId y estudioId, sin datos clínicos. 400 cuerpo inválido, 404 no existe, 409 ya interpretado o avisado, 503 si trae nota y la que ya había no se puede abrir con la `CLAVE_DATOS` actual (no se guarda nada) |
 | `POST /estudios/:id/avisado` | Body `{ autor? }` (por omisión «brigada») → `{ ok, estudio }` con `etapa: 'avisado'`, `avisadoPor`, `avisadoEn`; bitácora `avisado`. 404 no existe, 409 si aún no está interpretado o ya estaba avisado |
 | `GET /resumen?estado=&comunidad=` | `{ corte, filtros{estado?, comunidad?}, personasUnicas, visitas, estudios{ total, porTipo{mastografia, ultrasonido, papanicolaou, exploracion}, porResultado{normal, anormal, pendiente}, porEtapa{tomado, 'en-laboratorio', interpretado, avisado} }, anormales, pendientesPatologia, seguimientoVencido, duplicadosPendientes, porEstado[{estado, personas, estudios, anormales, pendientesPatologia}], porComunidad[{comunidad, estado, personas, estudios, anormales, pendientesPatologia}] }`. Personas = pacientes sin `fusionadaEn` (un par pendiente cuenta 2; `duplicadosPendientes` lo dice). Personas por estado/comunidad de la paciente; estudios por los de su visita. Con filtro, seguimiento vencido y duplicados cuentan solo los de las pacientes que entran. Grupos ordenados por personas |
 | `GET /panel`, `GET /panel/*` | Panel web estático de la carpeta `panel/` (raíz del repo; `PANEL_DIR` lo cambia). `/panel` redirige a `/panel/` (`index.html`). En docker, `docker-compose.yml` monta `./panel:/panel` |
@@ -140,7 +142,7 @@ Coordinación programa en el panel a qué comunidad va la brigada y qué día; l
 | `GET /jornadas?desde=AAAA-MM-DD&dias=N` | Por omisión desde hoy (CDMX) y 30 días (`dias` 1–366; el rango es `[desde, desde + dias)`). `[{ id, comunidad, estado, municipio, fecha, equipo, nota, autor, creada, pacientesPrevias, estudiosPendientes }]` por fecha. `pacientesPrevias` = pacientes sin `fusionadaEn` con esa comunidad; `estudiosPendientes` = estudios de esas pacientes en `seguimiento` o con `etapa: 'en-laboratorio'` (cada estudio cuenta una vez). La comunidad se compara sin mayúsculas ni acentos |
 | `DELETE /jornadas/:id` | `autor` en query (`?autor=`) o en el body (por omisión «coordinadora») → `{ ok }`; borra el hash y la saca de `jornadas`. Bitácora `jornada-cancelada` con `autor`, `jornadaId` y `comunidad`. 404 si no existe |
 
-`GET /bitacora` suma `jornadaId?` y `comunidad?` a cada fila, y `tipo` suma `jornada-programada`, `jornada-cancelada` y `consulta-asistente`. Panel: vista **Jornadas** (Coordinación) con la lista, «Programar jornada» y cancelar con confirmación.
+`GET /bitacora` suma a cada fila `login?` (la cuenta que firma; el panel lo muestra si dos personas se llaman igual), `jornadaId?` y `comunidad?`. `cuenta-bloqueada` trae `cuenta`: aparece la primera vez en 15 minutos que una cuenta llega a su tope de contraseñas malas. `tipo` suma `jornada-programada`, `jornada-cancelada` y `consulta-asistente`. Panel: vista **Jornadas** (Coordinación) con la lista, «Programar jornada» y cancelar con confirmación.
 
 ### Asistente de coordinación
 

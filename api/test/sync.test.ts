@@ -1,12 +1,15 @@
 // Pruebas de la API contra un Valkey real, en la DB 15 para no tocar los datos
 // de la demo (DB 0). Requiere `docker compose up valkey`.
+import ejemplo from '../../contrato/ejemplos/sync-respuesta.json';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { comoRol } from './ayuda';
 
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379/15';
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
 
-const { default: app, valkey, cerrar, DIAS_SEGUIMIENTO } = await import('../src/index');
+const { default: raiz, valkey, cerrar, DIAS_SEGUIMIENTO } = await import('../src/index');
+const app = comoRol(raiz, valkey, 'coordinacion');
 
 const DIA = 24 * 60 * 60 * 1000;
 const fechaHace = (dias: number) => new Date(Date.now() - dias * DIA).toISOString().slice(0, 10);
@@ -170,5 +173,12 @@ describe('buscar (C4, motor sin valkey-search)', () => {
     if (r.motor === 'valkey-search') return; // con valkey-bundle el motor es otro y lo cubre busqueda.test.ts
     expect(r.resultados[0]).toMatchObject({ paciente: { id: p.id }, posible: true });
     expect((await app.request('/api/buscar?nombre=Ana')).status).toBe(400);
+  });
+});
+
+describe('contrato', () => {
+  it('responde lo que dice el contrato', async () => {
+    const { peticion, respuesta } = ejemplo;
+    expect(await sync(peticion.eventos)).toEqual(respuesta);
   });
 });

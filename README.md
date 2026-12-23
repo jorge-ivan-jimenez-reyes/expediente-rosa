@@ -68,6 +68,7 @@ La primera vez el contenedor de la API instala dependencias y tarda alrededor de
 
 ```bash
 cd api && pnpm install
+docker compose exec api pnpm usuario demo   # cuentas de la demo
 pnpm seed
 ```
 
@@ -78,13 +79,15 @@ Se puede correr varias veces: la segunda, la API responde todo como repetido. Pa
 Para revisar a mano:
 
 ```bash
-curl http://localhost:8787/api/estadisticas
-curl 'http://localhost:8787/api/buscar?nombre=Eulalia&apellidoPaterno=Garsia&apellidoMaterno=Luna&edad=67'
+TOKEN=$(curl -s -X POST localhost:8787/api/sesion -H 'content-type: application/json' \
+  -d '{"usuario":"coordinacion","contrasena":"demo-eira-2026"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+curl -H "authorization: Bearer $TOKEN" http://localhost:8787/api/estadisticas
+curl -H "authorization: Bearer $TOKEN" 'http://localhost:8787/api/buscar?nombre=Eulalia&apellidoPaterno=Garsia&apellidoMaterno=Luna&edad=67'
 ```
 
 ### 3. Panel web
 
-Abre http://localhost:8787/panel. Escribe tu nombre y elige el área: Coordinación (tablero, seguimiento y bitácora) o Patología (muestras por interpretar; la cédula es opcional). No es un login: solo registra quién hace cada cosa en la bitácora.
+Abre http://localhost:8787/panel. Entra con `coordinacion` (tablero, seguimiento y bitácora) o `patologia` (muestras por interpretar), contraseña `demo-eira-2026`. En la app de iPhone, `enfermera`, `medico` o `coordinacion` con la misma contraseña. El rol sale de la cuenta y su nombre queda en la bitácora.
 
 ### 4. App de iPhone
 
@@ -94,7 +97,7 @@ cd ios && xcodegen && open ExpedienteRosa.xcodeproj
 
 Elige el simulador iPhone 17 y corre el esquema `ExpedienteRosa`. En el simulador la app llega sola a la API en `http://localhost:8787/api`.
 
-Para probar sin señal en el simulador: pestaña Jornada, activa «Simular sin señal». Da de alta pacientes o agrega estudios y el contador de pendientes sube. Apaga el interruptor y toca «Sincronizar»: el contador baja a cero y `curl http://localhost:8787/api/estadisticas` muestra los registros nuevos. Si sincronizas otra vez, el servidor responde que todo era repetido.
+Para probar sin señal en el simulador: pestaña Jornada, activa «Simular sin señal». Da de alta pacientes o agrega estudios y el contador de pendientes sube. Apaga el interruptor y toca «Sincronizar»: el contador baja a cero y `/api/estadisticas` muestra los registros nuevos. Si sincronizas otra vez, el servidor responde que todo era repetido.
 
 Para un iPhone físico:
 
@@ -136,9 +139,9 @@ Para desplegarlo hay dos caminos. El primero es una Mac en la oficina de coordin
 
 ## Credenciales
 
-Ninguna. No hay llaves de terceros porque la IA corre en el teléfono y, para el asistente, en la Mac de la API. Las variables de la API están en `.env.example` y los valores por defecto sirven para correrlo en local: `VALKEY_URL` (`redis://localhost:6379`) y `PORT` (`8787`).
+Las cuentas de la demo usan la contraseña pública `demo-eira-2026`; para una cuenta real, `pnpm usuario` en `api/` explica cómo crearla. No hay llaves de terceros porque la IA corre en el teléfono y, para el asistente, en la Mac de la API. Las variables de la API están en `.env.example` y los valores por defecto sirven para correrlo en local: `VALKEY_URL` (`redis://localhost:6379`) y `PORT` (`8787`).
 
-`CLAVE_DATOS` es opcional: una llave de 32 bytes en base64 que cifra en reposo, con AES-256-GCM, la nota de cada estudio y el consentimiento. Sin ella la API guarda en claro y lo avisa en el log. `docker-compose.yml` no la pasa al contenedor; para probar el cifrado, corre la API fuera de Docker:
+`CLAVE_DATOS` es opcional: una llave de 32 bytes en base64 que cifra en reposo, con AES-256-GCM, la nota de cada estudio y el consentimiento. Sin ella la API guarda en claro y lo avisa en el log. `docker-compose.yml` la toma del ambiente o de `.env`, igual que `NODE_ENV` y `PROXY_CONFIANZA`. Para probar el cifrado fuera de Docker:
 
 ```bash
 docker compose stop api
@@ -152,7 +155,7 @@ curl http://localhost:8787/api/salud      # "cifrado":true
 - **Datos mínimos.** Nombre, apellidos, edad o fecha de nacimiento y comunidad. No se piden dirección, teléfono ni CURP.
 - **Consentimiento firmado.** La Ley Federal de Protección de Datos Personales en Posesión de los Particulares (DOF, 20 de marzo de 2025) pide consentimiento expreso y por escrito para datos de salud. La paciente firma en la pantalla y sin firma no se guarda. El trazo se queda en el teléfono; al servidor va la fecha del consentimiento.
 - **IA en el teléfono y en la Mac.** Leer hojas, explicar coincidencias y resumir el historial no manda datos de salud a ningún servicio en la nube. El asistente del panel usa el modelo de Apple en la misma Mac que la API.
-- **Roles.** Enfermería captura y no ve resultados. Médico ve el historial y agrega estudios. Coordinación revisa duplicados, conflictos, seguimiento y bitácora. Patología solo ve las muestras por interpretar. En esta versión el rol se elige sin login.
+- **Roles.** Enfermería captura y no ve resultados. Médico ve el historial y agrega estudios. Coordinación revisa duplicados, conflictos, seguimiento y bitácora. Patología solo ve las muestras por interpretar. El rol sale de la cuenta con la que se entra; qué parte del expediente ve cada rol todavía lo decide la app, no el servidor.
 - **Nunca se fusiona solo.** El servidor propone posibles duplicados; unir dos expedientes lo decide una persona, y la ficha unida queda marcada, no se borra.
 - **Bitácora sin datos clínicos.** Registra quién hizo qué, cuándo, desde qué dispositivo y el folio de la paciente, sin resultados, clasificaciones, notas ni valores de campos. De las consultas al asistente guarda solo quién preguntó, sin la pregunta ni la respuesta.
 - **Cifrado en reposo** de notas y consentimiento con `CLAVE_DATOS`.
@@ -180,7 +183,7 @@ Todo va bajo `/api`. El detalle de cada respuesta está en [`SPEC.md`](SPEC.md#e
 | `GET /bitacora` · `GET /estadisticas` · `GET /salud` | Bitácora, totales y estado de la API |
 | `POST /asistente` | Pregunta en español; cifras de la API redactadas por el modelo de Apple en la Mac |
 
-Valkey guarda cada paciente en un hash con versión, los estudios en listas y las visitas en un sorted set por fecha. Las llaves de envío van con `SET NX` y caducan en 30 días, y así un reenvío no duplica. Hay sets por apellido fonético y por apellido más año para comparar solo contra candidatas probables, y un índice vectorial de valkey-search sobre trigramas fonéticos del nombre. Duplicados, seguimiento, conflictos y muestras por interpretar van en sorted sets; la bitácora en un stream, y el conteo en vivo de la jornada en un canal pub/sub por comunidad. La lógica de coincidencias está en `api/src/coincidencias.ts` y su puerto en `ios/ExpedienteRosa/Coincidencias/`; las dos dan el mismo resultado con los casos de `api/test/coincidencias.test.ts`.
+Valkey guarda cada paciente en un hash con versión, los estudios en listas y las visitas en un sorted set por fecha. Las llaves de envío van con `SET NX` y caducan en 30 días, y así un reenvío no duplica. Hay sets por apellido fonético y por apellido más año para comparar solo contra candidatas probables, y un índice vectorial de valkey-search sobre trigramas fonéticos del nombre. Duplicados, seguimiento, conflictos y muestras por interpretar van en sorted sets; la bitácora en un stream, y el conteo en vivo de la jornada en un canal pub/sub por comunidad. La lógica de coincidencias está en `api/src/coincidencias.ts` y sus puertos en `ios/ExpedienteRosa/Coincidencias/` y `android/nucleo/`; los tres dan el mismo resultado con los casos de `contrato/casos-coincidencias.json`.
 
 ## Estructura
 
@@ -189,6 +192,8 @@ api/src/                 API Hono: rutas, coincidencias, búsqueda, cifrado, asi
 asistente/               binario Swift con Foundation Models que redacta las respuestas del asistente
 api/scripts/seed.ts      carga de datos ficticios por POST /api/sync
 api/test/                pruebas (vitest)
+contrato/                casos de coincidencias, JSON Schema de /api/sync y ejemplos, para todos los clientes
+android/                 lógica en Kotlin para una futura app; todavía no hay app (ver android/README.md)
 ios/project.yml          proyecto XcodeGen
 ios/ExpedienteRosa/      app: Modelo, Sync, Coincidencias, Inteligencia, Pantallas, Recursos
 ios/ExpedienteRosaTests/ pruebas XCTest

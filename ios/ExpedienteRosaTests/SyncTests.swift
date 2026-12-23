@@ -6,7 +6,14 @@ import SwiftData
 @MainActor
 final class SyncTests: XCTestCase {
     let caida = ClienteAPI(base: URL(string: "http://127.0.0.1:1/api")!, espera: 3)
-    let real = ClienteAPI(base: URL(string: "http://localhost:8787/api")!)
+    var real = ClienteAPI(base: URL(string: "http://localhost:8787/api")!, token: { nil })
+
+    /// La API local pide sesión: entra con la cuenta de la demo (`pnpm usuario demo`).
+    private func entrarAlReal() async throws {
+        let e = try await real.entrar(usuario: "coordinacion", contrasena: "demo-eira-2026")
+        let token = e.token
+        real.token = { token }
+    }
     let firma = Data("trazo-ficticio".utf8)
 
     private func nuevoContexto() throws -> ModelContext {
@@ -65,6 +72,7 @@ final class SyncTests: XCTestCase {
     func testTresAltasSinSenalLuegoSincroniza() async throws {
         let arriba = await real.salud()
         try XCTSkipUnless(arriba, "API local no está arriba")
+        do { try await entrarAlReal() } catch { throw XCTSkip("sin la cuenta demo en la API local: pnpm usuario demo") }
         let ctx = try nuevoContexto()
         let sync = Sincronizador(contexto: ctx, api: caida, autor: "enf-xctest", vigilarRed: false)
         let comunidad = "Prueba-XCTest"
@@ -92,5 +100,74 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(r2.repetidos, 3)
         let despues = try await real.pacientes(comunidad: comunidad).filter { ids.contains($0.id) }
         XCTAssertEqual(despues.count, 3)
+    }
+}
+
+
+/// Respuestas falsas del servidor, para probar la sesión sin levantar la API.
+final class ServidorFalso: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var codigo = 200
+    nonisolated(unsafe) static var cuerpo = Data("{}".utf8)
+    nonisolated(unsafe) static var ultimaAutorizacion: String?
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.ultimaAutorizacion = request.value(forHTTPHeaderField: "Authorization")
+        let r = HTTPURLResponse(url: request.url!, statusCode: Self.codigo, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: r, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Self.cuerpo)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+
+    static func cliente(token: String?) -> ClienteAPI {
+        let c = URLSessionConfiguration.ephemeral
+        c.protocolClasses = [ServidorFalso.self]
+        return ClienteAPI(base: URL(string: "https://falso.local/api")!, sesion: URLSession(configuration: c), espera: 3, token: { token })
+    }
+}
+
+@MainActor
+final class SesionTests: XCTestCase {
+    private func nuevoContexto() throws -> ModelContext {
+        let c = try ModelContainer(for: Schema(Esquema.modelos), configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        addTeardownBlock { _ = c }
+        return c.mainContext
+    }
+
+    func testMandaElTokenEnCadaPeticion() async throws {
+        ServidorFalso.codigo = 200; ServidorFalso.cuerpo = Data("[]".utf8)
+        _ = try await ServidorFalso.cliente(token: "abc").conflictos()
+        XCTAssertEqual(ServidorFalso.ultimaAutorizacion, "Bearer abc")
+    }
+
+    func testContrasenaMalaDaElMensajeDelServidor() async throws {
+        ServidorFalso.codigo = 401
+        ServidorFalso.cuerpo = Data(#"{"error":"El usuario o la contraseña no coinciden."}"#.utf8)
+        do {
+            _ = try await ServidorFalso.cliente(token: nil).entrar(usuario: "x", contrasena: "y")
+            XCTFail("debía fallar")
+        } catch {
+            XCTAssertEqual(error as? ErrorSync, .noEntro("El usuario o la contraseña no coinciden."))
+        }
+    }
+
+    /// Sesión vencida a media jornada: no se borra nada, y la app pide volver a entrar.
+    func testSesionVencidaConservaLaColaYPideEntrar() async throws {
+        ServidorFalso.codigo = 401; ServidorFalso.cuerpo = Data(#"{"error":"Necesitas entrar de nuevo."}"#.utf8)
+        let ctx = try nuevoContexto()
+        let sync = Sincronizador(contexto: ctx, api: ServidorFalso.cliente(token: "vencido"), vigilarRed: false)
+        try sync.repositorio.alta(NuevaPaciente(nombre: "Herminia", apellidoPaterno: "Zacarías", edad: 47, comunidad: "Prueba"), firma: Data("f".utf8))
+        do { try await sync.sincronizar(); XCTFail("debía fallar") } catch {
+            XCTAssertEqual(error as? ErrorSync, .sesionVencida)
+        }
+        XCTAssertEqual(sync.pendientes, 1)
+        XCTAssertTrue(sync.necesitaEntrar)
+        XCTAssertEqual(sync.ultimoError, ErrorSync.sesionVencida.errorDescription)
+    }
+
+    func testLaCuentaDeCoordinacionEsCoordinadoraEnLaApp() {
+        XCTAssertEqual(Cuenta(login: "a", rol: "coordinacion", nombre: "Ana").rolApp, .coordinadora)
+        XCTAssertNil(Cuenta(login: "p", rol: "patologia", nombre: "Pat").rolApp)
     }
 }
