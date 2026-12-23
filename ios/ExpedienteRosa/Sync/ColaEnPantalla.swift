@@ -86,13 +86,19 @@ extension Repositorio {
     }
 
     // MARK: Corregir lo que el servidor no aceptó. No lo guardó, así que se cambia el mismo registro, con otra llave.
+    // Si corrige otra persona queda a su nombre, y lo que se capturó primero se guarda en `original`.
 
     private func enCola(_ llave: String) -> EventoPendiente? {
         try? contexto.fetch(FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.llave == llave && $0.confirmadoEn == nil })).first
     }
 
-    private func reemplazar(_ ev: EventoPendiente, con payload: Data) throws {
+    /// Quién capturó lo que se va a corregir: `suyo` es el nombre que lleva.
+    private func esDeOtra(_ ev: EventoPendiente, _ suyo: String?) -> Bool { !esMio(ev, autor: suyo) }
+
+    private func reemplazar(_ ev: EventoPendiente, con payload: Data, deOtra: Bool) throws {
+        if deOtra { ev.original = ev.original ?? ev.payload; ev.login = login }
         ev.payload = payload
+        ev.enviado = false
         ev.llave = UUID().uuidString
         ev.motivo = nil
         do { try contexto.save() } catch { contexto.rollback(); throw error }
@@ -105,8 +111,10 @@ extension Repositorio {
     }
 
     func corregirAlta(_ ev: EventoPendiente, _ p: Paciente, _ campos: [String: ValorCampo]) throws {
+        let deOtra = esDeOtra(ev, p.creadaPor)
         for (k, v) in campos { p.poner(k, v) }
-        try reemplazar(ev, con: try JSONEncoder().encode(p.dto))
+        if deOtra { p.creadaPor = autor }
+        try reemplazar(ev, con: try JSONEncoder().encode(p.dto), deOtra: deOtra)
     }
 
     func estudio(enCola llave: String) -> Estudio? {
@@ -117,12 +125,14 @@ extension Repositorio {
     func corregirEstudio(_ llave: String, _ e: NuevoEstudio) throws {
         guard let ev = enCola(llave), let local = estudio(enCola: llave), let id = ev.dto?.pacienteId else { return }
         let (nota, clasificacion) = try textos(de: e)
+        let deOtra = esDeOtra(ev, local.registradoPor)
+        if deOtra { local.registradoPor = autor }
         local.tipo = e.tipo; local.resultado = e.resultado; local.nota = nota
         local.clasificacion = clasificacion; local.conducta = e.conducta
         local.etapa = Etapa.alGuardar(e.tipo, e.resultado)
-        var dto = local.dto
-        dto.pacienteId = id   // viaja con el id con el que se capturó
-        try reemplazar(ev, con: try JSONEncoder().encode(dto))
+        let interpretado = local.etapa == .interpretado
+        local.interpretadoPor = interpretado ? autor : nil; local.interpretadoEn = interpretado ? .now : nil
+        try reemplazar(ev, con: try JSONEncoder().encode(local.dto(de: id)), deOtra: deOtra)
     }
 
     func visita(enCola llave: String) -> Visita? {
@@ -134,10 +144,10 @@ extension Repositorio {
         guard let ev = enCola(llave), let local = visita(enCola: llave), let id = ev.dto?.pacienteId else { return }
         guard !comunidad.limpio.isEmpty else { throw Falla.faltaComunidad }
         guard motivo.limpio.count <= 200 else { throw Falla.motivoLargo }
+        let deOtra = esDeOtra(ev, local.registradaPor)
+        if deOtra { local.registradaPor = autor }
         local.comunidad = comunidad.limpio; local.motivo = motivo.limpio.nilSiVacio
-        var dto = local.dto
-        dto.pacienteId = id
-        try reemplazar(ev, con: try JSONEncoder().encode(dto))
+        try reemplazar(ev, con: try JSONEncoder().encode(local.dto(de: id)), deOtra: deOtra)
     }
 
     func volverAFirmar(_ llave: String, firma: FirmaCapturada, texto: TextoConsentimiento) throws {
@@ -146,7 +156,8 @@ extension Repositorio {
         guard firma.vale else { throw Falla.sinFirma }
         let ahora = Date.now
         if let p = try Uniones(contexto: contexto).ficha(id) { p.consentimientoFirmado = firma.dibujo }
-        try reemplazar(ev, con: try JSONEncoder().encode(consentimiento(de: id, firma: firma, texto: texto, aceptado: ahora)))
+        try reemplazar(ev, con: try JSONEncoder().encode(consentimiento(de: id, firma: firma, texto: texto, aceptado: ahora)),
+                       deOtra: esDeOtra(ev, ev.dto?.consentimiento?.registradoPor))
     }
 
     // MARK: Descartar
@@ -177,10 +188,29 @@ extension Repositorio {
             }
         case "visita":
             if let id = dto?.visita?.id {
+                // Sin ella no se sabría de qué día son.
+                guard try contexto.fetchCount(FetchDescriptor<Estudio>(predicate: #Predicate { $0.visitaId == id })) == 0 else { throw Falla.visitaConEstudios }
                 for v in try contexto.fetch(FetchDescriptor<Visita>(predicate: #Predicate { $0.id == id })) { contexto.delete(v) }
             }
+        case "actualizacion": if let ficha { try regresar(ev, en: ficha) }
         default: break
         }
         return ficha?.comunidad
+    }
+
+    /// La corrección no se aplicó: la ficha vuelve a decir lo que decía, salvo lo que otra corrección cambió después.
+    /// No guarda.
+    func regresar(_ ev: EventoPendiente, en p: Paciente) throws {
+        let siguientes = try contexto.fetch(FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.tipo == "actualizacion" && $0.confirmadoEn == nil },
+                                                                             sortBy: [SortDescriptor(\.creado)]))
+            .filter { $0.llave != ev.llave && $0.creado > ev.creado && $0.dto?.pacienteId == p.id }
+        for (campo, valor) in ev.valoresAntes {
+            if let otra = siguientes.first(where: { $0.dto?.actualizacion?.campos[campo] != nil }) {
+                otra.antes = try JSONEncoder().encode(otra.valoresAntes.merging([campo: valor]) { $1 })
+            } else {
+                p.poner(campo, valor)
+            }
+        }
+        ev.antes = nil
     }
 }

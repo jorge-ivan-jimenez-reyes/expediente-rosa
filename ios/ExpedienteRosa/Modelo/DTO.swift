@@ -185,6 +185,13 @@ extension EventoPendiente {
     }
 }
 
+extension EventoPendiente {
+    /// Vacío si no es una corrección o la dejó una versión anterior de la app.
+    var valoresAntes: Paciente.Instantanea {
+        antes.flatMap { try? JSONDecoder().decode(Paciente.Instantanea.self, from: $0) } ?? [:]
+    }
+}
+
 struct PeticionSync: Encodable, Sendable {
     static let protocolo = 1
     var protocolo = Self.protocolo
@@ -392,6 +399,8 @@ extension Estudio {
                    nota: nota, registradoPor: registradoPor, visitaId: visitaId, clasificacion: clasificacion,
                    conducta: conductaRaw, etapa: etapaRaw)
     }
+    /// Con el id de la ficha en la que se capturó, aunque ya se vea en otra.
+    func dto(de pacienteId: String) -> EstudioDTO { var d = dto; d.pacienteId = pacienteId; return d }
 }
 
 extension Visita {
@@ -399,6 +408,7 @@ extension Visita {
         VisitaDTO(id: id, pacienteId: pacienteId, fecha: ISO.texto(fecha), comunidad: comunidad, motivo: motivo,
                   registradaPor: registradaPor, estado: estado, jornada: jornada)
     }
+    func dto(de pacienteId: String) -> VisitaDTO { var d = dto; d.pacienteId = pacienteId; return d }
 }
 
 // MARK: - Jornadas programadas (GET /api/jornadas)

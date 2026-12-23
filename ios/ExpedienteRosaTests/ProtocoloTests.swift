@@ -8,7 +8,11 @@ import XCTest
 final class ProtocoloTests: XCTestCase {
     private let servidor = ServidorContrato()
 
-    override func setUp() async throws { ServidorFalso.alRecibir = nil }
+    override func setUp() async throws {
+        // Otra prueba pudo dejar una cuenta de enfermería, que no se queda con resultados.
+        UserDefaults.standard.set(Rol.medico.rawValue, forKey: "rol")
+         ServidorFalso.alRecibir = nil
+    }
     override func tearDown() async throws { ServidorFalso.alPedir = nil }
 
     // MARK: Ayudas
@@ -391,12 +395,14 @@ final class ProtocoloTests: XCTestCase {
         XCTAssertEqual(try todas(Estudio.self, s).map(\.pacienteId), [p[1].id])
     }
 
-    func testCapturarEnUnaFichaQueSeAcabaDeUnirQuedaEnLaViva() async throws {
+    func testCapturarEnUnaFichaQueSeAcabaDeUnirSeVeEnLaVivaYRecuerdaLaSuya() async throws {
         let (_, b, ida, idb) = try await duplicada()
         let abierta = try ficha(idb, b)   // la pantalla se quedó con esta
         try await b.sincronizar()
         try b.repositorio.registrarVisita(abierta)
-        XCTAssertEqual(try todas(Visita.self, b).filter { Calendar.current.isDateInToday($0.fecha) }.map(\.pacienteId), [ida])
+        let hoy = try todas(Visita.self, b).filter { Calendar.current.isDateInToday($0.fecha) }
+        XCTAssertEqual(hoy.map(\.pacienteId), [ida])
+        XCTAssertEqual(hoy.map(\.fichaOriginal), [idb], "si la unión se deshace, regresa a la suya")
         try await b.sincronizar()
         XCTAssertEqual(b.pendientes, 0)
     }
@@ -754,7 +760,7 @@ final class ProtocoloTests: XCTestCase {
         XCTAssertTrue(s.rechazados.isEmpty)
         let leocadia = try ficha("p-prueba-001", s)
         XCTAssertEqual(leocadia.idExterno, "X-9", "el número no se pierde al cambiar de nombre el campo")
-        XCTAssertEqual(leocadia.edadDesde, "2024-11-21")
+        XCTAssertEqual(leocadia.edadDesde, leocadia.edadEn, "la edad es del día en que se corrigió, no del alta")
         XCTAssertEqual(leocadia.consentimientoFirmado, Data("trazo-viejo".utf8))
         XCTAssertEqual(try todas(Estudio.self, s).first?.interpretadoPor != nil, true)
         let creado = try XCTUnwrap(try eventos(s).first { $0.tipo == "actualizacion" }).creado
@@ -766,6 +772,7 @@ final class ProtocoloTests: XCTestCase {
         let enServidor = try XCTUnwrap(servidor.base.pacientes["p-prueba-001"])
         XCTAssertEqual(enServidor["idExterno"] as? String, "X-9")
         XCTAssertEqual(enServidor["edadEn"] as? String, Dia.texto(creado), "el día en que se dijo, no el de hoy")
+        XCTAssertEqual(leocadia.edadEn, Dia.texto(creado), "el teléfono y el servidor usan la misma fecha")
 
         // Y se vuelve a abrir igual.
         let otra = Almacen(url: url)

@@ -27,6 +27,11 @@ enum Config {
         return d
     }
 
+    /// La cuenta con la que se entró.
+    static var login: String? { UserDefaults.standard.string(forKey: "login")?.nilSiVacio }
+    /// Esta cuenta no puede ver resultados, así que tampoco se le quedan guardados.
+    static var sinResultados: Bool { UserDefaults.standard.string(forKey: "rol") == Rol.enfermeria.rawValue }
+
     /// Quién captura, para la bitácora: «Rocío (Enfermería)». Sin nombre: «Enfermería · a1b2».
     static var autor: String {
         let d = UserDefaults.standard

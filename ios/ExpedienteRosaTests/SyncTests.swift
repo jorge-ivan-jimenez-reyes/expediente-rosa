@@ -79,6 +79,10 @@ final class SyncTests: XCTestCase {
         }
         let recortado = #"{"id":"e-3","pacienteId":"p-prueba-003","tipo":"papanicolaou","fecha":"2026-11-21","registradoPor":"enf","etapa":"interpretado"}"#
         let completo = #"{"id":"e-3","pacienteId":"p-prueba-003","tipo":"papanicolaou","fecha":"2026-11-21","registradoPor":"enf","etapa":"interpretado","resultado":"anormal","clasificacion":"Bethesda: HSIL","conducta":"referencia","nota":"colposcopia"}"#
+        // Con cuenta de médico, que sí puede verlo. A enfermería se le quita: AuditoriaIphoneTests.test01.
+        let rol = UserDefaults.standard.string(forKey: "rol")
+        UserDefaults.standard.set(Rol.medico.rawValue, forKey: "rol")
+        defer { UserDefaults.standard.set(rol, forKey: "rol") }
         let ctx = try nuevoContexto()
         let sync = Sincronizador(contexto: ctx, api: caida, vigilarRed: false)
 
@@ -101,7 +105,7 @@ final class SyncTests: XCTestCase {
         try await entrarAlReal()   // cuentas de `pnpm usuario demo`
         let ctx = try nuevoContexto()
         let sync = Sincronizador(contexto: ctx, api: caida, autor: "enf-xctest", vigilarRed: false)
-        let comunidad = "Prueba-XCTest"
+        let comunidad = "Prueba-XCTest-\(UUID().uuidString.prefix(6))"
         var ids: [String] = []
         for (n, a) in [("Herminia", "Zacarías"), ("Leocadia", "Xolalpa"), ("Petra", "Ocotlán")] {
             ids.append(try sync.repositorio.alta(NuevaPaciente(nombre: n, apellidoPaterno: a, edad: 40, comunidad: comunidad), firma: firma, texto: .demo).id)
@@ -210,7 +214,7 @@ final class SyncTests: XCTestCase {
         try XCTSkipIf(ProcessInfo.processInfo.environment["API_PRUEBAS"] == nil, "sin API_PRUEBAS")
         try await entrarAlReal()
         let s = Sincronizador(contexto: try nuevoContexto(), api: real, autor: "tel-c", vigilarRed: false)
-        let p = try s.repositorio.alta(NuevaPaciente(nombre: "Petra", apellidoPaterno: "Ocotlán", edad: 51, comunidad: "Prueba-XCTest"), firma: firma, texto: .demo)
+        let p = try s.repositorio.alta(NuevaPaciente(nombre: "Petra", apellidoPaterno: "Ocotlán", edad: 51, comunidad: "Prueba-XCTest-\(UUID().uuidString.prefix(6))"), firma: firma, texto: .demo)
         let v = try s.repositorio.registrarVisita(p)
         try await s.sincronizar()
         XCTAssertEqual(s.pendientes, 0)

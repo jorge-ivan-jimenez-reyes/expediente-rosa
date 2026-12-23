@@ -113,6 +113,10 @@ final class Estudio {
     var tipoNombre: String { TipoEstudio(rawValue: tipoRaw)?.nombre ?? tipoRaw.capitalizandoPrimera }
     /// Ya se interpretó, pero lo bajó una cuenta que no recibe resultados.
     var resultadoSinBajar: Bool { resultado == .pendiente && (etapa == .interpretado || etapa == .avisado) }
+    /// Lo que no puede ver enfermería. Queda qué estudio es, de cuándo y en qué etapa va.
+    func quitarLoClinico() {
+        resultado = .pendiente; nota = nil; clasificacion = nil; conducta = nil; interpretadoPor = nil; interpretadoEn = nil
+    }
     var resultado: Resultado { get { Resultado(rawValue: resultadoRaw) ?? .pendiente } set { resultadoRaw = newValue.rawValue } }
 
     init(id: String = UUID().uuidString, pacienteId: String, tipo: TipoEstudio, fecha: Date = .now,
@@ -204,6 +208,14 @@ final class EventoPendiente {
     var motivo: String?
     /// Con `motivo`: se vuelve a mandar solo. Si no, espera a que alguien lo corrija.
     var reintentable: Bool = false
+    /// Ya salió y no se sabe si el servidor lo guardó: no se edita ni se reemplaza. Lo que siga es otro evento.
+    var enviado: Bool = false
+    /// La cuenta de quien lo capturó: dos personas pueden llamarse igual. nil en lo de antes de esta versión.
+    var login: String?
+    /// Lo que mandaba antes de que lo corrigiera otra persona, tal como se capturó.
+    var original: Data?
+    /// En una corrección: JSON de lo que decía la ficha en los campos que cambia, por si no se aplica.
+    var antes: Data?
 
     init(llave: String = UUID().uuidString, tipo: String, payload: Data, creado: Date = .now) {
         self.llave = llave; self.tipo = tipo; self.payload = payload; self.creado = creado
@@ -223,6 +235,9 @@ final class EstadoSync {
     var logo: Data?
     /// JSON de `[clave de comunidad: Bajada]`.
     var bajadas: Data?
+
+    /// JSON de los pares ya decididos: el cursor ya pasó por ellos y el servidor no los repite.
+    var pares: Data?
 
     /// De qué servidor es lo guardado, también la cola.
     var servidor: String?

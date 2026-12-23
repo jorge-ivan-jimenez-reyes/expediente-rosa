@@ -7,7 +7,7 @@ import SwiftData
 struct Repositorio {
     enum Falla: LocalizedError, Equatable {
         case sinFirma, sinTexto, faltaNombre, faltaComunidad, faltaEdad, falta(String), nacimientoInvalido, edadInvalida, notaLarga
-        case sinCambios, campoNoEditable(String), campoVacio(String), motivoLargo, clasificacionLarga
+        case sinCambios, campoNoEditable(String), campoVacio(String), motivoLargo, clasificacionLarga, visitaConEstudios
         var errorDescription: String? {
             switch self {
             case .sinFirma: "Sin firma de consentimiento no se puede guardar."
@@ -24,6 +24,7 @@ struct Repositorio {
             case .campoVacio(let c): "El campo «\(c)» no puede quedar vacío."
             case .motivoLargo: "El motivo no puede pasar de 200 caracteres."
             case .clasificacionLarga: "La clasificación no puede pasar de 100 caracteres."
+            case .visitaConEstudios: "Hay estudios de esa visita. Corrígela o descarta antes esos estudios."
             }
         }
     }
@@ -31,6 +32,8 @@ struct Repositorio {
     let contexto: ModelContext
     /// Quién registra (va a `creadaPor` / `registradoPor`).
     var autor: String
+    /// Su cuenta: con ella se sabe si dos registros son de la misma persona.
+    var login: String?
     /// Se llama después de cada escritura (el Sincronizador lo usa para contar pendientes).
     var alCambiar: (@MainActor () -> Void)?
     /// Jornada en curso, elegida en «Antes de salir» (AppStorage "comunidad" y "estado"). Va en cada visita nueva.
@@ -39,12 +42,12 @@ struct Repositorio {
     /// Qué campos del alta pide la organización.
     var formulario: Formulario
 
-    init(contexto: ModelContext, autor: String = Config.dispositivo, alCambiar: (@MainActor () -> Void)? = nil,
+    init(contexto: ModelContext, autor: String = Config.dispositivo, login: String? = nil, alCambiar: (@MainActor () -> Void)? = nil,
          comunidadJornada: String? = UserDefaults.standard.string(forKey: "comunidad"),
          estadoJornada: String? = UserDefaults.standard.string(forKey: "estado"), formulario: Formulario = Formulario()) {
         self.formulario = formulario
         // El servidor no acepta un registro sin quién lo hizo.
-        self.contexto = contexto; self.autor = autor.limpio.nilSiVacio ?? Config.dispositivo; self.alCambiar = alCambiar
+        self.contexto = contexto; self.autor = autor.limpio.nilSiVacio ?? Config.dispositivo; self.login = login; self.alCambiar = alCambiar
         self.comunidadJornada = comunidadJornada?.limpio.nilSiVacio
         self.estadoJornada = estadoJornada?.limpio.nilSiVacio
     }
@@ -94,10 +97,8 @@ struct Repositorio {
         paciente.entidadNacimiento = entidad
         paciente.idExterno = externo
         try guardar([paciente], [
-            EventoPendiente(tipo: "alta", payload: try JSONEncoder().encode(paciente.dto), creado: ahora),
-            // Después del alta: la cola va por `creado`.
-            EventoPendiente(tipo: "consentimiento", payload: try JSONEncoder().encode(consentimiento(de: paciente.id, firma: firma, texto: texto, aceptado: ahora)),
-                            creado: ahora.addingTimeInterval(0.001)),
+            EventoPendiente(tipo: "alta", payload: try JSONEncoder().encode(paciente.dto)),
+            EventoPendiente(tipo: "consentimiento", payload: try JSONEncoder().encode(consentimiento(de: paciente.id, firma: firma, texto: texto, aceptado: ahora))),
         ])
         return paciente
     }
@@ -108,22 +109,25 @@ struct Repositorio {
                           firma: .init(metodo: firma.metodo.rawValue, trazos: firma.trazos))
     }
 
+    /// Si la ficha ya se unió a otra, se ve en la que quedó, pero guarda de cuál venía y viaja con esa: el servidor
+    /// redirige, y si la unión se deshace regresa a la suya.
     /// Guarda el estudio y encola el evento "estudio". Lo liga a la visita de ese día de la paciente
     /// (normalmente hoy); si no hay, la crea y encola también el evento "visita", todo en el mismo `save()`.
     @discardableResult
     func agregarEstudio(_ e: NuevoEstudio, a ficha: Paciente) throws -> Estudio {
-        let p = viva(de: ficha)
+        let p = viva(de: ficha), origen = p.id == ficha.id ? nil : ficha.id
         let (nota, clasificacion) = try textos(de: e)
 
         var registros: [any PersistentModel] = []
         var eventos: [EventoPendiente] = []
         let delDia: Visita
-        if let ya = try visita(de: p, dia: e.fecha) {
+        if let ya = try visita(de: p, dia: e.fecha, origen: origen) {
             delDia = ya
         } else {
             delDia = nuevaVisita(p, fecha: e.fecha, motivo: "jornada de tamizaje")
+            delDia.fichaOriginal = origen
             registros.append(delDia)
-            eventos.append(EventoPendiente(tipo: "visita", payload: try JSONEncoder().encode(delDia.dto)))
+            eventos.append(EventoPendiente(tipo: "visita", payload: try JSONEncoder().encode(delDia.dto(de: ficha.id))))
         }
         let etapa = Etapa.alGuardar(e.tipo, e.resultado)
         let estudio = Estudio(pacienteId: p.id, tipo: e.tipo, fecha: e.fecha, resultado: e.resultado,
@@ -131,10 +135,9 @@ struct Repositorio {
                               clasificacion: clasificacion, conducta: e.conducta, etapa: etapa,
                               interpretadoPor: etapa == .interpretado ? autor : nil,
                               interpretadoEn: etapa == .interpretado ? .now : nil)
+        estudio.fichaOriginal = origen
         registros.append(estudio)
-        // La visita va antes en la cola (se ordena por `creado`).
-        eventos.append(EventoPendiente(tipo: "estudio", payload: try JSONEncoder().encode(estudio.dto),
-                                       creado: (eventos.first?.creado ?? .now).addingTimeInterval(0.001)))
+        eventos.append(EventoPendiente(tipo: "estudio", payload: try JSONEncoder().encode(estudio.dto(de: ficha.id))))
         try guardar(registros, eventos)
         return estudio
     }
@@ -152,12 +155,13 @@ struct Repositorio {
     /// Registra que la paciente vino hoy y encola el evento "visita". Si ya hay visita de hoy, la devuelve sin duplicar.
     @discardableResult
     func registrarVisita(_ ficha: Paciente, motivo: String? = nil) throws -> Visita {
-        let p = viva(de: ficha)
+        let p = viva(de: ficha), origen = p.id == ficha.id ? nil : ficha.id
         let motivo = motivo?.limpio.nilSiVacio
         if let motivo, motivo.count > 200 { throw Falla.motivoLargo }
-        if let ya = try visita(de: p, dia: .now) { return ya }
+        if let ya = try visita(de: p, dia: .now, origen: origen) { return ya }
         let v = nuevaVisita(p, fecha: .now, motivo: motivo)
-        try guardar([v], [EventoPendiente(tipo: "visita", payload: try JSONEncoder().encode(v.dto))])
+        v.fichaOriginal = origen
+        try guardar([v], [EventoPendiente(tipo: "visita", payload: try JSONEncoder().encode(v.dto(de: ficha.id)))])
         return v
     }
 
@@ -169,7 +173,8 @@ struct Repositorio {
     /// la última que se sabe del servidor (solo la mueve el Sincronizador). Manda solo los campos que se
     /// pasan (los cambiados). Si en el servidor alguien más ya cambió a la paciente, no se aplica allá y
     /// queda en /conflictos para la coordinadora.
-    /// Si ya hay una corrección suya por mandar, se juntan en una. La de otra persona va aparte, con su nombre.
+    /// Si ya hay una corrección suya que no ha salido, se juntan en una. La de otra persona, o la que sigue a una que ya
+    /// salió, va aparte y la espera: la que salió hace falta completa si el servidor se restaura de un respaldo.
     /// `desde`: lo que se veía al empezar a escribir. Si mientras tanto bajó del servidor otro valor para uno de estos
     /// campos, viaja con la versión de entonces y lo decide coordinación.
     /// Si el servidor no aceptó su alta, se corrige el alta. En una ficha que ya se unió se manda con el id que se
@@ -198,31 +203,37 @@ struct Repositorio {
         if limpios["edad"] != nil { limpios["edadEn"] = .texto(Dia.hoy) }   // la edad siempre va con su fecha
         if let ev = try altaRechazada(de: p) { return try corregirAlta(ev, p, limpios) }
 
-        let ultima = try correccionPendiente(de: p), previa = ultima?.dto.autor == autor ? ultima : nil
+        let ultima = try correccionPendiente(de: p), previa = ultima.flatMap { !$0.evento.enviado && esMio($0.evento, autor: $0.dto.autor) ? $0 : nil }
         let sinCambiar = desde.map { d in limpios.keys.allSatisfy { d.vistos[$0] == .some(p.valor($0)) } } ?? true
         let a = ActualizacionDTO(pacienteId: p.id, campos: (previa?.dto.campos ?? [:]).merging(limpios) { $1 },
                                  versionBase: ultima?.dto.versionBase ?? (sinCambiar ? p.version : desde!.version), autor: autor)
         let payload = try JSONEncoder().encode(a)
         let evento = previa?.evento ?? EventoPendiente(tipo: "actualizacion", payload: payload)
-        let antes = p.instantanea, llaveAntes = evento.llave, payloadAntes = evento.payload, motivoAntes = evento.motivo
+        let antes = p.instantanea, llaveAntes = evento.llave, payloadAntes = evento.payload, motivoAntes = evento.motivo, valoresAntes = evento.antes
+        evento.antes = try JSONEncoder().encode(evento.valoresAntes.merging(limpios.map { ($0.key, p.valor($0.key)) }) { ya, _ in ya })
         if previa != nil {
             // Llave nueva: la anterior pudo llegar sin que volviera la respuesta, y el servidor daría esta por repetida.
             evento.llave = UUID().uuidString
             evento.payload = payload
             evento.motivo = nil
         } else {
+            evento.login = login
+            evento.creado = Self.siguiente()
             contexto.insert(evento)
         }
         for (k, v) in limpios { p.poner(k, v) }
         do {
             try contexto.save()
         } catch {
-            if previa == nil { contexto.delete(evento) } else { evento.llave = llaveAntes; evento.payload = payloadAntes; evento.motivo = motivoAntes }
+            if previa == nil { contexto.delete(evento) } else { evento.llave = llaveAntes; evento.payload = payloadAntes; evento.motivo = motivoAntes; evento.antes = valoresAntes }
             p.restaurar(antes)
             throw error
         }
         alCambiar?()
     }
+
+    /// Lo capturó quien está usando el teléfono. El nombre solo cuenta si de ninguno se sabe la cuenta.
+    func esMio(_ ev: EventoPendiente, autor suyo: String?) -> Bool { ev.login == nil && login == nil ? suyo == autor : ev.login == login }
 
     /// La última por mandar, de quien sea.
     private func correccionPendiente(de p: Paciente) throws -> (evento: EventoPendiente, dto: ActualizacionDTO)? {
@@ -242,15 +253,15 @@ struct Repositorio {
         return (try? contexto.fetch(d)) ?? []
     }
 
-    /// Visita de la paciente en el mismo día (calendario del teléfono).
-    func visita(de p: Paciente, dia: Date) throws -> Visita? {
+    /// Visita de la paciente en el mismo día (calendario del teléfono). Con `origen`, solo la que se capturó en esa ficha.
+    func visita(de p: Paciente, dia: Date, origen: String? = nil) throws -> Visita? {
         let cal = Calendar.current
         let inicio = cal.startOfDay(for: dia)
         guard let fin = cal.date(byAdding: .day, value: 1, to: inicio) else { return nil }
         let id = p.id
         let d = FetchDescriptor<Visita>(predicate: #Predicate { $0.pacienteId == id && $0.fecha >= inicio && $0.fecha < fin },
                                         sortBy: [SortDescriptor(\.fecha)])
-        return try contexto.fetch(d).first
+        return try contexto.fetch(d).first { origen == nil || $0.fichaOriginal == origen }
     }
 
     /// Estudios de la paciente, el más reciente primero.
@@ -270,9 +281,18 @@ struct Repositorio {
         return todas.filter { $0.comunidad.lowercased() == c }
     }
 
+    /// La cola va por `creado`: lo que se captura después sale después, aunque sea en el mismo instante o alguien atrase
+    /// el reloj con la app abierta.
+    private static var ultimo = Date.distantPast
+    private static func siguiente() -> Date {
+        ultimo = max(.now, ultimo.addingTimeInterval(0.001))
+        return ultimo
+    }
+
+    /// Los eventos salen en el orden en que vienen.
     private func guardar(_ registros: [any PersistentModel], _ eventos: [EventoPendiente]) throws {
         for r in registros { contexto.insert(r) }
-        for e in eventos { contexto.insert(e) }
+        for e in eventos { e.login = login; e.creado = Self.siguiente(); contexto.insert(e) }
         do {
             try contexto.save()
         } catch {
