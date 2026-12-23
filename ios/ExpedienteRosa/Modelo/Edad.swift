@@ -34,7 +34,9 @@ enum Edad {
     static func anioEstimado(nacimiento: String?, edad: Int?, edadEn: String?, hoy: String = Dia.hoy) -> Int? {
         let anio: Int?
         if let nacimiento, !nacimiento.isEmpty {
-            anio = Int(String(nacimiento.prefix(4)).trimmingCharacters(in: .whitespaces))
+            // «+198» no es un año, aunque Int lo entienda.
+            let cifras = nacimiento.prefix(4).drop(while: \.isWhitespace)
+            anio = cifras.allSatisfy { ("0"..."9").contains($0) } ? Int(cifras) : nil
         } else if let edad, let en = Dia.partes(edadEn ?? hoy) {
             anio = en.anio - edad
         } else {

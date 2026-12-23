@@ -150,6 +150,15 @@ enum Coincidencias {
         return llaves
     }
 
+    /// Con las que se busca: también con los apellidos volteados, que es como los escribe quien los oye al revés.
+    static func llavesBusqueda(_ p: DatosPaciente) -> [String] {
+        guard let materno = p.apellidoMaterno, !materno.isEmpty else { return llavesBloque(p) }
+        var volteada = p
+        volteada.apellidoPaterno = materno; volteada.apellidoMaterno = p.apellidoPaterno
+        var vistas: Set<String> = []
+        return (llavesBloque(p) + llavesBloque(volteada)).filter { vistas.insert($0).inserted }
+    }
+
     static func comparar(_ a: DatosPaciente, _ b: DatosPaciente) -> ResultadoCoincidencia {
         var razones: [String] = []
         func f(_ s: String?) -> String {
@@ -168,7 +177,7 @@ enum Coincidencias {
         if sPat > 0.9 { razones.append("apellido paterno parecido") }
 
         let ya = anio(a), yb = anio(b)
-        if let na = a.nacimiento, !na.isEmpty, let nb = b.nacimiento, !nb.isEmpty, na == nb {
+        if ya != nil, let na = a.nacimiento, !na.isEmpty, na == b.nacimiento {
             puntaje += 0.15; razones.append("misma fecha de nacimiento")
         } else if let ya, let yb, abs(ya - yb) <= 1 {
             puntaje += 0.1; razones.append("misma edad (±1 año)")

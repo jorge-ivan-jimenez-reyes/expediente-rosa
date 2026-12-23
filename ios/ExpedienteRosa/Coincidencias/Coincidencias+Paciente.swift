@@ -29,7 +29,7 @@ extension Coincidencias {
     /// Solo compara contra pacientes que comparten alguna llave de bloque y que no fueron fusionadas en otra.
     static func buscar(_ q: NuevaPaciente, en pacientes: [Paciente], umbral: Double = UMBRAL_POSIBLE) -> [Candidata] {
         let datos = DatosPaciente(q)
-        let llaves = Set(llavesBloque(datos))
+        let llaves = Set(llavesBusqueda(datos))
         return pacientes
             .filter { $0.fusionadaEn == nil }
             .compactMap { p -> Candidata? in

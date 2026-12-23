@@ -19,7 +19,7 @@ final class CoincidenciasTests: XCTestCase {
         struct Par: Decodable { var a: String, b: String, esperado: Double }
         struct Llaves: Decodable { var hoy: Int, paciente: Ficha, esperado: [String] }
         struct Comparacion: Decodable { var id: String, hoy: Int, a: Ficha, b: Ficha, puntaje: Double, posible: Bool, razones: [String] }
-        var umbral: Double, normalizar: [Texto], fonetica: [Palabra], jaroWinkler: [Par], llavesBloque: [Llaves], comparar: [Comparacion]
+        var umbral: Double, normalizar: [Texto], fonetica: [Palabra], jaroWinkler: [Par], llavesBloque: [Llaves], llavesBusqueda: [Llaves], comparar: [Comparacion]
     }
 
     private func casos() throws -> Casos {
@@ -35,6 +35,9 @@ final class CoincidenciasTests: XCTestCase {
         for x in c.jaroWinkler { XCTAssertEqual(Coincidencias.jaroWinkler(x.a, x.b), x.esperado, "\(x.a) / \(x.b)") }
         for x in c.llavesBloque {
             XCTAssertEqual(Coincidencias.llavesBloque(x.paciente.datos(hoy: x.hoy)), x.esperado, x.paciente.apellidoPaterno)
+        }
+        for x in c.llavesBusqueda {
+            XCTAssertEqual(Coincidencias.llavesBusqueda(x.paciente.datos(hoy: x.hoy)), x.esperado, x.paciente.apellidoPaterno)
         }
     }
 
