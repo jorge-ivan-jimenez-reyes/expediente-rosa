@@ -5,7 +5,7 @@ import { vi } from 'vitest';
 // despliegue: si una URL de pruebas apunta ahí, el archivo ni siquiera empieza.
 for (const [nombre, url] of Object.entries(process.env)) {
   if (!/^VALKEY_(URL_TEST|BUNDLE_URL)/.test(nombre) || !url) continue;
-  if (!/\/([1-9]|1[0-5])$/.test(url)) throw new Error(`${nombre} tiene que terminar en /1 a /15: las pruebas borran esa base`);
+  if (!/^rediss?:\/\/[^/?#]+\/([1-9]|1[0-5])$/.test(url)) throw new Error(`${nombre} tiene que terminar en /1 a /15: las pruebas borran esa base`);
 }
 
 // Corre la suite con otra fecha, para cazar pruebas que caducan:
