@@ -283,20 +283,12 @@ struct AgregarEstudioView: View {
     var corrige: (llave: String, estudio: Estudio)?
     @Environment(Sincronizador.self) private var sync
     @Environment(\.dismiss) private var cerrar
-    @State private var tipo: TipoEstudio = .mastografia
-    @State private var resultado: Resultado = .pendiente
-    @State private var clasificacion = ""
-    @State private var conducta: Conducta?
-    @State private var nota = ""
+    @State private var captura = CapturaEstudio()
     @State private var dictado = ""
-    /// Lo que llenó el dictado anterior: si se corrige y se vuelve a llenar, eso no se queda pegado.
-    @State private var delDictado: EstudioLeido?
     @State private var guardado = false
     @State private var foto: PhotosPickerItem?
-    @State private var leyendo = false
+    @State private var tareaLectura: Task<Void, Never>?
     @State private var leido: String?
-    @State private var porRevisar: [String] = []
-    @State private var dictadoPorRevisar: [String] = []
     @State private var camara = false
     @State private var avisoCamara: String?
     @State private var error: String?
@@ -324,7 +316,7 @@ struct AgregarEstudioView: View {
                             Button("Citología: Rosa María") { leerEjemplo("formato-citologia") }
                         }
                         #endif
-                        if leyendo { ProgressView().padding(.leading, 8) }
+                        if captura.leyendo { ProgressView().padding(.leading, 8) }
                     }
                     if let avisoCamara {
                         Label(avisoCamara, systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(Tema.ambar)
@@ -334,7 +326,7 @@ struct AgregarEstudioView: View {
                             .font(.footnote).foregroundStyle(Tema.verde)
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
-                    avisoRevisar(porRevisar)
+                    avisoRevisar(captura.porRevisar(de: .foto))
                 } header: {
                     Text("Desde la hoja").foregroundStyle(Tema.secundario)
                 } footer: {
@@ -348,51 +340,49 @@ struct AgregarEstudioView: View {
                             Label("Llenar", systemImage: "text.badge.checkmark")
                         }
                         .disabled(dictado.limpio.isEmpty)
-                        avisoRevisar(dictadoPorRevisar)
+                        avisoRevisar(captura.porRevisar(de: .dictado))
                     } header: {
                         Text("Dictar").foregroundStyle(Tema.secundario)
                     } footer: {
                         Text("Usa el micrófono del teclado. Lo dictado queda completo en la nota.").foregroundStyle(Tema.secundario)
                     }
                 Section {
-                    Picker("Tipo", selection: $tipo) {
+                    Picker("Tipo", selection: Binding { captura.tipo } set: { captura.elegir(tipo: $0) }) {
                         ForEach(tipos, id: \.self) { Text($0.nombre).tag($0) }
                     }
-                    Picker("Resultado", selection: $resultado) {
+                    Picker("Resultado", selection: Binding { captura.resultado } set: { captura.elegir(resultado: $0) }) {
                         ForEach(Resultado.allCases, id: \.self) { Text($0.nombre).tag($0) }
                     }
                     .pickerStyle(.segmented)
-                    if !Clasificacion.opciones(tipo).isEmpty {
+                    if !Clasificacion.opciones(captura.tipo).isEmpty {
                         // Propone al elegirla, no al abrir un estudio que ya traía otra conducta.
-                        Picker("Clasificación", selection: Binding { clasificacion } set: { clasificacion = $0; sugerir() }) {
+                        Picker("Clasificación", selection: Binding { captura.clasificacion } set: { c in withAnimation(Tema.resorte) { captura.elegir(clasificacion: c) } }) {
                             Text("Sin clasificar").tag("")
-                            ForEach(Clasificacion.opciones(tipo), id: \.self) { Text(Clasificacion.corta($0)).tag($0) }
+                            ForEach(Clasificacion.opciones(captura.tipo), id: \.self) { Text(Clasificacion.corta($0)).tag($0) }
                         }
                     }
-                    Picker("Conducta", selection: $conducta) {
+                    Picker("Conducta", selection: Binding { captura.conducta } set: { captura.elegir(conducta: $0) }) {
                         Text("Sin definir").tag(Conducta?.none)
                         ForEach(Conducta.allCases, id: \.self) { Text($0.nombre).tag(Conducta?.some($0)) }
                     }
-                    TextField("Nota", text: $nota, axis: .vertical)
+                    TextField("Nota", text: $captura.nota, axis: .vertical)
+                    avisoRevisar(captura.porRevisar)
                 } header: {
                     Text("Estudio").foregroundStyle(Tema.secundario)
                 }
             }
-            .onChange(of: tipo) { if !Clasificacion.opciones(tipo).contains(clasificacion) { clasificacion = "" } }
             .onChange(of: foto) { _, f in
-                Task {
-                    guard let f, let d = try? await f.loadTransferable(type: Data.self), let img = UIImage(data: d) else { return }
-                    await leerImagen(img)
-                }
+                guard let f else { return }
+                leer { (try? await f.loadTransferable(type: Data.self)).flatMap(UIImage.init(data:)) }
             }
-            .camaraHoja(abierta: $camara) { avisoCamara = $0 } alLeer: { img in Task { await leerImagen(img) } }
+            .camaraHoja(abierta: $camara) { avisoCamara = $0 } alLeer: { img in leer { img } }
             .noSeGuardo($error)
             .navigationTitle(corrige == nil ? "Estudio de hoy" : "Corregir estudio")
             .navigationBarTitleDisplayMode(.inline)
             .tint(Tema.rosa)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { cerrar() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Guardar", action: guardar) }
+                ToolbarItem(placement: .confirmationAction) { Button("Guardar", action: guardar).disabled(captura.leyendo) }
             }
             .sensoryFeedback(.success, trigger: guardado)
         }
@@ -400,7 +390,7 @@ struct AgregarEstudioView: View {
         .onAppear(perform: llenar)
         #if DEBUG
         .onAppear {
-            if ModoCaptura.pantalla == "estudio" { tipo = .mastografia; clasificacion = "BI-RADS 4"; sugerir() }
+            if ModoCaptura.pantalla == "estudio" { captura.elegir(clasificacion: "BI-RADS 4") }
         }
         #endif
     }
@@ -408,39 +398,19 @@ struct AgregarEstudioView: View {
     /// Los que captura la organización. Si se leyó otro de la hoja se deja: cambiarlo solo sería inventar.
     private var tipos: [TipoEstudio] {
         let suyos = sync.organizacion.tipos.isEmpty ? TipoEstudio.allCases : sync.organizacion.tipos
-        return suyos.contains(tipo) ? suyos : suyos + [tipo]
+        return suyos.contains(captura.tipo) ? suyos : suyos + [captura.tipo]
     }
 
     private func llenar() {
         if let e = corrige?.estudio {
-            tipo = e.tipo; resultado = e.resultado; clasificacion = e.clasificacion ?? ""; conducta = e.conducta; nota = e.nota ?? ""
-        } else if let primero = sync.organizacion.tipos.first, !sync.organizacion.tipos.contains(tipo) {
-            tipo = primero
+            captura = CapturaEstudio(e)
+        } else if let primero = sync.organizacion.tipos.first, !sync.organizacion.tipos.contains(captura.tipo) {
+            captura = CapturaEstudio(tipo: primero)
         }
     }
 
     private func llenarConDictado() {
-        let r = LecturaEstudio.desdeDictado(dictado)
-        withAnimation(Tema.resorte) {
-            if let antes = delDictado {
-                if let c = antes.clasificacion, c == clasificacion { clasificacion = ""; conducta = nil; resultado = .pendiente }
-                if resultado == antes.resultado { resultado = .pendiente }
-                if antes.referida, conducta == .referencia { conducta = nil }
-                if let n = antes.nota { nota = nota.replacingOccurrences(of: n, with: "").limpio }
-            }
-            aplicar(r)
-            if let x = r.resultado { resultado = x }
-            if r.contradice { resultado = .pendiente }
-            if let n = r.nota { nota = nota.limpio.isEmpty ? n : nota + "\n" + n }
-            dictadoPorRevisar = r.porRevisar
-            delDictado = r
-        }
-    }
-
-    private func aplicar(_ r: EstudioLeido) {
-        if let t = r.tipo { tipo = t }
-        if let c = r.clasificacion { clasificacion = c; sugerir() }
-        if r.referida { conducta = .referencia }
+        withAnimation(Tema.resorte) { captura.aplicar(LecturaEstudio.desdeDictado(dictado), de: .dictado) }
     }
 
     @ViewBuilder private func avisoRevisar(_ que: [String]) -> some View {
@@ -454,34 +424,28 @@ struct AgregarEstudioView: View {
     private func leerEjemplo(_ nombre: String) {
         guard let url = Bundle.main.url(forResource: nombre, withExtension: "jpg"),
               let img = UIImage(contentsOfFile: url.path) else { return }
-        Task { await leerImagen(img) }
+        leer { img }
     }
     #endif
 
-    private func leerImagen(_ img: UIImage) async {
-        leyendo = true; leido = nil; porRevisar = []
-        if let r = try? await LecturaEstudio.leer(img) {
+    /// Una foto nueva cancela la lectura anterior y quita lo que había propuesto. Mientras se lee no se puede guardar.
+    private func leer(_ imagen: @escaping () async -> UIImage?) {
+        tareaLectura?.cancel()
+        leido = nil
+        let id = captura.empezarLectura()
+        tareaLectura = Task {
+            var r: EstudioLeido?
+            if let img = await imagen(), !Task.isCancelled { r = try? await LecturaEstudio.leer(img) }
             withAnimation(Tema.resorte) {
-                aplicar(r)
-                if let n = r.nota { nota = n }
+                guard captura.terminarLectura(id, r), let r else { return }
                 leido = [r.tipo?.nombre, r.clasificacion, r.referida ? "referida" : nil].compactMap { $0 }.joined(separator: " · ").nilSiVacio
-                porRevisar = r.porRevisar
             }
-        } else {
-            porRevisar = ["no se pudo leer la hoja"]
         }
-        leyendo = false
-    }
-
-    /// Al elegir la clasificación propone la conducta y el resultado; el médico los puede cambiar.
-    private func sugerir() {
-        guard let s = Clasificacion.sugerencia(clasificacion) else { return }
-        withAnimation(Tema.resorte) { conducta = s.conducta; if let r = s.resultado { resultado = r } }
     }
 
     private func guardar() {
-        let e = NuevoEstudio(tipo: tipo, fecha: .now, resultado: resultado, nota: nota.limpio.nilSiVacio,
-                             clasificacion: clasificacion.nilSiVacio, conducta: conducta)
+        guard !captura.leyendo else { return }
+        let e = captura.estudio
         do {
             if let corrige {
                 try sync.repositorio.corregirEstudio(corrige.llave, e)

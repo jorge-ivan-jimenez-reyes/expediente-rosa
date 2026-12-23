@@ -359,20 +359,6 @@ final class AuditoriaTests: XCTestCase {
         XCTAssertTrue(ResumenHistorial.renglones(try s.contexto.fetch(FetchDescriptor<Estudio>())).joined().contains("10 may 2025"))
     }
 
-    /// Una firma muy picada no puede dejar a nadie sin poder firmar.
-    func testUnaFirmaDeMasDe200TrazosSirve() throws {
-        func trazo(_ puntos: CGPoint...) -> PKStroke {
-            PKStroke(ink: PKInk(.pen), path: PKStrokePath(controlPoints: puntos.map {
-                PKStrokePoint(location: $0, timeOffset: 0, size: CGSize(width: 3, height: 3), opacity: 1, force: 1, azimuth: 0, altitude: 1)
-            }, creationDate: .now))
-        }
-        let puntos = (0..<250).map { i in trazo(CGPoint(x: i, y: 10)) }
-        let rayas = (0..<100).map { i in trazo(CGPoint(x: 10 + i, y: 20), CGPoint(x: 60 + i, y: 90)) }
-        let f = try XCTUnwrap(FirmaCapturada(PKDrawing(strokes: puntos + rayas), lienzo: CGSize(width: 320, height: 160), metodo: .dedo))
-        XCTAssertEqual(f.trazos.count, FirmaCapturada.maxTrazos)
-        XCTAssertEqual(f.trazos.count { $0.count >= 2 }, 100, "las rayas se quedan; sobran los puntos")
-    }
-
     // MARK: Contrato (54d22b8)
 
     func testApellidosVolteadosEncuentranALaPaciente() {

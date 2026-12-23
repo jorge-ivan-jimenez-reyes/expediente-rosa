@@ -8,8 +8,7 @@ struct AltaView: View {
 
     @Environment(Sincronizador.self) private var sync
     @Environment(\.dismiss) private var cerrar
-    @State private var datos = DatosAlta()
-    @State private var firma: FirmaCapturada?
+    @State private var captura = CapturaAlta()
     /// El texto que se le muestra a esta paciente. No cambia aunque a media captura se baje una versión nueva.
     @State private var texto: TextoConsentimiento?
     @State private var guardada = false
@@ -17,7 +16,7 @@ struct AltaView: View {
     @State private var avisos = 0
 
     private var faltan: [String] {
-        datos.faltan + (texto == nil ? [Self.faltaTexto] : firma == nil ? ["firma"] : [])
+        captura.datos.faltan + (texto == nil ? [Self.faltaTexto] : captura.firma == nil ? ["firma"] : [])
     }
     private static let faltaTexto = "texto de consentimiento"
     private var listo: Bool { faltan.isEmpty }
@@ -34,46 +33,51 @@ struct AltaView: View {
                         Spacer(minLength: 0)
                     }
                     Tarjeta {
-                        CampoTexto(titulo: "Nombre", texto: $datos.nombre)
+                        CampoTexto(titulo: "Nombre", texto: $captura.datos.nombre)
                         Renglon {
-                            CampoTexto(titulo: "Apellido paterno", texto: $datos.paterno)
-                            CampoTexto(titulo: "Apellido materno", texto: $datos.materno)
+                            CampoTexto(titulo: "Apellido paterno", texto: $captura.datos.paterno)
+                            CampoTexto(titulo: "Apellido materno", texto: $captura.datos.materno)
                         }
                         Renglon {
-                            CampoTexto(titulo: "Comunidad", texto: $datos.comunidad)
-                            if datos.formulario.municipio != .oculto { CampoTexto(titulo: "Municipio", texto: $datos.municipio) }
+                            CampoTexto(titulo: "Comunidad", texto: $captura.datos.comunidad)
+                            if captura.datos.formulario.municipio != .oculto { CampoTexto(titulo: "Municipio", texto: $captura.datos.municipio) }
                         }
-                        if datos.formulario.entidadNacimiento != .oculto { SelectorEntidad(titulo: "Entidad de nacimiento", entidad: $datos.entidad) }
-                        if datos.formulario.idExterno != .oculto {
-                            CampoTexto(titulo: sync.organizacion.etiquetas.idExterno, texto: $datos.idExterno, mayusculas: true)
+                        if captura.datos.formulario.entidadNacimiento != .oculto { SelectorEntidad(titulo: "Entidad de nacimiento", entidad: $captura.datos.entidad) }
+                        if captura.datos.formulario.idExterno != .oculto {
+                            CampoTexto(titulo: sync.organizacion.etiquetas.idExterno, texto: $captura.datos.idExterno, mayusculas: true)
                         }
-                        Toggle("Sabe su fecha de nacimiento", isOn: $datos.sabeFecha.animation(Tema.resorte))
+                        Toggle("Sabe su fecha de nacimiento", isOn: $captura.datos.sabeFecha.animation(Tema.resorte))
                             .font(.cuerpo)
                             .tint(Tema.rosaRelleno)
                             .frame(minHeight: Tema.toque)
-                        if datos.sabeFecha {
+                        if captura.datos.sabeFecha {
                             VStack(alignment: .leading, spacing: 0) {
-                                Text(datos.nacimiento == nil ? "Nacimiento: mueve la rueda hasta su fecha" : "Nacimiento")
-                                    .font(.nota).foregroundStyle(datos.nacimiento == nil ? Tema.ambar : Tema.secundario)
-                                DatePicker("Nacimiento", selection: Binding { datos.nacimiento ?? Self.dondeEmpiezaLaRueda } set: { datos.nacimiento = $0 },
+                                Text(captura.datos.nacimiento == nil ? "Nacimiento: mueve la rueda hasta su fecha" : "Nacimiento")
+                                    .font(.nota).foregroundStyle(captura.datos.nacimiento == nil ? Tema.ambar : Tema.secundario)
+                                DatePicker("Nacimiento", selection: Binding { captura.datos.nacimiento ?? Self.dondeEmpiezaLaRueda } set: { captura.datos.nacimiento = $0 },
                                            in: ...Date.now, displayedComponents: .date)
                                     .datePickerStyle(.wheel)
                                     .labelsHidden()
                                     .frame(maxWidth: .infinity)
                             }
                         } else {
-                            CampoTexto(titulo: "Edad", texto: $datos.edad, teclado: .numberPad)
+                            CampoTexto(titulo: "Edad", texto: $captura.datos.edad, teclado: .numberPad)
                                 .frame(maxWidth: 104)
                         }
                     }
                     .id("datos")
 
                     Tarjeta {
-                        ConsentimientoYFirma(texto: texto, firma: $firma) {
+                        if captura.seQuito {
+                            Label("Cambiaron los datos de la paciente después de firmar. Tiene que firmar otra vez.", systemImage: "exclamationmark.triangle.fill")
+                                .font(.nota).foregroundStyle(Tema.ambar)
+                        }
+                        ConsentimientoYFirma(texto: texto, firma: $captura.firma) {
                             await sync.bajarOrganizacion()
                             texto = sync.organizacion.consentimiento
-                            datos.formulario = sync.organizacion.formulario
+                            captura.datos.formulario = sync.organizacion.formulario
                         }
+                        .id(captura.lienzo)
                     }
                     .id("firma")
 
@@ -116,14 +120,14 @@ struct AltaView: View {
           }
         }
         .onAppear {
-            datos = DatosAlta(inicial, formulario: sync.organizacion.formulario)
+            captura = CapturaAlta(datos: DatosAlta(inicial, formulario: sync.organizacion.formulario))
             texto = sync.organizacion.consentimiento
         }
     }
 
     private func irAFalta(_ lector: ScrollViewProxy) {
         avisos += 1
-        let destino = datos.faltan.isEmpty ? "firma" : "datos"
+        let destino = captura.datos.faltan.isEmpty ? "firma" : "datos"
         withAnimation(Tema.resorte) { lector.scrollTo(destino, anchor: .top) }
     }
 
@@ -131,8 +135,8 @@ struct AltaView: View {
     private static let dondeEmpiezaLaRueda = Calendar.current.date(byAdding: .year, value: -40, to: .now)!
 
     private func guardar() {
-        guard listo, let firma, let texto else { return }
-        let p = datos.paciente
+        guard listo, let firma = captura.firma, let texto else { return }
+        let p = captura.datos.paciente
         do {
             let nueva = try sync.repositorio.alta(p, firma: firma, texto: texto)
             withAnimation(Tema.resorteLogro) { guardada = true }
