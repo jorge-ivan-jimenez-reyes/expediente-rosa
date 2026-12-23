@@ -1,0 +1,114 @@
+package expedienterosa.app
+
+import android.database.sqlite.SQLiteException
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import expedienterosa.app.datos.AlmacenRoom
+import expedienterosa.app.datos.Base
+import expedienterosa.nucleo.CamposEditables
+import expedienterosa.nucleo.Captura
+import expedienterosa.nucleo.EstadoEvento
+import expedienterosa.nucleo.EstudioLocal
+import expedienterosa.nucleo.EventoGuardado
+import expedienterosa.nucleo.Firma
+import expedienterosa.nucleo.NuevaPaciente
+import expedienterosa.nucleo.NuevoEstudio
+import expedienterosa.nucleo.ServidorFalso
+import expedienterosa.nucleo.TipoEstudio
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.time.Clock
+
+@RunWith(AndroidJUnit4::class)
+class AlmacenRoomTest {
+    private val app = ApplicationProvider.getApplicationContext<AppDePrueba>()
+    private var base = Base.abrir(app, "prueba.db")
+    private val almacen get() = AlmacenRoom(base)
+    private val captura get() = Captura(almacen, Clock.systemDefaultZone()) { "Rocío Ficticia" }
+
+    @After fun cerrar() = base.close()
+
+    private fun enFondo(bloque: () -> Unit) {
+        var error: Throwable? = null
+        Thread { try { bloque() } catch (e: Throwable) { error = e } }.apply { start(); join() }
+        error?.let { throw it }
+    }
+
+    private fun alta() = captura.alta(
+        NuevaPaciente("Rosa", "Ficticia", edad = "52", comunidad = "Comunidad Ficticia"), ServidorFalso.ORGANIZACION,
+        Firma.de("dedo", listOf(listOf(0f to 0f, 1f to 1f))),
+    )
+    private fun evento(llave: String) = EventoGuardado(llave, "{}", "visita", "p", creado = 1)
+
+    @Test fun `lo guardado sigue ahí al volver a abrir`() = enFondo {
+        val f = alta()
+        captura.estudio(f.id, NuevoEstudio(TipoEstudio.PAPANICOLAOU))
+        val cola = almacen.eventos(EstadoEvento.PENDIENTE)
+        base.close()
+        base = Base.abrir(app, "prueba.db")
+        assertEquals(f, almacen.ficha(f.id))
+        assertEquals(cola, almacen.eventos(EstadoEvento.PENDIENTE))
+        assertEquals(listOf("alta", "consentimiento", "visita", "estudio"), cola.map { it.tipo })
+    }
+
+    @Test fun `si algo falla a la mitad no queda nada`() = enFondo {
+        almacen.agregar(evento("repetida"))
+        assertThrows(SQLiteException::class.java) {
+            almacen.enTransaccion {
+                alta()
+                almacen.guardar(EstudioLocal("e", "p", "mastografia", "2026-01-01"))
+                almacen.agregar(evento("repetida"))
+            }
+        }
+        assertEquals(0, almacen.fichas().size)
+        assertEquals(listOf("repetida"), almacen.eventos(EstadoEvento.PENDIENTE).map { it.llave })
+    }
+
+    @Test fun `reemplazar conserva el lugar en la cola y marcar no toca el JSON`() = enFondo {
+        listOf("a", "b", "c").forEach { almacen.agregar(evento(it)) }
+        almacen.reemplazar("b", evento("b2"))
+        assertEquals(listOf("a", "b2", "c"), almacen.porMandar(10, 0).map { it.llave })
+        val a = almacen.porMandar(1, 0).single()
+        almacen.marcar(a.copy(json = "otro", estado = EstadoEvento.CONFIRMADO, confirmado = 5))
+        assertEquals("{}", almacen.eventos(EstadoEvento.CONFIRMADO).single().json)
+        assertEquals(listOf("b2", "c"), almacen.porMandar(10, a.orden).map { it.llave })
+        almacen.reencolarConfirmados()
+        assertEquals(listOf("a", "b2", "c"), almacen.porMandar(10, 0).map { it.llave })
+    }
+
+    @Test fun `conservar solo lo que falta mandar, aunque haya miles`() = enFondo {
+        almacen.enTransaccion { repeat(1500) { almacen.guardar(EstudioLocal("e$it", "p$it", "mastografia", "2026-01-01")) } }
+        val f = alta()
+        val e = captura.estudio(f.id, NuevoEstudio(TipoEstudio.MASTOGRAFIA))
+        almacen.conservarSolo(setOf(f.id), setOf(e.id))
+        assertEquals(listOf(e.id), base.tablas().idsEstudio())
+        captura.corregir(f.id, CamposEditables(nombre = "Rosalía"))
+        assertEquals("Rosalía", almacen.ficha(f.id)!!.paciente.nombre)
+    }
+
+    @Test fun `cada guardado llega al disco antes de contestar`() = enFondo {
+        base.openHelper.writableDatabase.query("PRAGMA synchronous").use { it.moveToFirst(); assertEquals(2, it.getInt(0)) }
+        // El modo del diario no: Robolectric lo pone en memoria. Lo revisa la instrumentada.
+    }
+
+    @Test fun `una base dañada no se borra`() = enFondo {
+        base.close()
+        val archivo = app.getDatabasePath("danada.db").apply { parentFile!!.mkdirs(); writeBytes(ByteArray(8192) { 7 }) }
+        val antes = archivo.readBytes()
+        base = Base.abrir(app, "danada.db")
+        assertThrows(Exception::class.java) { almacen.fichas() }
+        assertTrue(archivo.exists())
+        assertArrayEquals(antes, archivo.readBytes())
+    }
+
+    @Test fun `un resultado que no mandó el servidor queda vacío, no pendiente`() = enFondo {
+        almacen.guardar(EstudioLocal("e", "p", "papanicolaou", "2026-01-01", etapa = "interpretado"))
+        base.openHelper.readableDatabase.query("SELECT resultado FROM estudio").use { it.moveToFirst(); assertNull(it.getString(0)) }
+    }
+}

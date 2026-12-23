@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- docs/diseno/mascota.svg, en reposo. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="940"
+    android:viewportHeight="940">
+    <group
+        android:translateX="80"
+        android:translateY="80">
+        <path
+            android:fillColor="@color/rosa"
+            android:pathData="M134,110 H298 Q322,110 336,130 L368,178 H646 Q702,178 702,234 V478 H78 V166 Q78,110 134,110 Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:strokeColor="@color/rosa"
+            android:strokeWidth="18"
+            android:pathData="M134,239 h512 a47,47 0 0,1 47,47 v328 a47,47 0 0,1 -47,47 h-512 a47,47 0 0,1 -47,-47 v-328 a47,47 0 0,1 47,-47 Z" />
+        <path
+            android:fillAlpha="0.42"
+            android:fillColor="#FF6FAE"
+            android:pathData="M148,519 a48,27 0 1,0 96,0 a48,27 0 1,0 -96,0 Z" />
+        <path
+            android:fillAlpha="0.42"
+            android:fillColor="#FF6FAE"
+            android:pathData="M536,519 a48,27 0 1,0 96,0 a48,27 0 1,0 -96,0 Z" />
+        <path
+            android:fillColor="@color/rosa"
+            android:pathData="M282,380 h0 a32,32 0 0,1 32,32 v32 a32,32 0 0,1 -32,32 h0 a32,32 0 0,1 -32,-32 v-32 a32,32 0 0,1 32,-32 Z" />
+        <path
+            android:fillColor="@color/rosa"
+            android:pathData="M498,380 h0 a32,32 0 0,1 32,32 v32 a32,32 0 0,1 -32,32 h0 a32,32 0 0,1 -32,-32 v-32 a32,32 0 0,1 32,-32 Z" />
+        <path
+            android:strokeColor="@color/rosa"
+            android:strokeLineCap="round"
+            android:strokeWidth="22"
+            android:pathData="M360,506 Q390,532 420,506" />
+    </group>
+</vector>

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- docs/diseno/logo.svg dentro de la zona segura del ícono adaptable. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <group
+        android:pivotX="512"
+        android:pivotY="512"
+        android:scaleX="0.68"
+        android:scaleY="0.68">
+        <path
+            android:fillAlpha="0.5"
+            android:fillColor="#FFFFFF"
+            android:pathData="M256,232 H420 Q444,232 458,252 L490,300 H768 Q824,300 824,356 V600 H200 V288 Q200,232 256,232 Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M256,352 H768 Q824,352 824,408 V736 Q824,792 768,792 H256 Q200,792 200,736 V408 Q200,352 256,352 Z M512,438 A76,76 0 1,0 512,590 A76,76 0 1,0 512,438 Z M376,724 C376,646 438,608 512,608 C586,608 648,646 648,724 Z" />
+    </group>
+</vector>
