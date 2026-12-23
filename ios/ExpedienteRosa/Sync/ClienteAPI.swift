@@ -199,11 +199,14 @@ struct ClienteAPI: Sendable {
     /// POST /api/conflictos/:id/resolver. Devuelve la versión nueva de la paciente si se aceptó.
     /// Quién decidió lo pone el servidor, de la cuenta.
     @discardableResult
-    func resolverConflicto(id: String, aceptar: Bool) async throws -> Int? {
-        struct Cuerpo: Encodable { var decision: String }
+    func resolver(_ c: ConflictoDTO, aceptar: Bool) async throws -> Int? {
+        // Al aceptar, la ficha y la versión que se vieron: si ya cambió contesta 409 y no guarda nada.
+        struct Visto: Encodable { var pacienteId: String; var version: Int? }
+        struct Cuerpo: Encodable { var decision: String; var visto: Visto? }
         struct Respuesta: Decodable { var ok: Bool; var version: Int? }
-        let r = try await pedir(Respuesta.self, ruta: "conflictos/\(id)/resolver", metodo: "POST",
-                                cuerpo: Cuerpo(decision: aceptar ? "aceptar" : "rechazar"))
+        let r = try await pedir(Respuesta.self, ruta: "conflictos/\(c.id)/resolver", metodo: "POST",
+                                cuerpo: Cuerpo(decision: aceptar ? "aceptar" : "rechazar",
+                                               visto: aceptar ? Visto(pacienteId: c.pacienteId, version: c.versionActual) : nil))
         return r.version
     }
 

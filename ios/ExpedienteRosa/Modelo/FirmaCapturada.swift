@@ -12,15 +12,24 @@ struct FirmaCapturada: Sendable, Equatable {
     var metodo: Metodo
     var trazos: [[[Double]]]
 
-    /// Lo que pide el contrato: hasta 200 trazos y 5,000 puntos, y al menos un trazo que no sea un punto.
+    /// Lo que pide el contrato: hasta 200 trazos y 5,000 puntos, y al menos un trazo que avance
+    /// 0.02 en un eje: puros toques no son una firma.
     var vale: Bool {
         !dibujo.isEmpty && trazos.count <= Self.maxTrazos && trazos.reduce(0) { $0 + $1.count } <= Self.maxPuntos
-            && trazos.contains { $0.count >= 2 } && trazos.allSatisfy { t in !t.isEmpty && t.allSatisfy { p in p.count == 2 && p.allSatisfy((0...1).contains) } }
+            && trazos.contains(where: Self.avanza) && trazos.allSatisfy { t in !t.isEmpty && t.allSatisfy { p in p.count == 2 && p.allSatisfy((0...1).contains) } }
     }
 }
 
 extension FirmaCapturada {
-    /// nil si todavía no hay firma (nada, o solo puntos).
+    /// Con un poco menos de 0.02, por el redondeo, como el servidor.
+    private static func avanza(_ trazo: [[Double]]) -> Bool {
+        (0...1).contains { eje in
+            let v = trazo.compactMap { $0.count == 2 ? $0[eje] : nil }
+            return (v.max() ?? 0) - (v.min() ?? 0) >= 0.0199
+        }
+    }
+
+    /// nil si todavía no hay firma (nada, o solo toques).
     init?(_ dibujo: PKDrawing, lienzo: CGSize, metodo: Metodo) {
         let curvas = dibujo.strokes.map { trazo in
             // El último punto va aparte: la interpolación puede quedarse un paso antes.

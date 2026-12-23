@@ -203,6 +203,8 @@ struct RespuestaSync: Decodable, Sendable {
         var reintentable: Bool?
         /// La ficha se había unido a esta otra.
         var redirigidoA: String?
+        /// Traía el resultado de un papanicolaou que esta cuenta no puede afirmar: falta que lo lea patología.
+        var porConfirmar: Bool?
     }
     struct Posible: Codable, Sendable, Hashable { var pacienteId: String; var con: String; var puntaje: Double; var razones: [String] }
     var protocolo: Int
@@ -240,6 +242,8 @@ struct ResultadoSync: Sendable, Equatable {
     var repetidos = 0
     /// Chocaron con otra captura: los decide coordinación.
     var conflictos = 0
+    /// Resultados de papanicolaou que esperan a patología.
+    var porConfirmar = 0
     var posiblesDuplicados: [RespuestaSync.Posible] = []
     var confirmados: Int { aplicados + repetidos + conflictos }
 }
@@ -284,6 +288,20 @@ struct ConflictoDTO: Codable, Sendable, Identifiable, Hashable {
     /// Completos en estudio, visita y consentimiento; ahí `campos` viene vacío.
     var propuesto: Registro? = nil
     var actual: Registro? = nil
+    /// Lo que ya estaba con ese id es de esta otra paciente.
+    var pacienteActual: PacienteCorta? = nil
+    var firmaDistinta: Bool? = nil
+
+    /// Lo que hay que decir antes de decidir, además de los datos que no coinciden.
+    var avisos: [String] {
+        var a: [String] = []
+        if let otra = pacienteActual { a.append("Lo que ya estaba es de otra paciente: \(otra.nombreCompleto), \(otra.folio), \(otra.comunidad).") }
+        if firmaDistinta == true { a.append("Las dos firmas no son la misma.") }
+        return a
+    }
+
+    /// Los campos que cambian si se acepta: lo que no venía no borra lo que hay.
+    var seCambian: [Campo] { campos.filter { $0.propuesto != nil } }
 
     /// Al aceptarlo se agrega otro registro: nunca reemplaza al que estaba.
     var agregaRegistro: Bool { ["estudio", "visita", "consentimiento"].contains(tipo) }

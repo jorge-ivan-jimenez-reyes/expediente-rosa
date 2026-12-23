@@ -204,7 +204,7 @@ struct RevisionView: View {
     private func resolver(_ c: ConflictoDTO, aceptar: Bool) async {
         error = nil
         do {
-            if !enCaptura { try await sync.api.resolverConflicto(id: c.id, aceptar: aceptar) }
+            if !enCaptura { try await sync.api.resolver(c, aceptar: aceptar) }
             withAnimation(Tema.resorte) { conflictos.removeAll { $0.id == c.id } }
             resueltos += 1
         } catch {
@@ -225,6 +225,9 @@ struct TarjetaConflicto: View {
                 Text(conflicto.paciente?.nombreCompleto ?? "Paciente no encontrada").font(.seccion)
                 Text(subtitulo).font(.nota).foregroundStyle(Tema.secundario)
                 Text(porQue).font(.nota)
+                ForEach(conflicto.avisos, id: \.self) {
+                    Label($0, systemImage: "exclamationmark.triangle.fill").font(.nota.weight(.semibold)).foregroundStyle(Tema.rojo)
+                }
             }
             VStack(spacing: Tema.Espacio.m) {
                 // Sin flecha cuando se agrega: no reemplaza a lo que estaba.
@@ -248,8 +251,8 @@ struct TarjetaConflicto: View {
                                 Image(systemName: "arrow.right").font(.nota).foregroundStyle(Tema.secundario)
                                     .accessibilityLabel("cambia a")
                             }
-                            Text(legible(c.campo, c.propuesto))
-                                .accessibilityLabel(conflicto.agregaRegistro ? "Llegó: \(legible(c.campo, c.propuesto))" : legible(c.campo, c.propuesto))
+                            Text(propuesto(c))
+                                .accessibilityLabel(conflicto.agregaRegistro ? "Llegó: \(propuesto(c))" : propuesto(c))
                                 .font(.cuerpo.weight(.semibold)).foregroundStyle(Tema.rosa)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -290,6 +293,10 @@ struct TarjetaConflicto: View {
             .map { .init(campo: $0, propuesto: nuevo[$0], actual: hoy[$0], alRecibir: nil) }
     }
 
+    private func propuesto(_ c: ConflictoDTO.Campo) -> String {
+        c.propuesto == nil && !conflicto.agregaRegistro ? "No venía, se queda" : legible(c.campo, c.propuesto)
+    }
+
     private func legible(_ campo: String, _ v: ValorCampo?) -> String {
         guard let t = v?.description, !t.isEmpty else { return "—" }
         switch campo {
@@ -327,8 +334,9 @@ struct TarjetaConflicto: View {
     }
 
     private var cambios: String {
-        if conflicto.agregaRegistro { return "Se guarda como otro registro. El que ya estaba no cambia.\nNo se puede deshacer desde aquí." }
-        return conflicto.campos.map { "\(CampoPaciente.nombre($0.campo)): \($0.actual?.description ?? "vacío") pasa a \($0.propuesto?.description ?? "vacío")." }
+        let avisos = conflicto.avisos.map { $0 + "\n" }.joined()
+        if conflicto.agregaRegistro { return avisos + "Se guarda como otro registro. El que ya estaba no cambia.\nNo se puede deshacer desde aquí." }
+        return avisos + conflicto.seCambian.map { "\(CampoPaciente.nombre($0.campo)): \($0.actual?.description ?? "vacío") pasa a \($0.propuesto?.description ?? "vacío")." }
             .joined(separator: "\n") + "\nNo se puede deshacer desde aquí."
     }
 

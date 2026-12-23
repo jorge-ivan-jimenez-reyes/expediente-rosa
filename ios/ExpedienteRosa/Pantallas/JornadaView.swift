@@ -200,6 +200,9 @@ struct JornadaView: View {
                 cifra(r.repetidos, "ya estaban")
                 cifra(r.posiblesDuplicados.count, "a revisar")
             }
+            if r.porConfirmar > 0 {
+                Label(Sincronizador.porConfirmar(r.porConfirmar), systemImage: "hourglass").font(.nota).foregroundStyle(Tema.ambar)
+            }
             if r.conflictos > 0 {
                 Label(r.conflictos == 1 ? "1 registro espera a coordinación: choca con lo que ya había."
                                         : "\(r.conflictos) registros esperan a coordinación: chocan con lo que ya había.",

@@ -138,6 +138,12 @@ final class Sincronizador {
                     formulario: organizacion.formulario)
     }
 
+    /// Sin decir cuál fue el resultado: el teléfono lo puede tener enfermería.
+    static func porConfirmar(_ n: Int) -> String {
+        n == 1 ? "El resultado de 1 papanicolaou quedó por confirmar. Patología lo tiene que leer antes de avisarle a la paciente."
+               : "Los resultados de \(n) papanicolaous quedaron por confirmar. Patología los tiene que leer antes de avisarles a las pacientes."
+    }
+
     static let sinLeerCola = "No se pudo leer lo que falta mandar."
 
     func actualizarPendientes() {
@@ -179,6 +185,7 @@ final class Sincronizador {
             }
             ultimaSync = .now
             fallaEnvio = nil
+            if total.porConfirmar > 0 { aviso = Self.porConfirmar(total.porConfirmar) }
             do {
                 let cambioLaBase = try await bajarDecisiones()
                 fallaDecisiones = nil
@@ -212,6 +219,7 @@ final class Sincronizador {
                 total.aplicados += r.resultado.aplicados
                 total.repetidos += r.resultado.repetidos
                 total.conflictos += r.resultado.conflictos
+                total.porConfirmar += r.resultado.porConfirmar
                 total.posiblesDuplicados += r.resultado.posiblesDuplicados
                 tamano = min(Self.tamanoLote, tamano * 2)
             } catch ErrorSync.rechazado(let codigo, _) where codigo == 400 || codigo == 413 {
@@ -565,6 +573,7 @@ final class Sincronizador {
             if let id = dto.pacienteId { escrita[id] = marcar() }
             if dto.consentimiento != nil, x.estado != .conflicto { try dto.pacienteId.flatMap(uniones.ficha)?.firmaGuardada = true }
             ev?.motivo = nil
+            if x.porConfirmar == true { suma.porConfirmar += 1 }
             switch x.estado {
             case .aplicado: suma.aplicados += 1
             case .repetido: suma.repetidos += 1

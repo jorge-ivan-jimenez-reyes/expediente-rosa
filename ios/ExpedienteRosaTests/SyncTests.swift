@@ -225,6 +225,9 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(s.rechazados.map(\.motivo), ["dato-invalido:visita.comunidad"])
         let suyos = try await real.conflictos().filter { $0.pacienteId == p.id }
         XCTAssertEqual(suyos.count, 1)
+        try await real.resolver(try XCTUnwrap(suyos.first), aceptar: true)
+        let quedan = try await real.conflictos().filter { $0.pacienteId == p.id }
+        XCTAssertEqual(quedan.count, 0)
     }
 
     /// Diez firmas del tamaño máximo no caben en un envío (2 MB): el teléfono parte el lote y llegan todas.

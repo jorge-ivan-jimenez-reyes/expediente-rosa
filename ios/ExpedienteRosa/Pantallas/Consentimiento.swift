@@ -74,7 +74,7 @@ struct ConsentimientoYFirma: View {
             .accessibilityLabel(firma != nil ? "Firma capturada" : "Espacio para la firma de la paciente")
             .accessibilityAddTraits(.allowsDirectInteraction)
             if hayTrazos, firma == nil {
-                Text("Un punto no es una firma.")
+                Text("Muy pequeña: un toque no es una firma.")
                     .font(.nota).foregroundStyle(Tema.ambar)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

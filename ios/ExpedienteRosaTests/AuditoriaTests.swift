@@ -390,6 +390,61 @@ final class AuditoriaTests: XCTestCase {
         XCTAssertNotNil(Fechas.leer(a.consentimiento)); XCTAssertNotNil(Fechas.leer(a.creada))
     }
 
+    /// Aceptar dice qué ficha y qué versión se vieron, para no decidir sobre algo que ya cambió.
+    func testAlAceptarUnConflictoVaLoQueSeVio() async throws {
+        let api = servidor.cliente()
+        servidor.estorbo = { ruta, codigo, cuerpo in ruta.hasPrefix("conflictos/") ? (200, #"{"ok":true,"version":4}"#) : (codigo, cuerpo) }
+        let c = try conflicto(#""tipo":"correccion","campos":[{"campo":"edad","propuesto":48,"actual":47}]"#)
+        try await api.resolver(c, aceptar: true)
+        try await api.resolver(c, aceptar: false)
+        let cuerpos = servidor.peticiones.filter { $0.ruta == "conflictos/c-1/resolver" }.map(\.cuerpo)
+        XCTAssertEqual(cuerpos.map { $0["decision"] as? String }, ["aceptar", "rechazar"])
+        let visto = cuerpos[0]["visto"] as? Json
+        XCTAssertEqual(visto?["pacienteId"] as? String, "p-1")
+        XCTAssertEqual(visto?["version"] as? Int, 3)
+        XCTAssertNil(cuerpos[1]["visto"])
+    }
+
+    func testElConflictoDiceSiEsDeOtraPacienteOConOtraFirma() throws {
+        let c = try conflicto(#""tipo":"consentimiento","campos":[],"firmaDistinta":true,"pacienteActual":{"id":"p-2","folio":"ER-B","nombre":"Petra","apellidoPaterno":"Ocotlán","comunidad":"Tuxpan"}"#)
+        XCTAssertEqual(c.avisos, ["Lo que ya estaba es de otra paciente: Petra Ocotlán, ER-B, Tuxpan.", "Las dos firmas no son la misma."])
+        XCTAssertEqual(try conflicto(#""tipo":"estudio","campos":[]"#).avisos, [])
+    }
+
+    func testLoQueNoVeniaEnUnAltaNoSeBorra() throws {
+        let c = try conflicto(#""tipo":"alta","campos":[{"campo":"edad","propuesto":48,"actual":47},{"campo":"municipio","propuesto":null,"actual":"Tuxpan"}]"#)
+        XCTAssertEqual(c.campos.count, 2)
+        XCTAssertEqual(c.seCambian.map(\.campo), ["edad"])
+    }
+
+    func testUnaFirmaDePurosToquesNoSirve() {
+        func f(_ t: [[[Double]]]) -> Bool { FirmaCapturada(dibujo: Data([1]), metodo: .dedo, trazos: t).vale }
+        XCTAssertFalse(f([[[0.1, 0.1], [0.11, 0.115]], [[0.5, 0.5], [0.515, 0.5]]]), "cada toque por separado")
+        XCTAssertTrue(f([[[0.1, 0.1], [0.12, 0.1]]]))
+        XCTAssertTrue(f([[[0.1, 0.1]], [[0.1, 0.1], [0.1, 0.12]]]))
+    }
+
+    func testDiceQueUnPapanicolaouQuedoPorConfirmar() async throws {
+        enServidor()
+        let s = try telefono()
+        let p = try await bajada(s)
+        try s.repositorio.agregarEstudio(NuevoEstudio(tipo: .papanicolaou, resultado: .anormal), a: p)
+        servidor.estorbo = { ruta, codigo, cuerpo in
+            guard ruta == "sync", var r = (try? JSONSerialization.jsonObject(with: Data(cuerpo.utf8))) as? Json, var x = r["resultados"] as? [Json] else { return (codigo, cuerpo) }
+            x[x.count - 1]["porConfirmar"] = true
+            r["resultados"] = x
+            return (codigo, ServidorContrato.texto(r))
+        }
+        let r = try await s.sincronizar()
+        XCTAssertEqual(r.porConfirmar, 1)
+        XCTAssertEqual(s.aviso, Sincronizador.porConfirmar(1))
+        XCTAssertEqual(s.pendientes, 0)
+    }
+
+    private func conflicto(_ resto: String) throws -> ConflictoDTO {
+        try JSONDecoder().decode(ConflictoDTO.self, from: Data(#"{"id":"c-1","pacienteId":"p-1","autor":"enf","creado":"2026-12-20T10:00:00Z","motivo":"contenido-distinto","versionBase":1,"versionActual":3,\#(resto)}"#.utf8))
+    }
+
     func testSeguimientoTraeCuandoSeAviso() throws {
         let d = Data(#"{"estudioId":"e-1","tipo":"mastografia","fecha":"2026-12-01","fechaLimite":"2026-12-16","vencido":true,"diasRestantes":-7,"avisadoEn":"2026-12-20T10:00:00Z","paciente":{"id":"p-1","folio":"ER-A","nombre":"Ana","apellidoPaterno":"Ficticia","comunidad":"Prueba"}}"#.utf8)
         let f = try JSONDecoder().decode(SeguimientoDTO.self, from: d)
