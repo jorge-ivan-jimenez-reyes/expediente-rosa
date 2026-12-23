@@ -12,7 +12,7 @@ export function comoRol(app: App, valkey: Valkey, rol: Rol, nombre = `Prueba ${r
   async function asegurar() {
     if (token && await valkey.exists(llaveSesion(token))) return token;
     await crearUsuario(valkey, { login, rol, nombre, cedula, contrasena: 'contrasena-de-prueba' });
-    const r = await entrar(valkey, login, 'contrasena-de-prueba');
+    const r = await entrar(valkey, login, 'contrasena-de-prueba', 'pruebas');
     if (!r.ok) throw new Error(`no se pudo entrar como ${rol}`);
     return (token = r.token);
   }

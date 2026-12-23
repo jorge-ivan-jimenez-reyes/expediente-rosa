@@ -1,16 +1,31 @@
 // Login: cuentas individuales, token opaco en Valkey y el rol SIEMPRE de la cuenta.
 // DB 11 de Valkey (las demás pruebas usan 10 y 12-15; la demo usa la 0).
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
+import { randomBytes, randomUUID, scrypt, scryptSync } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 
+// El scrypt de verdad, pero contado: las pruebas de abajo miran cuántas veces corre y con qué costo.
+vi.mock('node:crypto', async (original) => {
+  const real = await original<typeof import('node:crypto')>();
+  return { ...real, scrypt: vi.fn(real.scrypt), scryptSync: vi.fn(real.scryptSync) };
+});
+
+vi.setConfig({ testTimeout: 30_000 }); // scrypt es lento a propósito y el CI tiene pocos núcleos
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_SESION ?? 'redis://localhost:6379/11';
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
 
 const { default: raiz, valkey, cerrar } = await import('../src/index');
-const { crearUsuario, darDeBaja, llaveSesion, DIAS_SESION, MAX_INTENTOS } = await import('../src/sesion');
+const { crearUsuario, darDeBaja, cerrarSesiones, origenDe, llaveSesion, DIAS_SESION, MAX_INTENTOS, MAX_ORIGEN, MAX_CUENTA, MAX_GLOBAL } = await import('../src/sesion');
 
 const json = (body: object) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 const entrar = (usuario: string, contrasena: string) => raiz.request('/api/sesion', json({ usuario, contrasena }));
+/** Entrar desde una IP concreta, como lo ve el servidor de Node. */
+const entrarDesde = (ip: string, usuario: string, contrasena: string, headers: Record<string, string> = {}) => {
+  const p = json({ usuario, contrasena });
+  return raiz.request('/api/sesion', { ...p, headers: { ...p.headers, ...headers } }, { incoming: { socket: { remoteAddress: ip } } });
+};
+const CLAVE = 'una-contrasena-larga';
 const conToken = (token: string, init: RequestInit = {}) => ({ ...init, headers: { ...(init.headers as object), authorization: `Bearer ${token}` } });
 
 async function cuenta(rol: 'enfermeria' | 'medico' | 'coordinacion' | 'patologia', nombre = `Prueba ${rol}`) {
@@ -125,5 +140,271 @@ describe('permisos por rol', () => {
     const coord = await cuenta('coordinacion');
     const bit = await (await raiz.request(`/api/bitacora?pacienteId=${p.id}`, conToken(coord.token))).json() as Record<string, unknown>[];
     expect(bit[0]).toMatchObject({ tipo: 'alta', sincronizo: enf.login });
+  });
+});
+
+describe('revocar sesiones', () => {
+  const estado = async (token: string) => (await raiz.request('/api/sesion', conToken(token))).status;
+  const alta = (login: string, contrasena = CLAVE) => crearUsuario(valkey, { login, rol: 'enfermeria', nombre: 'Otra', contrasena });
+
+  /** Detiene el próximo scrypt hasta que se llame `seguir`: una entrada que va a la mitad. */
+  function pausarScrypt() {
+    let seguir!: () => void;
+    let llego!: () => void;
+    const empezo = new Promise<void>((r) => { llego = r; });
+    const real = vi.mocked(scrypt).getMockImplementation()! as (...a: unknown[]) => void;
+    vi.mocked(scrypt).mockImplementationOnce(((...a: unknown[]) => { seguir = () => real(...a); llego(); }) as never);
+    return { empezo, seguir: () => seguir() };
+  }
+
+  it('cambiar la contraseña deja sin valor los tokens anteriores', async () => {
+    const { login, token } = await cuenta('enfermeria');
+    await alta(login, 'otra-contrasena-larga');
+    expect(await estado(token)).toBe(401);
+  });
+
+  it('una baja y una nueva alta con el mismo login no reviven el token anterior', async () => {
+    const { login, token } = await cuenta('enfermeria');
+    await darDeBaja(valkey, login);
+    await alta(login); // misma contraseña a propósito
+    expect(await estado(token)).toBe(401);
+  });
+
+  it('la nueva alta no hereda la cédula de la cuenta anterior', async () => {
+    const login = `patologia-${randomUUID().slice(0, 6)}`;
+    await crearUsuario(valkey, { login, rol: 'patologia', nombre: 'Una', cedula: '1234567', contrasena: CLAVE });
+    await alta(login);
+    expect((await (await entrar(login, CLAVE)).json() as { cuenta: object }).cuenta).not.toHaveProperty('cedula');
+  });
+
+  it.each([
+    ['cambio de contraseña', (l: string) => alta(l, 'otra-contrasena-larga')],
+    ['baja', (l: string) => darDeBaja(valkey, l)],
+    ['baja y nueva alta con la misma contraseña', async (l: string) => { await darDeBaja(valkey, l); await alta(l); }],
+    ['cierre de todas las sesiones', async (l: string) => { await cerrarSesiones(valkey, l); }],
+  ])('un login que va a la mitad no sobrevive: %s', async (_n, revocar) => {
+    const { login } = await cuenta('enfermeria');
+    const pausa = pausarScrypt();
+    const enCurso = entrar(login, CLAVE);
+    await pausa.empezo;
+    await revocar(login);
+    pausa.seguir();
+    expect((await enCurso).status).toBe(401);
+  });
+
+  it('una sesión guardada sin generación deja de valer, aunque la cuenta tampoco la tenga', async () => {
+    const { login } = await cuenta('enfermeria');
+    const vieja = randomBytes(32).toString('base64url');
+    await valkey.set(llaveSesion(vieja), login, 'EX', 600);
+    expect(await estado(vieja)).toBe(401);
+    await valkey.hdel(`usuario:${login}`, 'generacion');
+    await valkey.set(llaveSesion(vieja), login, 'EX', 600);
+    expect(await estado(vieja)).toBe(401);
+  });
+
+  it('cerrarSesiones saca todos los teléfonos y la contraseña sigue sirviendo', async () => {
+    const { login, token } = await cuenta('enfermeria');
+    const { token: otro } = await (await entrar(login, CLAVE)).json() as { token: string };
+    expect(await cerrarSesiones(valkey, login)).toBe(true);
+    expect([await estado(token), await estado(otro)]).toEqual([401, 401]);
+    expect((await entrar(login, CLAVE)).status).toBe(200);
+  });
+
+  it('cerrarSesiones de una cuenta que no existe avisa y no deja rastro', async () => {
+    expect(await cerrarSesiones(valkey, 'nadie')).toBe(false);
+    expect(await valkey.exists('usuario:nadie')).toBe(0);
+  });
+
+  it('el comando cerrar-sesiones del script hace lo mismo', async () => {
+    const { login, token } = await cuenta('enfermeria');
+    const correr = (l: string) => promisify(execFile)('node_modules/.bin/tsx', ['scripts/usuario.ts', 'cerrar-sesiones', l], { env: process.env });
+    expect((await correr(login)).stdout).toContain(login);
+    expect(await estado(token)).toBe(401);
+    await expect(correr('nadie')).rejects.toMatchObject({ code: 1 });
+  });
+
+  it('el tablero en vivo manda todos los mensajes de una ráfaga, en orden', async () => {
+    const { token } = await cuenta('coordinacion');
+    const ctrl = new AbortController();
+    const r = await raiz.request('/api/jornada/Tuxpan/en-vivo', conToken(token, { signal: ctrl.signal }));
+    const lector = r.body!.getReader();
+    await lector.read(); // la foto inicial
+    await Promise.all([1, 2, 3].map((n) => valkey.publish('canal:jornada:tuxpan', JSON.stringify({ tipo: 'alta', n }))));
+    let texto = '';
+    while ((texto.match(/event: alta/g) ?? []).length < 3) texto += new TextDecoder().decode((await lector.read()).value);
+    ctrl.abort();
+    expect([...texto.matchAll(/"n":(\d)/g)].map((m) => m[1])).toEqual(['1', '2', '3']);
+  });
+
+  it('el tablero en vivo se corta al revocar, sin mandar lo que llegue después', async () => {
+    const { login, token } = await cuenta('coordinacion');
+    const ctrl = new AbortController();
+    const r = await raiz.request('/api/jornada/Tuxpan/en-vivo', conToken(token, { signal: ctrl.signal }));
+    const lector = r.body!.getReader();
+    expect(new TextDecoder().decode((await lector.read()).value)).toContain('event: estado');
+    await cerrarSesiones(valkey, login);
+    await valkey.publish('canal:jornada:tuxpan', JSON.stringify({ tipo: 'alta' }));
+    const siguiente = await lector.read();
+    ctrl.abort();
+    expect(siguiente.done).toBe(true);
+  });
+});
+
+describe('límite de intentos', () => {
+  // Cada prueba mide sus propios fallos, no los de las anteriores.
+  beforeEach(async () => { const l = await valkey.keys('limite:*'); if (l.length) await valkey.del(...l); });
+  const codigos = async (rs: (Response | Promise<Response>)[]) => (await Promise.all(rs)).map((r) => r.status);
+  const cuantos = (cs: number[], codigo: number) => cs.filter((c) => c === codigo).length;
+
+  it('peticiones en paralelo no pasan del límite de la cuenta', async () => {
+    const { login } = await cuenta('medico');
+    const cs = await codigos(Array.from({ length: 40 }, () => entrarDesde('203.0.113.1', login, 'mal')));
+    expect(cuantos(cs, 401)).toBe(MAX_INTENTOS);
+    expect(cuantos(cs, 429)).toBe(40 - MAX_INTENTOS);
+  });
+
+  it('muchos logins distintos desde un origen se frenan antes del intento 20', async () => {
+    const cs: number[] = [];
+    for (let i = 0; i < 20; i++) cs.push((await entrarDesde('203.0.113.2', `inventado-${i}`, 'mal')).status);
+    expect(cs.indexOf(429)).toBe(MAX_ORIGEN);
+    expect(MAX_ORIGEN).toBeLessThan(19);
+  });
+
+  it('los fallos de un tercero desde otro origen no dejan fuera a la titular', async () => {
+    const { login } = await cuenta('enfermeria');
+    const cs = await codigos(Array.from({ length: 30 }, () => entrarDesde('203.0.113.3', login, 'mal')));
+    expect(cuantos(cs, 429)).toBeGreaterThan(0);
+    expect((await entrarDesde('198.51.100.3', login, CLAVE)).status).toBe(200);
+  });
+
+  it('una cuenta atacada desde muchos orígenes también tiene tope', async () => {
+    const { login } = await cuenta('enfermeria');
+    await valkey.hset(`limite:cuenta:${login}`, 'fallos', MAX_CUENTA - 5);
+    const cs = await codigos(Array.from({ length: 15 }, (_, i) => entrarDesde(`203.0.113.${i}`, login, 'mal')));
+    expect(cuantos(cs, 401)).toBe(5);
+    expect(cuantos(cs, 429)).toBe(10);
+  });
+
+  it('hay un tope global de fallos', async () => {
+    const { login } = await cuenta('enfermeria');
+    await valkey.hset('limite:global', 'fallos', MAX_GLOBAL);
+    expect((await entrarDesde('198.51.100.4', login, CLAVE)).status).toBe(429);
+  });
+
+  it('una brigada entera entra bien a la vez desde la misma IP', async () => {
+    const equipo = [];
+    for (let i = 0; i < 5; i++) equipo.push((await cuenta('enfermeria')).login);
+    // 40 entradas buenas: más que el límite de fallos del origen.
+    const cs = await codigos(Array.from({ length: 40 }, (_, i) => entrarDesde('203.0.113.5', equipo[i % 5], CLAVE)));
+    expect(cuantos(cs, 200)).toBe(40);
+  });
+
+  it('entrar bien borra los fallos propios, no los del origen', async () => {
+    const { login } = await cuenta('enfermeria');
+    for (let i = 0; i < MAX_INTENTOS - 1; i++) await entrarDesde('203.0.113.6', login, 'mal');
+    expect((await entrarDesde('203.0.113.6', login, CLAVE)).status).toBe(200);
+    expect((await entrarDesde('203.0.113.6', login, 'mal')).status).toBe(401);
+    expect(await valkey.hget('limite:origen:203.0.113.6', 'fallos')).toBe(String(MAX_INTENTOS));
+  });
+
+  it('todo contador vence, aunque el proceso muera a la mitad', async () => {
+    const { login } = await cuenta('enfermeria');
+    await entrarDesde('203.0.113.7', login, 'mal');
+    const llaves = await valkey.keys('limite:*');
+    expect(llaves.length).toBeGreaterThanOrEqual(4);
+    for (const l of llaves) expect(await valkey.ttl(l), l).toBeGreaterThan(0);
+  });
+});
+
+describe('origen de la petición', () => {
+  afterEach(() => { delete process.env.PROXY_CONFIANZA; });
+
+  it('sin proxy de confianza ignora X-Forwarded-For', async () => {
+    expect(origenDe('203.0.113.9', '1.1.1.1')).toBe('203.0.113.9');
+    const cs: number[] = [];
+    for (let i = 0; i < 20; i++) cs.push((await entrarDesde('203.0.113.9', `falso-${i}`, 'mal', { 'x-forwarded-for': `10.0.0.${i}` })).status);
+    expect(cs.at(-1)).toBe(429);
+  });
+
+  it('con proxy de confianza toma el último valor, el que puso el proxy', () => {
+    process.env.PROXY_CONFIANZA = '1';
+    expect(origenDe('172.18.0.2', '1.1.1.1, 203.0.113.10')).toBe('203.0.113.10');
+    expect(origenDe('172.18.0.2', '203.0.113.10, basura')).toBe('172.18.0.2');
+    expect(origenDe('172.18.0.2', undefined)).toBe('172.18.0.2');
+  });
+
+  it('una IPv4 mapeada es la misma IPv4 y una IPv6 cuenta por su /64', () => {
+    expect(origenDe('::ffff:203.0.113.11')).toBe('203.0.113.11');
+    expect(origenDe('2001:db8:1:2:aaaa::1')).toBe(origenDe('2001:0db8:1:2::ffff'));
+    expect(origenDe('2001:db8:1:2::1')).not.toBe(origenDe('2001:db8:1:3::1'));
+    expect(origenDe('2001:db8::1')).toBe('2001:db8:0:0::/64');
+    expect(origenDe('fe80::1%en0')).toBe('fe80:0:0:0::/64');
+  });
+});
+
+describe('contraseñas', () => {
+  const COSTO = { N: 2 ** 15, r: 8, p: 3 }; // OWASP Password Storage Cheat Sheet
+  const costos = () => vi.mocked(scrypt).mock.calls.map((a) => a[3] as unknown as object);
+  const hashDe = (login: string) => valkey.hget(`usuario:${login}`, 'hash');
+  /** Como guardaba los hashes la primera versión: costo por defecto de Node, sin parámetros. */
+  async function hashViejo(login: string) {
+    const sal = randomBytes(16);
+    await valkey.hset(`usuario:${login}`, 'hash', `scrypt$${sal.toString('base64')}$${scryptSync(CLAVE, sal, 64).toString('base64')}`);
+    await valkey.hdel(`usuario:${login}`, 'generacion');
+  }
+
+  it('hace el mismo scrypt si la cuenta existe y si no', async () => {
+    const { login } = await cuenta('enfermeria');
+    vi.mocked(scrypt).mockClear();
+    expect((await entrarDesde('203.0.113.20', login, 'mal')).status).toBe(401);
+    const existe = costos();
+    vi.mocked(scrypt).mockClear();
+    expect((await entrarDesde('203.0.113.20', 'no-existe', 'mal')).status).toBe(401);
+    expect(costos()).toEqual(existe);
+    expect(existe).toHaveLength(1);
+    expect(existe[0]).toMatchObject(COSTO);
+  });
+
+  it('nunca usa el scrypt que detiene a toda la API', async () => {
+    vi.mocked(scryptSync).mockClear();
+    await cuenta('enfermeria');
+    expect(scryptSync).not.toHaveBeenCalled();
+  });
+
+  it('el hash guarda sus parámetros', async () => {
+    const { login } = await cuenta('enfermeria');
+    expect(await hashDe(login)).toMatch(/^scrypt\$32768\$8\$3\$[^$]+\$[^$]+$/);
+  });
+
+  it('un hash viejo sirve y se actualiza al entrar; con contraseña mala no cambia', async () => {
+    const { login } = await cuenta('enfermeria');
+    await hashViejo(login);
+    const viejo = await hashDe(login);
+    expect((await entrarDesde('203.0.113.21', login, 'mal')).status).toBe(401);
+    expect(await hashDe(login)).toBe(viejo);
+    const dos = await Promise.all([1, 2].map(() => entrarDesde('203.0.113.21', login, CLAVE)));
+    expect(dos.map((r) => r.status)).toEqual([200, 200]);
+    for (const r of dos) expect((await raiz.request('/api/sesion', conToken((await r.json() as { token: string }).token))).status).toBe(200);
+    expect(await hashDe(login)).toMatch(/^scrypt\$32768\$8\$3\$/);
+    expect((await entrarDesde('203.0.113.21', login, CLAVE)).status).toBe(200);
+  });
+
+  it('actualizar el hash viejo no pisa un cambio de contraseña simultáneo', async () => {
+    const { login } = await cuenta('enfermeria');
+    await hashViejo(login);
+    // Deja pasar la verificación y detiene el segundo scrypt, el que calcula el hash nuevo.
+    const real = vi.mocked(scrypt).getMockImplementation()! as (...a: unknown[]) => void;
+    let seguir!: () => void;
+    const rehash = new Promise<void>((llego) => {
+      vi.mocked(scrypt).mockImplementationOnce(real as never)
+        .mockImplementationOnce(((...a: unknown[]) => { seguir = () => real(...a); llego(); }) as never);
+    });
+    const enCurso = entrarDesde('203.0.113.22', login, CLAVE);
+    await rehash;
+    await crearUsuario(valkey, { login, rol: 'enfermeria', nombre: 'X', contrasena: 'otra-contrasena-larga' });
+    seguir();
+    expect((await enCurso).status).toBe(401);
+    expect((await entrarDesde('203.0.113.22', login, CLAVE)).status).toBe(401);
+    expect((await entrarDesde('203.0.113.22', login, 'otra-contrasena-larga')).status).toBe(200);
   });
 });
