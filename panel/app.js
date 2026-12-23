@@ -1,6 +1,6 @@
 // Panel web de Expediente Rosa. HTML + CSS + JS sin build ni dependencias.
-// Habla con /api/... (mismo origen). Si un endpoint responde 404 de ruta
-// (todavía no existe) o no hay API, usa panel/datos-ejemplo.js.
+// Habla con /api/... (mismo origen). Los datos de panel/datos-ejemplo.js solo salen con ?demo=1;
+// si la API falla, el panel lo dice y nunca los usa de respaldo.
 (function () {
   'use strict';
 
@@ -76,7 +76,8 @@
   let usuario;
   const PANEL_ROLES = ['coordinacion', 'patologia'];
 
-  // ---------- API con respaldo de ejemplo ----------
+  // ---------- API ----------
+  const DEMO = new URLSearchParams(location.search).get('demo') === '1';
   let ejemploListo = null;
   function cargarEjemplo() {
     return (ejemploListo ??= new Promise((ok, mal) => {
@@ -96,23 +97,24 @@
     body: cuerpo ? JSON.stringify(cuerpo) : undefined,
   });
   async function pedir(ruta, { metodo = 'GET', cuerpo } = {}) {
-    let res;
+    if (DEMO) {
+      const r = (await cargarEjemplo()).responder(metodo, ruta, cuerpo);
+      return { ok: r.status < 300, status: r.status, datos: r.datos };
+    }
     try {
-      res = await llamar(ruta, metodo, cuerpo);
+      let res = await llamar(ruta, metodo, cuerpo);
       // La sesión venció a medio trabajo: pide la contraseña sin perder la pantalla y reintenta una vez.
-      if (res.status === 401 && usuario && !usuario.ejemplo && await volverAEntrar()) res = await llamar(ruta, metodo, cuerpo);
+      if (res.status === 401 && usuario && await volverAEntrar()) res = await llamar(ruta, metodo, cuerpo);
+      // Una ruta que no existe no es lo mismo que un registro que ya no está (404 con JSON).
+      if (esRutaFaltante(res)) return { ok: false, status: 501, datos: null };
+      let datos = null;
+      try { datos = await res.json(); } catch { /* sin cuerpo */ }
+      return { ok: res.ok, status: res.status, datos };
     } catch {
-      res = null; // sin API: usa el ejemplo
+      return { ok: false, status: 0, datos: null };
     }
-    if (!res || esRutaFaltante(res) || usuario?.ejemplo) {
-      const ej = await cargarEjemplo();
-      const r = ej.responder(metodo, ruta, cuerpo);
-      return { ok: r.status < 300, status: r.status, datos: r.datos, ejemplo: true };
-    }
-    let datos = null;
-    try { datos = await res.json(); } catch { /* sin cuerpo */ }
-    return { ok: res.ok, status: res.status, datos, ejemplo: false };
   }
+  const porque = (r) => (r.status === 0 ? 'no hay conexión con el servidor' : r.status === 501 ? 'el servidor no tiene esta función' : `el servidor respondió ${r.status}`);
   const conQuery = (base, q) => {
     const p = new URLSearchParams();
     for (const [k, v] of Object.entries(q)) if (v) p.set(k, v);
@@ -189,6 +191,7 @@
     const barra = $('#barra');
     if (!usuario) { barra.hidden = true; return; }
     barra.hidden = false;
+    $('#demo').hidden = !DEMO;
     const rol = usuario.rol === 'patologia' ? 'Patología' : 'Coordinación';
     barra.replaceChildren(
       h('a', { class: 'marca', href: '#/' + vistasDe(usuario)[0].id }, h('img', { src: '/panel/logo.svg', alt: '' }), h('b', {}, 'Expediente Rosa')),
@@ -218,16 +221,15 @@
   // ---------- 1. Entrada ----------
   const MSJ_ROL = 'Este panel es para coordinación y patología. Enfermería y medicina usan la app del teléfono.';
   async function leerSesion() {
+    if (DEMO) { usuario = { login: 'demo', rol: 'coordinacion', nombre: 'Coordinación (demo)' }; return; }
     try {
       const res = await fetch('/api/sesion');
-      if (res.ok) { const c = await res.json(); usuario = PANEL_ROLES.includes(c.rol) ? c : null; return; }
-      usuario = null;
-      if (esRutaFaltante(res)) sinServidor = true;
+      const c = res.ok ? await res.json() : null;
+      usuario = PANEL_ROLES.includes(c?.rol) ? c : null;
     } catch {
-      usuario = null; sinServidor = true;
+      usuario = null; // la pantalla de entrada dice si no hay conexión
     }
   }
-  let sinServidor = false;
 
   async function entrarCon(login, contrasena) {
     let res;
@@ -243,7 +245,8 @@
   }
 
   async function salir() {
-    if (!usuario?.ejemplo) await fetch('/api/sesion', { method: 'DELETE' }).catch(() => {});
+    if (DEMO) { location.href = '/panel/'; return; }
+    await fetch('/api/sesion', { method: 'DELETE' }).catch(() => {});
     usuario = null;
     ir('');
   }
@@ -312,17 +315,11 @@
       errorEl,
       boton,
     );
-    // Sin servidor (el panel abierto como archivo o en una demo estática): datos de ejemplo.
-    const ejemplo = sinServidor ? h('button', {
-      class: 'boton quieto', type: 'button',
-      onclick: () => { usuario = { login: 'ejemplo', rol: 'coordinacion', nombre: 'Coordinación (ejemplo)', ejemplo: true }; ir(vistasDe(usuario)[0].id); },
-    }, 'Ver con datos de ejemplo') : null;
     const local = ['localhost', '127.0.0.1'].includes(location.hostname);
     vista.replaceChildren(h('div', { class: 'entrada' }, h('div', { class: 'panel' },
       h('div', { class: 'cabeza-entrada' }, h('div', { class: 'marca' }, h('img', { src: '/panel/logo.svg', alt: '' }), h('b', {}, 'Expediente Rosa')), cliente()),
       h('div', { class: 'titulo-entrada' }, saluda, h('h1', {}, 'Entrar')),
       form,
-      ejemplo,
       h('p', { class: 'demo' }, '¿No puedes entrar? Pídele a coordinación que te cambie la contraseña.'),
       local ? h('p', { class: 'demo' }, 'Demo local: usuario coordinacion o patologia, contraseña demo-eira-2026.') : null,
     )));
@@ -364,12 +361,11 @@
         finGuino = setTimeout(() => { guino.hidden = true; carita.dataset.estado = 'reposo'; }, 220);
       }, 1800);
     }
-    const ejemplo = h('span', { class: 'pildora ejemplo', hidden: true, title: 'La API todavía no tiene /api/resumen' }, h('span', { class: 'punto' }), 'Datos de ejemplo');
     const cuerpo = h('div', {}, esqueletoTablero());
 
     vista.append(
       h('div', { class: 'encabezado' },
-        h('div', {}, h('h1', {}, 'Tablero'), h('p', { class: 'meta' }, corte, vivo, guino, ejemplo)),
+        h('div', {}, h('h1', {}, 'Tablero'), h('p', { class: 'meta' }, corte, vivo, guino)),
         h('div', { class: 'derecha filtros' },
           h('label', { class: 'campo' }, h('span', {}, 'Estado'), selEstado),
           h('label', { class: 'campo' }, h('span', {}, 'Comunidad'), selComunidad),
@@ -387,11 +383,11 @@
       const r = await pedir(conQuery('/api/resumen', filtros));
       if (cerrado) return;
       if (!r.ok) {
-        cuerpo.replaceChildren(h('div', { class: 'panel' }, h('p', { class: 'error' }, `No se pudo leer el resumen (${r.status}). `), h('button', { class: 'boton secundario chico', onclick: cargar }, 'Reintentar')));
+        corte.textContent = '';
+        cuerpo.replaceChildren(h('div', { class: 'panel' }, h('p', { class: 'error' }, `No se pudo leer el resumen (${porque(r)}). `), h('button', { class: 'boton secundario chico', onclick: cargar }, 'Reintentar')));
         return;
       }
       resumen = r.datos;
-      ejemplo.hidden = !r.ejemplo;
       // Las comunidades del selector salen de la primera carga sin filtro de comunidad.
       if (!filtros.comunidad || !comunidadesConocidas.length) {
         for (const c of resumen.porComunidad || []) {
@@ -402,7 +398,7 @@
       llenarComunidades();
       corte.textContent = `Corte: ${cuando(resumen.corte || new Date().toISOString())}`;
       cuerpo.replaceChildren(...pintarTablero(resumen, filtros));
-      if (!r.ejemplo && !fuentes.length && !sondeo) conectarVivo();
+      if (!DEMO && !fuentes.length && !sondeo) conectarVivo();
     }
 
     // En vivo: SSE por comunidad (máximo 3 para no agotar conexiones); si no, sondeo cada 60 s.
@@ -569,23 +565,20 @@
   async function vistaPatologia(vista, q = {}) {
     const soloLectura = usuario.rol !== 'patologia';
     document.title = 'Por interpretar · Expediente Rosa';
-    let muestras = [], elegida = null, usandoEjemplo = false;
+    let muestras = [], elegida = null;
     const cuenta = h('p', {}, '');
-    const ejemplo = h('span', { class: 'pildora ejemplo', hidden: true, title: 'La API todavía no tiene /api/patologia' }, h('span', { class: 'punto' }), 'Datos de ejemplo');
     const ul = h('ul', { 'aria-label': 'Muestras por interpretar' });
     const lista = h('section', { class: 'panel lista', 'aria-labelledby': 't-lista' },
       h('div', { class: 'panel-cabeza' }, h('h2', { class: 'panel-titulo', id: 't-lista' }, 'Papanicolaous'), cuenta),
       ul);
     const detalle = h('section', { class: 'panel detalle', 'aria-live': 'polite' }, h('p', { class: 'cargando' }, 'Cargando…'));
     vista.append(
-      h('div', { class: 'encabezado' }, h('div', {}, h('h1', {}, 'Por interpretar'), h('p', { class: 'meta' }, 'La que más espera va primero.', ejemplo))),
+      h('div', { class: 'encabezado' }, h('div', {}, h('h1', {}, 'Por interpretar'), h('p', { class: 'meta' }, 'La que más espera va primero.'))),
       h('div', { class: 'patologia' }, lista, detalle));
 
     async function cargar() {
       const r = await pedir('/api/patologia');
-      if (!r.ok) { detalle.replaceChildren(h('p', { class: 'error' }, `No se pudo leer la lista (${r.status}).`)); return; }
-      usandoEjemplo = r.ejemplo;
-      ejemplo.hidden = !r.ejemplo;
+      if (!r.ok) { detalle.replaceChildren(h('p', { class: 'error' }, `No se pudo leer la lista (${porque(r)}).`)); return; }
       muestras = (r.datos || []).slice().sort((a, b) => b.diasEsperando - a.diasEsperando);
       pintarLista();
       const pedida = q.folio && muestras.find((m) => m.paciente.folio === q.folio);
@@ -679,7 +672,7 @@
             if (siguiente) detalle.querySelector('input[name="bethesda"]')?.focus({ preventScroll: true });
             return;
           }
-          errorEl.textContent = `No se guardó (${r.status}). ${r.datos?.error ? (typeof r.datos.error === 'string' ? r.datos.error : 'Revisa los datos.') : 'Intenta otra vez.'}`;
+          errorEl.textContent = `No se guardó (${porque(r)}). ${r.datos?.error ? (typeof r.datos.error === 'string' ? r.datos.error : 'Revisa los datos.') : 'Intenta otra vez.'}`;
           errorEl.hidden = false;
         },
       },
@@ -736,7 +729,6 @@
     let jornadas = [], comunidades = [], cerrado = false;
 
     const meta = h('span', {}, 'Cargando…');
-    const ejemplo = h('span', { class: 'pildora ejemplo', hidden: true, title: 'La API todavía no tiene /api/jornadas' }, h('span', { class: 'punto' }), 'Datos de ejemplo');
     const programar = h('button', { class: 'boton principal', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'form-jornada', onclick: () => abrirForm() },
       'Programar jornada');
     const formCaja = h('div', { id: 'form-jornada', class: 'form-jornada-caja', hidden: true });
@@ -745,7 +737,7 @@
 
     vista.append(
       h('div', { class: 'encabezado' },
-        h('div', {}, h('h1', {}, 'Jornadas'), h('p', { class: 'meta' }, meta, ejemplo)),
+        h('div', {}, h('h1', {}, 'Jornadas'), h('p', { class: 'meta' }, meta)),
         h('div', { class: 'derecha' }, programar)),
       formCaja,
       cuerpo,
@@ -759,11 +751,10 @@
       if (cerrado) return;
       if (rr.ok) comunidades = (rr.datos?.porComunidad || []).filter((c) => c.estado !== 'Sin estado');
       if (!rj.ok) {
-        cuerpo.replaceChildren(h('p', { class: 'error' }, `No se pudieron leer las jornadas (${rj.status}). `), h('button', { class: 'boton secundario chico', type: 'button', onclick: cargar }, 'Reintentar'));
+        cuerpo.replaceChildren(h('p', { class: 'error' }, `No se pudieron leer las jornadas (${porque(rj)}). `), h('button', { class: 'boton secundario chico', type: 'button', onclick: cargar }, 'Reintentar'));
         meta.textContent = '';
         return;
       }
-      ejemplo.hidden = !rj.ejemplo;
       jornadas = (rj.datos || []).slice().sort((a, b) => a.fecha.localeCompare(b.fecha));
       pintar();
     }
@@ -810,7 +801,7 @@
             if (jornadas.length) ul.querySelectorAll('.jornada').forEach((x, i) => x.classList.toggle('siguiente', i === 0));
             pintarSiHaceFalta();
           } else {
-            avisar('No se canceló la jornada.', { tipo: 'error', detalle: `La API respondió ${r.status}. Intenta otra vez.` });
+            avisar('No se canceló la jornada.', { tipo: 'error', detalle: `Falló porque ${porque(r)}. Intenta otra vez.` });
             pintarAccion();
           }
         } }, 'Sí, cancelar');
@@ -911,11 +902,10 @@
           const r = await pedir('/api/jornadas', { metodo: 'POST', cuerpo: cuerpoJ });
           guardando = false; guardar.removeAttribute('aria-busy'); guardar.textContent = 'Guardar jornada';
           if (!r.ok) {
-            errorEl.textContent = `No se guardó (${r.status}). ${typeof r.datos?.error === 'string' ? r.datos.error : 'Revisa los datos e intenta otra vez.'}`;
+            errorEl.textContent = `No se guardó (${porque(r)}). ${typeof r.datos?.error === 'string' ? r.datos.error : 'Revisa los datos e intenta otra vez.'}`;
             errorEl.hidden = false; revisar();
             return;
           }
-          if (r.ejemplo) ejemplo.hidden = false;
           // La lista trae los conteos; si el POST no los trae, se toman del resumen.
           const j = { pacientesPrevias: c ? c.personas : 0, estudiosPendientes: 0, ...r.datos };
           cerrarForm();
@@ -985,20 +975,18 @@
     const comunidad = q.comunidad || '';
     const sel = h('select', { 'aria-label': 'Comunidad', onchange: (ev) => ir('seguimiento', { comunidad: ev.target.value }) }, h('option', { value: '' }, 'Todas'));
     const resumenEl = h('span', {}, 'Cargando…');
-    const ejemplo = h('span', { class: 'pildora ejemplo', hidden: true }, h('span', { class: 'punto' }), 'Datos de ejemplo');
     const cuerpo = h('section', { class: 'panel' }, h('p', { class: 'cargando' }, 'Cargando…'));
     const incompletos = h('section', { class: 'panel', 'aria-labelledby': 't-incompletos', hidden: true });
     vista.append(
       h('div', { class: 'encabezado' },
-        h('div', {}, h('h1', {}, 'Seguimiento'), h('p', { class: 'meta' }, resumenEl, ejemplo)),
+        h('div', {}, h('h1', {}, 'Seguimiento'), h('p', { class: 'meta' }, resumenEl)),
         h('div', { class: 'derecha' }, h('label', { class: 'campo' }, h('span', {}, 'Comunidad'), sel))),
       cuerpo, incompletos);
     listaIncompletos(incompletos, comunidad);
 
     // Opciones de comunidad: de lo que ya conoce el tablero o de la lista sin filtro.
     const r = await pedir(conQuery('/api/seguimiento', { comunidad }));
-    if (!r.ok) { cuerpo.replaceChildren(h('p', { class: 'error' }, `No se pudo leer el seguimiento (${r.status}).`)); return; }
-    ejemplo.hidden = !r.ejemplo;
+    if (!r.ok) { resumenEl.textContent = ''; cuerpo.replaceChildren(h('p', { class: 'error' }, `No se pudo leer el seguimiento (${porque(r)}).`)); return; }
     const filas = (r.datos || []).slice().sort((a, b) => (b.vencido - a.vencido) || (a.diasRestantes - b.diasRestantes));
     const nombres = new Set(comunidadesConocidas.map((c) => c.comunidad));
     filas.forEach((f) => nombres.add(f.paciente.comunidad));
@@ -1026,9 +1014,7 @@
         onclick: async () => {
           boton.disabled = true; boton.setAttribute('aria-busy', 'true'); boton.textContent = 'Guardando…';
           const id = encodeURIComponent(f.estudioId);
-          let res = await pedirReal(`/api/estudios/${id}/avisado`, {});
-          // La API vieja solo tiene /seguimiento/:id/atendido.
-          if (res.rutaFaltante) res = await pedir(`/api/seguimiento/${id}/atendido`, { metodo: 'POST', cuerpo: {} });
+          const res = await pedir(`/api/estudios/${id}/avisado`, { metodo: 'POST', cuerpo: {} });
           if (res.ok || res.status === 404) {
             avisar(`${nombreCompleto(f.paciente)} marcada como avisada.`, { tipo: 'normal', detalle: res.ok ? 'Sale de la lista y queda en la bitácora.' : 'Ya no estaba en seguimiento.' });
             filas.splice(filas.indexOf(f), 1);
@@ -1037,7 +1023,7 @@
             if (!filas.length) vistaSeguimientoVacia(cuerpo);
           } else {
             boton.disabled = false; boton.removeAttribute('aria-busy'); boton.textContent = 'Marcar avisada';
-            avisar('No se guardó el aviso.', { tipo: 'error', detalle: `La API respondió ${res.status}. Intenta otra vez.` });
+            avisar('No se guardó el aviso.', { tipo: 'error', detalle: `Falló porque ${porque(res)}. Intenta otra vez.` });
           }
         },
       }, 'Marcar avisada');
@@ -1060,11 +1046,10 @@
   }
   // BI-RADS 0: falta otra imagen. No lleva plazo porque nadie del equipo médico lo ha definido.
   async function listaIncompletos(caja, comunidad) {
-    const r = await pedirReal(conQuery('/api/seguimiento/incompletos', { comunidad }), undefined, 'GET');
+    const r = await pedir(conQuery('/api/seguimiento/incompletos', { comunidad }));
     const titulo = h('div', { class: 'panel-cabeza' }, h('h2', { class: 'panel-titulo', id: 't-incompletos' }, 'Estudios incompletos'), h('p', {}, 'BI-RADS 0 sin otra imagen después. Todavía no tienen fecha límite.'));
-    if (r.rutaFaltante) return;
     caja.hidden = false;
-    if (!r.ok) { caja.replaceChildren(titulo, h('p', { class: 'error' }, `No se pudieron leer los estudios incompletos (${r.status}).`)); return; }
+    if (!r.ok) { caja.replaceChildren(titulo, h('p', { class: 'error' }, `No se pudieron leer los estudios incompletos (${porque(r)}).`)); return; }
     const filas = r.datos || [];
     if (!filas.length) { caja.hidden = true; return; }
     caja.replaceChildren(titulo, h('div', { class: 'tabla-caja' }, h('table', {},
@@ -1076,19 +1061,6 @@
   function vistaSeguimientoVacia(cuerpo) {
     cuerpo.replaceChildren(vacioConMascota('Todas avisadas', 'Cuando patología marque un resultado anormal, la paciente aparece aquí con su fecha límite.'));
   }
-  // Como pedir(), pero distingue «la ruta no existe» para probar otra ruta real antes del ejemplo.
-  async function pedirReal(ruta, cuerpo, metodo = 'POST') {
-    try {
-      let res = await llamar(ruta, metodo, cuerpo);
-      if (res.status === 401 && usuario && !usuario.ejemplo && await volverAEntrar()) res = await llamar(ruta, metodo, cuerpo);
-      if (esRutaFaltante(res)) return { rutaFaltante: true };
-      let datos = null; try { datos = await res.json(); } catch { /* nada */ }
-      return { ok: res.ok, status: res.status, datos };
-    } catch {
-      return { rutaFaltante: true };
-    }
-  }
-
   // ---------- 5. Bitácora ----------
   const QUE = {
     alta: 'Dio de alta a una paciente',
@@ -1267,7 +1239,6 @@
     // ----- Encabezado y filtros -----
     const periodo = h('span', {}, 'Cargando…');
     const vivo = h('span', { class: 'pildora', hidden: true });
-    const ejemplo = h('span', { class: 'pildora ejemplo', hidden: true }, h('span', { class: 'punto' }), 'Datos de ejemplo');
     const anuncio = h('span', { class: 'solo-lector', role: 'status', 'aria-live': 'polite' });
     const buscaFolio = h('input', { type: 'search', name: 'folio', autocomplete: 'off', spellcheck: 'false', placeholder: 'Ej. HUE-004', value: filtros.folio, class: 'mono-campo' });
     const selAutor = h('select', { name: 'autor' });
@@ -1287,7 +1258,7 @@
 
     vista.append(
       h('div', { class: 'encabezado' },
-        h('div', {}, h('h1', {}, 'Bitácora'), h('p', { class: 'meta' }, periodo, vivo, ejemplo, anuncio)),
+        h('div', {}, h('h1', {}, 'Bitácora'), h('p', { class: 'meta' }, periodo, vivo, anuncio)),
         filtrosCaja),
       chips, cuerpo, cajon.el);
 
@@ -1403,10 +1374,9 @@
       const r = await pedir(conQuery('/api/bitacora', { limite: String(limite) }));
       if (cerrado) return;
       if (!r.ok) {
-        if (primera) lista.replaceChildren(h('div', { class: 'sin-resultados' }, h('p', { class: 'error' }, `No se pudo leer la bitácora (${r.status}).`), h('button', { class: 'boton secundario chico', type: 'button', onclick: cargar }, 'Reintentar')));
+        if (primera) lista.replaceChildren(h('div', { class: 'sin-resultados' }, h('p', { class: 'error' }, `No se pudo leer la bitácora (${porque(r)}).`), h('button', { class: 'boton secundario chico', type: 'button', onclick: cargar }, 'Reintentar')));
         return;
       }
-      ejemplo.hidden = !r.ejemplo;
       const filas = distinguirHomonimos(r.datos || []).sort((a, b) => b.cuando.localeCompare(a.cuando));
       const nuevos = primera ? [] : filas.filter((f) => !ids.has(f.id));
       if (!primera && !nuevos.length && filas.length === todas.length) return; // nada cambió: no se repinta
@@ -1415,7 +1385,7 @@
       if (nuevos.length) anuncio.textContent = nuevos.length === 1 ? 'Llegó un movimiento nuevo.' : `Llegaron ${n(nuevos.length)} movimientos nuevos.`;
       pintar();
       buscarOtras();
-      if (primera) { primera = false; if (!r.ejemplo) conectarVivo(); }
+      if (primera) { primera = false; if (!DEMO) conectarVivo(); }
     }
 
     // El folio de la «otra ficha» de un duplicado: de la bitácora o, si no está, del expediente (solo el folio).
@@ -1493,7 +1463,7 @@
         if (!el.open) el.showModal();
         const r = await pedir(conQuery('/api/bitacora', { limite: '200', pacienteId }));
         if (yo !== pedido || cerrado) return;
-        if (!r.ok) { meta.textContent = ''; contenido.replaceChildren(h('p', { class: 'error' }, `No se pudo leer (${r.status}).`)); return; }
+        if (!r.ok) { meta.textContent = ''; contenido.replaceChildren(h('p', { class: 'error' }, `No se pudo leer (${porque(r)}).`)); return; }
         const filas = distinguirHomonimos(r.datos || []).filter((f) => f.pacienteId === pacienteId || f.otraPacienteId === pacienteId)
           .sort((a, b) => b.cuando.localeCompare(a.cuando));
         if (!filas.length) { meta.textContent = 'Sin movimientos.'; contenido.replaceChildren(); return; }
@@ -1618,7 +1588,7 @@
     if (r.ok && r.datos?.respuesta) { t.estado = 'listo'; t.r = r.datos; if (r.datos.motor === 'apple') modeloCaliente = true; }
     else {
       t.estado = 'error';
-      t.error = r.ejemplo ? 'Esta API todavía no tiene el asistente. Reiníciala con el código nuevo.' : `No se pudo responder (${r.status}). Intenta otra vez.`;
+      t.error = `No se pudo responder (${porque(r)}). Intenta otra vez.`;
     }
     pintarTurno(t); alCambiar();
     // Contenta 2 s cuando llega la respuesta; si falló, de vuelta a reposo.
