@@ -48,7 +48,14 @@ class CaminoRealTest {
         val alaVista = c.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)).fetchSemanticsNodes().flatMap { it.config[SemanticsProperties.Text] }
         throw AssertionError("No apareció «$texto». En pantalla: $alaVista", e)
     }
-    private fun tocar(texto: String) { esperar(texto); c.onNode(hasText(texto) and hasClickAction() and !hasSetTextAction()).performClick() }
+    /** Con el teclado abierto el botón puede quedar debajo: se recorre la pantalla hasta él, como haría una persona. */
+    private fun tocar(texto: String) {
+        esperar(texto)
+        val boton = c.onNode(hasText(texto) and hasClickAction() and !hasSetTextAction())
+        runCatching { boton.performScrollTo() } // el que está fijo en la pantalla no se recorre
+        c.waitForIdle()
+        boton.performClick()
+    }
     private fun escribir(campo: String, texto: String) = c.onNode(hasText(campo) and hasSetTextAction()).performScrollTo().performTextReplacement(texto)
 
     @Test fun paso1_entrarConSenal() {
