@@ -13,6 +13,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { etag } from 'hono/etag';
 import { secureHeaders } from 'hono/secure-headers';
 import { Sync, type Actualizacion, type CamposEditables, type Estudio, type Evento, type Paciente, type Visita } from './esquemas';
+import { problemasDeConfig } from './config';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
 import { clave, claveComunidad } from './texto';
 import { leerOrganizacion } from './organizacion';
@@ -22,6 +23,14 @@ import { guardarVector, camposVector, hayModuloSearch, crearIndice, knn, llaveVe
 import { existsSync } from 'node:fs';
 import { armar, revisar, llamarModelo, type Fuente, type BitacoraA } from './asistente';
 import { entrar, salir, cuentaDeToken, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
+
+// Antes de abrir la conexión: con una configuración insegura el proceso no llega a escuchar.
+const problemas = problemasDeConfig(process.env);
+if (problemas.length) {
+  for (const p of problemas) console.error(`[config] ${p}`);
+  console.error('[config] la API no arranca en producción con esta configuración. Ver docs/despliegue.md.');
+  process.exit(1);
+}
 
 export const valkey = new Valkey(process.env.VALKEY_URL ?? 'redis://localhost:6379');
 
@@ -541,7 +550,7 @@ const firma = (c: { get: (k: 'cuenta') => Cuenta }) => ({ autor: quien(c), login
 
 const ORGANIZACION = leerOrganizacion();
 app.get('/organizacion', (c) => c.json(ORGANIZACION));
-app.get('/salud', async (c) => c.json({ ok: true, valkey: await valkey.ping(), cifrado: cifradoActivo() }));
+app.get('/salud', async (c) => c.json({ ok: true, valkey: await valkey.ping(), cifrado: cifradoActivo(), version: process.env.VERSION ?? 'desarrollo' }));
 
 const Entrar = z.object({ usuario: z.string().trim().min(1).max(80), contrasena: z.string().min(1).max(200) });
 app.post('/sesion', async (c) => {
@@ -1352,6 +1361,14 @@ if (process.env.NODE_ENV !== 'test') {
     llamarModelo(ASISTENTE_BIN, { calentar: true }, 60_000)
       .then((r) => console.log(r.ok ? `[asistente] modelo de Apple listo (${r.ms} ms)` : `[asistente] sin modelo: ${r.error}`));
   } else console.log(`[asistente] sin binario en ${ASISTENTE_BIN}: responde con cifras directas`);
-  serve({ fetch: raiz.fetch, port: Number(process.env.PORT ?? 8787), hostname: '::' }, (i) => console.log(`API en http://localhost:${i.port}/api · panel en /panel`));
+  const servidor = serve({ fetch: raiz.fetch, port: Number(process.env.PORT ?? 8787), hostname: '::' }, (i) => console.log(`API en http://localhost:${i.port}/api · panel en /panel`));
+  // `docker stop` manda SIGTERM: se terminan las peticiones en curso y se cierra Valkey.
+  // El tablero en vivo deja conexiones abiertas para siempre, así que hay un tope.
+  const apagar = () => {
+    servidor.close(() => { cerrar().finally(() => process.exit(0)); });
+    setTimeout(() => { if ('closeAllConnections' in servidor) servidor.closeAllConnections(); }, 3000).unref();
+  };
+  process.once('SIGTERM', apagar);
+  process.once('SIGINT', apagar);
 }
 export default raiz;

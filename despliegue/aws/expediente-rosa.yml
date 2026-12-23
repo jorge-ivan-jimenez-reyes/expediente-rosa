@@ -1,0 +1,306 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Expediente Rosa en una sola maquina: EC2 con compose.prod.yml, respaldos cifrados en S3 y dos
+  alarmas. Un despliegue por organizacion. Los pasos y el costo estan en docs/despliegue.md.
+
+Parameters:
+  Dominio:
+    Type: String
+    Description: Nombre con el que se entra, por ejemplo expediente.ejemplo.org. Su registro A apunta a la salida Ip.
+    AllowedPattern: "^[a-z0-9-]+(\\.[a-z0-9-]+)+$"
+  LlavePublicaRespaldo:
+    Type: String
+    Description: Llave publica de age (age1...). La privada se genera y se guarda fuera de AWS.
+    AllowedPattern: "^age1[0-9a-z]+$"
+  CorreoAlertas:
+    Type: String
+    Description: Quien recibe las alarmas. Tiene que aceptar el correo de confirmacion.
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+$"
+  Repositorio:
+    Type: String
+    Default: https://github.com/jorge-ivan-jimenez-reyes/expediente-rosa.git
+    AllowedPattern: "^https://[A-Za-z0-9./_-]+$"
+  Version:
+    Type: String
+    Description: Commit completo que se instala la primera vez. Despues se actualiza dentro de la maquina.
+    AllowedPattern: "^[0-9a-f]{40}$"
+  Imagen:
+    # Un id fijo y no el parametro "la mas reciente": ese cambia solo, y cambiar la imagen
+    # reemplaza la maquina con todo y datos.
+    Type: AWS::EC2::Image::Id
+    Description: Amazon Linux 2023 arm64. Se escoge una vez y no se cambia en un stack con datos.
+  TipoInstancia:
+    Type: String
+    Default: t4g.small
+    AllowedValues: [t4g.small, t4g.medium]
+  DiscoGB:
+    Type: Number
+    Default: 20
+    MinValue: 10
+    Description: No lo cambies aqui despues de crear el stack, porque reemplaza la maquina. El disco se agranda en EC2.
+  DiasRespaldo:
+    Type: Number
+    Default: 90
+    MinValue: 7
+    Description: Dias que un respaldo sigue en S3.
+
+Resources:
+  Red:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.20.0.0/24
+      EnableDnsHostnames: true
+      Tags: [{ Key: Name, Value: !Ref AWS::StackName }]
+  Internet:
+    Type: AWS::EC2::InternetGateway
+  InternetEnRed:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Red
+      InternetGatewayId: !Ref Internet
+  Subred:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Red
+      CidrBlock: 10.20.0.0/26
+  Rutas:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Red
+  RutaInternet:
+    Type: AWS::EC2::Route
+    DependsOn: InternetEnRed
+    Properties:
+      RouteTableId: !Ref Rutas
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref Internet
+  RutasDeSubred:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref Subred
+      RouteTableId: !Ref Rutas
+
+  Puertos:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Entra solo web. Sin SSH, se administra por Session Manager.
+      VpcId: !Ref Red
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: Redireccion a https y certificado }
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: https }
+      SecurityGroupEgress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: "AWS, GitHub, Docker Hub, npm y el certificado" }
+
+  # La IP se pega a la interfaz antes de que exista la maquina, para que arranque ya con salida.
+  Interfaz:
+    Type: AWS::EC2::NetworkInterface
+    Properties:
+      SubnetId: !Ref Subred
+      GroupSet: [!Ref Puertos]
+  Ip:
+    Type: AWS::EC2::EIP
+    DependsOn: InternetEnRed
+    Properties:
+      Domain: vpc
+  IpEnInterfaz:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt Ip.AllocationId
+      NetworkInterfaceId: !Ref Interfaz
+
+  Rol:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: servidor
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # Lo minimo para Session Manager. AmazonSSMManagedInstanceCore ademas deja leer
+              # todos los parametros de la cuenta.
+              - Effect: Allow
+                Action:
+                  - ssm:UpdateInstanceInformation
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                Resource: "*"
+              # Sube y baja respaldos, pero no los borra. Bajarlos sirve para restaurar en una
+              # maquina nueva, y sin la llave privada no se pueden abrir.
+              - Effect: Allow
+                Action: [s3:PutObject, s3:GetObject]
+                Resource: !Sub "${Respaldos.Arn}/respaldos/*"
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt Respaldos.Arn
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+                Condition: { StringEquals: { "cloudwatch:namespace": ExpedienteRosa } }
+  Perfil:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref Rol]
+
+  Servidor:
+    Type: AWS::EC2::Instance
+    DependsOn: [RutaInternet, RutasDeSubred, IpEnInterfaz]
+    Properties:
+      ImageId: !Ref Imagen
+      InstanceType: !Ref TipoInstancia
+      IamInstanceProfile: !Ref Perfil
+      # Borrar el stack falla mientras esto siga puesto. Es a proposito: aqui estan los datos.
+      DisableApiTermination: true
+      NetworkInterfaces:
+        - { DeviceIndex: "0", NetworkInterfaceId: !Ref Interfaz }
+      # Con un salto, los contenedores no alcanzan las credenciales de la maquina.
+      MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 1 }
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: { VolumeType: gp3, VolumeSize: !Ref DiscoGB, Encrypted: true, DeleteOnTermination: false }
+      PropagateTagsToVolumeOnCreation: true
+      Tags: [{ Key: Name, Value: !Ref AWS::StackName }]
+      # Corre una sola vez. Los secretos se inventan aqui adentro y solo quedan en .env.
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          dnf install -y docker git openssl awscli-2
+          P=/usr/local/lib/docker/cli-plugins; mkdir -p $P
+          curl -fsSLo $P/docker-compose https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-aarch64
+          curl -fsSLo $P/docker-buildx https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.linux-arm64
+          sha256sum -c <<SUMAS
+          e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce  $P/docker-compose
+          05c88e0f9152825e609a1cdb391faf14d5f94d23d071eaecb87bae69d98da8b8  $P/docker-buildx
+          SUMAS
+          chmod +x $P/*
+          # Sin esto, Valkey puede no lograr copiar la base cuando la memoria va justa.
+          mkdir -p /etc/sysctl.d; echo vm.overcommit_memory=1 > /etc/sysctl.d/90-valkey.conf; sysctl --system >/dev/null
+          systemctl enable --now docker
+
+          git clone ${Repositorio} /opt/expediente-rosa
+          cd /opt/expediente-rosa
+          git checkout --detach ${Version}
+          (umask 077; cat > .env <<ENV
+          VERSION=$(git rev-parse --short HEAD)
+          VALKEY_CONTRASENA=$(openssl rand -hex 24)
+          CLAVE_DATOS=$(openssl rand -base64 32)
+          DOMINIO=${Dominio}
+          RESPALDO_LLAVE_PUBLICA=${LlavePublicaRespaldo}
+          RESPALDO_S3=s3://${Respaldos}/respaldos
+          ENV
+          )
+
+          cat > /etc/systemd/system/respaldo.service <<UNIDAD
+          [Unit]
+          Description=Respaldo de Expediente Rosa
+          After=docker.service network-online.target
+          Wants=network-online.target
+          [Service]
+          Type=oneshot
+          Environment=HOME=/root AWS_DEFAULT_REGION=${AWS::Region}
+          ExecStart=/opt/expediente-rosa/scripts/respaldar.sh
+          ExecStartPost=/usr/bin/aws cloudwatch put-metric-data --namespace ExpedienteRosa --metric-name RespaldoHecho --dimensions Stack=${AWS::StackName} --value 1
+          UNIDAD
+          cat > /etc/systemd/system/respaldo.timer <<UNIDAD
+          [Unit]
+          Description=Respaldo diario de Expediente Rosa, a las 3 de la manana del centro de Mexico
+          [Timer]
+          OnCalendar=*-*-* 09:00:00 UTC
+          Persistent=true
+          [Install]
+          WantedBy=timers.target
+          UNIDAD
+          systemctl daemon-reload
+          systemctl enable --now respaldo.timer
+
+          docker compose -f compose.prod.yml --profile tls up -d --build --wait
+
+  Respaldos:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration: { Status: Enabled }
+      LifecycleConfiguration:
+        Rules:
+          - Id: vencer
+            Status: Enabled
+            ExpirationInDays: !Ref DiasRespaldo
+            NoncurrentVersionExpiration: { NoncurrentDays: 30 }
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }
+  SoloCifradoEnTransito:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Respaldos
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource: [!GetAtt Respaldos.Arn, !Sub "${Respaldos.Arn}/*"]
+            Condition: { Bool: { "aws:SecureTransport": "false" } }
+
+  # Solo lleva el nombre de la alarma y su estado, nada de pacientes.
+  Avisos:
+    Type: AWS::SNS::Topic
+    Properties:
+      Subscription: [{ Protocol: email, Endpoint: !Ref CorreoAlertas }]
+  ServidorCaido:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: La maquina no pasa las revisiones de EC2 o esta apagada.
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed
+      Dimensions: [{ Name: InstanceId, Value: !Ref Servidor }]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Avisos]
+      OKActions: [!Ref Avisos]
+  SinRespaldo:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Pasaron 26 horas sin un respaldo que llegara a S3.
+      Namespace: ExpedienteRosa
+      MetricName: RespaldoHecho
+      Dimensions: [{ Name: Stack, Value: !Ref AWS::StackName }]
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 26
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Avisos]
+      OKActions: [!Ref Avisos]
+
+Outputs:
+  Ip:
+    Description: A donde apunta el registro A del dominio.
+    Value: !Ref Ip
+  Instancia:
+    Description: Para entrar, aws ssm start-session --target <este id>
+    Value: !Ref Servidor
+  CubetaRespaldos:
+    Value: !Ref Respaldos
