@@ -725,6 +725,8 @@ describe('GET /decisiones', () => {
     expect(await municipio()).toBe('Cinco');
     expect(await mandar(corregir(3, { idExterno: 'X-2' }, { idExterno: null }))).toEqual(['conflicto']);
     expect(await mandar(corregir(3, { municipio: 'Seis' }))).toEqual(['aplicado']); // sin decir qué vio, como antes
+    // Un teléfono dejó escribir una fecha que no existe y otra persona la corrige: que se haya visto el error no lo vuelve a rechazar.
+    expect(await mandar(corregir(4, { nacimiento: '1975-02-28' }, { nacimiento: '1975-02-31' }))).toEqual(['conflicto']);
   });
 
   it('uniones cruzadas con estudios y correcciones entrando: nada se pierde ni se repite, y cada decisión tiene su renglón', async () => {
