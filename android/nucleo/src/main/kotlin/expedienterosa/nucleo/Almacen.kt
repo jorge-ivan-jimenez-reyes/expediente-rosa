@@ -65,8 +65,14 @@ object Ajuste {
     const val POR_PEDIR = "por-pedir"
     /** Estudios y visitas que bajaron antes de que el servidor restaurara un respaldo y no han vuelto a bajar. */
     const val POR_CONCILIAR = "por-conciliar"
+    /** Fichas que bajaron antes de que el servidor restaurara un respaldo y no ha vuelto a mandar. */
+    const val FICHAS_POR_CONCILIAR = "fichas-por-conciliar"
+    /** De esas, las que el servidor dijo que no tiene: no se les captura nada nuevo. */
+    const val NO_ESTAN = "no-estan"
     /** Papanicolaous con lectura que se subieron con una cuenta de enfermería: el servidor los dejó pendientes. */
     const val POR_CONFIRMAR = "por-confirmar"
+    /** De esos, los que a esta cuenta le falta leer: la que capturó y la que subió. Le sigue el login. */
+    const val AVISAR = "avisar:"
     /** Quién usa el teléfono. No es secreto: el token va aparte, cifrado. */
     const val CUENTA = "cuenta"
     const val ORGANIZACION = "organizacion"
@@ -80,6 +86,8 @@ object Ajuste {
     const val DISPOSITIVO = "dispositivo"
     /** Alguien salió y falta borrar lo que ya está en el servidor. */
     const val POR_BORRAR = "por-borrar"
+    /** El servidor ya no aceptó la sesión: los resultados no se ven hasta volver a entrar. */
+    const val VENCIDA = "sesion-vencida"
 }
 
 /**
@@ -127,9 +135,15 @@ inline fun <reified T> Almacen.escribir(llave: String, valor: T) = ponerAjuste(l
 
 internal fun Almacen.conjunto(llave: String): Set<String> = leer<Set<String>>(llave).orEmpty()
 
+internal fun Almacen.agregarA(llave: String, ids: Collection<String>) = escribir(llave, conjunto(llave) + ids)
+
+internal fun Almacen.quitarDe(llave: String, ids: Set<String>) {
+    val hay = conjunto(llave)
+    if (hay.any { it in ids }) escribir(llave, hay - ids)
+}
+
 /** Agrega fichas por pedir una por una. */
-internal fun Almacen.pedirDespues(id: String) =
-    escribir(Ajuste.POR_PEDIR, conjunto(Ajuste.POR_PEDIR) + id)
+internal fun Almacen.pedirDespues(id: String) = agregarA(Ajuste.POR_PEDIR, listOf(id))
 
 /** A qué ficha viva lleva cada una, siguiendo las uniones. */
 object Uniones {

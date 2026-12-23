@@ -186,6 +186,10 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
             // Lo que enfermería afirma de un papanicolaou queda por confirmar.
             val e = evento["estudio"]?.jsonObject?.takeIf { it.texto("tipo") == "papanicolaou" && cuenta.rol == "enfermeria" }
             val afirma = e != null && (e.texto("resultado") ?: "pendiente") != "pendiente"
+            // Como dice el SPEC: entra pendiente y en laboratorio, y lo que afirmaba queda aparte.
+            if (afirma && r.texto("estado") == "aplicado") registros.computeIfPresent(e!!.texto("id")!!) { _, g ->
+                JsonObject(g - setOf("clasificacion", "conducta", "nota") + mapOf("resultado" to JsonPrimitive("pendiente"), "etapa" to JsonPrimitive("en-laboratorio")))
+            }
             if (afirma && r.texto("estado") in setOf("aplicado", "repetido")) JsonObject(r + ("porConfirmar" to JsonPrimitive(true))) else r
         }
         return 200 to buildJsonObject {

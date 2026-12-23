@@ -33,6 +33,9 @@ class ClienteApi(
         require(base.startsWith("https://") || (permitirHttp && base.startsWith("http://"))) { "La API tiene que ser https" }
     }
 
+    /** El servidor ya no aceptó esta sesión (el token). No es lo mismo que no tener señal. */
+    @Volatile var alVencer: (token: String) -> Unit = {}
+
     @Serializable private data class Credenciales(val usuario: String, val contrasena: String)
     @Serializable private data class ErrorServidor(val error: String, val reiniciar: Boolean = false)
     @Serializable private data class Versiones(val a: Int, val b: Int)
@@ -158,6 +161,7 @@ class ClienteApi(
                 }
                 val codigo = c.responseCode
                 if (metodo == "POST" && ruta == "/sesion" && codigo == 200) recordarAparato(c)
+                if (codigo == 401 && sesion && token != null) alVencer(token)
                 val datos = (if (codigo >= 400) c.errorStream else c.inputStream)?.use { it.readBytes() } ?: ByteArray(0)
                 return Respuesta(codigo, datos, c.getHeaderField("ETag"))
             } finally {

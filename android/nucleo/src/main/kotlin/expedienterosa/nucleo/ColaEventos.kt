@@ -38,6 +38,8 @@ class ColaEventos(
         var desde = 0L
         var epocas = 0
         val noMandados = mutableSetOf<String>()
+        // Pacientes con una corrección que no entró y se va a reintentar: las que siguen no se le pueden adelantar.
+        val esperan = mutableSetOf<String>()
 
         fun mandar(lote: List<EventoGuardado>) {
             val respuesta = enviar(cuerpo(lote))
@@ -56,6 +58,7 @@ class ColaEventos(
                             val motivo = r.motivo ?: "error-interno"
                             // Con un error interno no se sabe si alcanzó a guardarlo.
                             almacen.marcar(evento.copy(motivo = motivo, reintentable = r.reintentable, enviado = motivo == "error-interno"))
+                            if (r.reintentable && evento.tipo == "actualizacion") esperan += evento.pacienteId
                         }
                         else -> faltaron = true
                     }
@@ -75,6 +78,7 @@ class ColaEventos(
                 // Un servidor que cambia de época en cada respuesta no debe dejarnos mandando para siempre.
                 if (++epocas > 3) throw Falla(TipoFalla.SERVIDOR_CON_PROBLEMAS)
                 desde = 0
+                esperan.clear() // se empieza otra vez por la primera
             }
         }
 
@@ -90,7 +94,7 @@ class ColaEventos(
                         noMandados += d.llave
                     }
                     // Se marcan en la misma transacción en que se leen: una captura al mismo tiempo ya no los cambia.
-                    unaCorreccionPorPaciente(queQuepan(sanos)).map { it.copy(enviado = true) }.onEach(almacen::marcar)
+                    unaCorreccionPorPaciente(queQuepan(sanos.filter { it.tipo != "actualizacion" || it.pacienteId !in esperan })).map { it.copy(enviado = true) }.onEach(almacen::marcar)
                 }
                 if (candidatos.isEmpty()) break
                 desde = (lote.lastOrNull() ?: candidatos.last()).orden
@@ -145,8 +149,16 @@ class ColaEventos(
                 almacen.reemplazar(e.llave, e.copy(json = JsonContrato.encodeToString<Evento>(puesta)))
             }
         } else if (r.porConfirmar) {
-            evento.registroId?.let { almacen.escribir(Ajuste.POR_CONFIRMAR, almacen.conjunto(Ajuste.POR_CONFIRMAR) + it) }
+            evento.registroId?.let { porConfirmar(it, evento.cuenta) }
         }
+    }
+
+    /** Se tienen que enterar quien lo capturó y quien lo subió, cada una por su lado. */
+    private fun porConfirmar(estudioId: String, capturo: String?) {
+        val ya = almacen.conjunto(Ajuste.POR_CONFIRMAR)
+        if (estudioId in ya) return
+        almacen.escribir(Ajuste.POR_CONFIRMAR, ya + estudioId)
+        for (login in setOfNotNull(capturo, almacen.leer<Cuenta>(Ajuste.CUENTA)?.login)) almacen.agregarA(Ajuste.AVISAR + login, listOf(estudioId))
     }
 
     /** La segunda espera a saber qué pasó con la primera: de eso depende con qué versión viaja. */
@@ -214,18 +226,52 @@ internal fun Almacen.registrarEpoca(nueva: String?): Boolean {
 
 /**
  * Sin las uniones ya no se sabe de quién es lo que bajó: un estudio de Beatriz pudo quedar en la ficha de Ana. Lo
- * propio vuelve con la paciente que dice su evento; lo demás queda por conciliar hasta que el servidor lo mande otra vez.
+ * propio vuelve con la paciente que dice su evento, si sigue siendo lo mismo que se capturó: con el mismo id puede
+ * haber bajado otro. Lo demás, y las fichas que no se dieron de alta aquí, quedan por conciliar hasta que el
+ * servidor las mande otra vez.
  */
 private fun Almacen.dudarDeLoBajado() {
-    val propios = eventos(EstadoEvento.PENDIENTE, EstadoEvento.APARTADO).filter { it.registroId != null }.associate { it.registroId to it.pacienteId }
-    val (estudios, visitas) = estudios() to visitas()
-    for (e in estudios) propios[e.id]?.let { if (it != e.pacienteId) guardar(e.copy(pacienteId = it)) }
-    for (v in visitas) propios[v.id]?.let { if (it != v.pacienteId) guardar(v.copy(pacienteId = it)) }
-    val dudosos = (estudios.map { it.id to it.pacienteId } + visitas.map { it.id to it.pacienteId }).filter { it.first !in propios }
-    escribir(Ajuste.POR_CONCILIAR, dudosos.mapTo(mutableSetOf()) { it.first })
+    val cola = eventos(EstadoEvento.PENDIENTE, EstadoEvento.APARTADO)
+    val dudosos = mutableSetOf<String>()
+    val porPedir = mutableSetOf<String>()
+    /** [propio]: de quién es lo capturado y si es lo mismo que está guardado. Devuelve si hay que pasarlo con ella. */
+    fun revisar(id: String, pacienteId: String, propio: Pair<String, Boolean>?): Boolean {
+        // Uno que no se puede leer no dice qué se capturó, pero sí de quién era.
+        val duenia = propio?.first ?: cola.firstOrNull { it.registroId == id }?.pacienteId
+        val esLoSuyo = propio?.second ?: (duenia == pacienteId)
+        if (esLoSuyo) return duenia != pacienteId
+        dudosos += id
+        porPedir += setOfNotNull(pacienteId, duenia)
+        return false
+    }
+    val tomados = cola.mapNotNull { it.estudio() }.associateBy { it.id }
+    for (e in estudios()) {
+        val propio = tomados[e.id]
+        if (revisar(e.id, e.pacienteId, propio?.let { it.pacienteId to e.esLoMismoQue(it) })) guardar(e.copy(pacienteId = propio!!.pacienteId))
+    }
+    val hechas = cola.mapNotNull { it.visita() }.associateBy { it.id }
+    for (v in visitas()) {
+        val propia = hechas[v.id]
+        if (revisar(v.id, v.pacienteId, propia?.let { it.pacienteId to (v.copy(pacienteId = it.pacienteId) == it) })) guardar(propia!!)
+    }
+    escribir(Ajuste.POR_CONCILIAR, dudosos)
+    val fichas = fichas().mapTo(mutableSetOf()) { it.id } - cola.filter { it.tipo == "alta" }.map { it.pacienteId }.toSet()
+    escribir(Ajuste.FICHAS_POR_CONCILIAR, fichas)
+    ponerAjuste(Ajuste.NO_ESTAN, null)
     // Las de una comunidad preparada vuelven con ella; las demás se piden una por una.
     val preparadas = ajustes(Ajuste.PREPARADA).keys
-    dudosos.map { it.second }.distinct()
-        .filter { id -> ficha(id)?.let { Ajuste.PREPARADA + claveComunidad(it.paciente.comunidad) in preparadas } != true }
-        .forEach(::pedirDespues)
+    agregarA(Ajuste.POR_PEDIR, (porPedir + fichas).filter { id -> ficha(id)?.let { Ajuste.PREPARADA + claveComunidad(it.paciente.comunidad) in preparadas } != true })
 }
+
+/** El estudio o la visita que lleva dentro, tal como se capturó. `null` si no se puede leer o no es el suyo. */
+internal fun EventoGuardado.estudio(): EstudioLocal? = (leido() as? Evento.DeEstudio)?.estudio?.takeIf { it.id == registroId }?.local()
+internal fun EventoGuardado.visita(): Visita? = (leido() as? Evento.DeVisita)?.visita?.takeIf { it.id == registroId }
+private fun EventoGuardado.leido() = if (ColaEventos.seLee(this)) leerEvento(json) else null
+
+/** Sin contar de quién es, ni lo clínico si esta cuenta no lo recibe. */
+private fun EstudioLocal.esLoMismoQue(propio: EstudioLocal): Boolean {
+    val visto = if (this == sinLoClinico()) propio.sinLoClinico() else propio
+    return copy(pacienteId = propio.pacienteId) == visto
+}
+
+internal fun EstudioLocal.sinLoClinico() = copy(resultado = null, nota = null, clasificacion = null, conducta = null)

@@ -88,14 +88,36 @@ class CapturaTest {
         assertThrows(DatoInvalido::class.java) { captura.corregir(almacen.ficha(id)!!, CamposEditables(nombre = "  ")) }
     }
 
-    @Test fun `un alta que el servidor no acepta se arregla al corregir los datos`() {
+    private fun rechazarAlta() = almacen.eventos(EstadoEvento.PENDIENTE).first { it.tipo == "alta" }
+        .let { almacen.marcar(it.copy(motivo = "dato-invalido:paciente.nombre", reintentable = false)) }
+
+    @Test fun `un alta que el servidor no acepta se arregla al corregir los datos, con otra firma`() {
         val f = captura.alta(rosa, organizacion, firma)
-        val alta = almacen.eventos(EstadoEvento.PENDIENTE).first()
-        almacen.marcar(alta.copy(motivo = "dato-invalido:paciente.nombre", reintentable = false))
-        captura.corregir(almacen.ficha(f.id)!!, CamposEditables(nombre = "Rosalba"))
+        rechazarAlta()
+        // La misma regla que en el alta nueva: con otros datos, la firma ya tomada no vale.
+        assertThrows(DatoInvalido::class.java) { captura.corregir(almacen.ficha(f.id)!!, CamposEditables(nombre = "Rosalba")) }
+        assertEquals("Rosa", almacen.ficha(f.id)!!.paciente.nombre)
+        reloj.dias(1)
+        val nueva = Firma.de("dedo", listOf(listOf(0.3f to 0.3f, 0.9f to 0.9f)))
+        captura.corregir(almacen.ficha(f.id)!!, CamposEditables(nombre = "Rosalba"), nueva, organizacion)
         assertEquals(listOf("alta", "consentimiento"), almacen.eventos(EstadoEvento.PENDIENTE).map { it.tipo })
-        assertEquals("Rosalba", (eventos().first() as Evento.DeAlta).paciente.nombre)
+        val (alta, consentimiento) = eventos()
+        assertEquals("Rosalba" to "2026-12-24T10:00:00-06:00", (alta as Evento.DeAlta).paciente.let { it.nombre to it.consentimiento })
+        assertEquals(nueva, (consentimiento as Evento.DeConsentimiento).consentimiento.firma)
         assertNull(almacen.eventos(EstadoEvento.PENDIENTE).first().motivo)
+    }
+
+    @Test fun `un alta que nunca entró queda a nombre de quien la corrige, y el consentimiento de quien lo recogió`() {
+        val f = captura.alta(rosa, organizacion, firma)
+        rechazarAlta()
+        val beatriz = Captura(almacen, reloj) { Cuenta("enfermeria-2", "enfermeria", "Beatriz") }
+        beatriz.corregir(almacen.ficha(f.id)!!, CamposEditables(municipio = "Municipio Ficticio"))
+        val (alta, consentimiento) = eventos()
+        assertEquals("Beatriz", (alta as Evento.DeAlta).paciente.creadaPor)
+        assertEquals("Beatriz", almacen.ficha(f.id)!!.paciente.creadaPor)
+        assertEquals("enfermeria-2", almacen.eventos(EstadoEvento.PENDIENTE).first().cuenta)
+        assertEquals(f.paciente.creadaPor, (consentimiento as Evento.DeConsentimiento).consentimiento.registradoPor)
+        assertTrue(f.paciente.creadaPor != "Beatriz")
     }
 
     @Test fun `solo viajan los campos que cambiaron`() {

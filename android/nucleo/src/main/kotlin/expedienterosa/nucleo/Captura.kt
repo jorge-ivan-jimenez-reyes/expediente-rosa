@@ -141,12 +141,15 @@ class Captura(
      * Corrige datos de la paciente. Solo viajan los [campos] que cambiaron, con la versión que la persona tenía
      * enfrente: [vista] es la ficha como estaba al abrir el formulario. Si alguien más la cambió desde entonces,
      * aunque ese cambio ya haya bajado, el servidor no lo pisa y decide coordinación.
+     *
+     * Si lo que se corrige es un alta que nunca entró, vale la regla del alta nueva: con otra identidad, la paciente
+     * vuelve a firmar. Para eso son [firma] y [organizacion].
      */
-    fun corregir(vista: Ficha, campos: CamposEditables) {
+    fun corregir(vista: Ficha, campos: CamposEditables, firma: Firma? = null, organizacion: Organizacion? = null) {
         val fichaId = vista.id
         val limpios = revisar(campos)
         almacen.enTransaccion {
-            val ficha = almacen.ficha(fichaId) ?: throw DatoInvalido("Esta paciente ya no está en el teléfono.")
+            val ficha = fichaParaCapturar(fichaId)
             val paciente = ficha.paciente.con(limpios)
             almacen.guardar(ficha.copy(paciente = paciente))
 
@@ -154,7 +157,12 @@ class Captura(
             val altaMala = suyos.firstOrNull { it.tipo == "alta" && it.motivo != null && !it.reintentable && !it.enviado }
             if (altaMala != null) {
                 // El servidor no tiene a la paciente: se arregla el alta misma, que si no se rechazaría siempre.
-                almacen.reemplazar(altaMala.llave, guardado(Evento.DeAlta(nuevoId(), paciente), fichaId))
+                // Queda a nombre de quien la arregla; el consentimiento, de quien lo recogió.
+                val esOtra = limpios.cambianQuienEs
+                val arreglada = paciente.copy(creadaPor = autor(), consentimiento = if (esOtra) reloj.ahoraIso() else paciente.consentimiento)
+                almacen.guardar(ficha.copy(paciente = arreglada))
+                almacen.reemplazar(altaMala.llave, guardado(Evento.DeAlta(nuevoId(), arreglada), fichaId))
+                if (esOtra) volverAFirmar(arreglada, suyos.firstOrNull { it.tipo == "consentimiento" && !it.enviado }, firma, organizacion?.consentimiento)
                 return@enTransaccion
             }
             // Dos seguidas de la misma persona van juntas, si la primera no ha salido. La de otra persona, o una que ya
@@ -167,6 +175,19 @@ class Captura(
             val evento = Evento.DeActualizacion(nuevoId(), junta)
             if (previa != null && antes != null) almacen.reemplazar(previa.llave, guardado(evento, fichaId)) else encolar(evento, fichaId)
         }
+    }
+
+    private fun volverAFirmar(paciente: Paciente, anterior: EventoGuardado?, firma: Firma?, texto: TextoConsentimiento?) {
+        if (firma?.sirve != true || texto == null) throw DatoInvalido("Cambiaron los datos de la paciente: tiene que volver a firmar.")
+        val c = Consentimiento(nuevoId(), paciente.id, texto.version, texto.huella, paciente.consentimiento, autor(), firma)
+        val evento = Evento.DeConsentimiento(nuevoId(), c)
+        if (anterior != null) almacen.reemplazar(anterior.llave, guardado(evento, paciente.id, c.id)) else encolar(evento, paciente.id, c.id)
+    }
+
+    private fun fichaParaCapturar(id: String): Ficha {
+        val ficha = almacen.ficha(id) ?: throw DatoInvalido("Esta paciente ya no está en el teléfono.")
+        if (id in almacen.conjunto(Ajuste.NO_ESTAN)) throw DatoInvalido("El servidor volvió a un respaldo y ya no tiene a esta paciente. Avisa a coordinación.")
+        return ficha
     }
 
     private fun revisar(c: CamposEditables): CamposEditables {
@@ -194,7 +215,7 @@ class Captura(
     }
 
     private fun visitaDeHoy(fichaId: String): Visita {
-        val ficha = almacen.ficha(fichaId) ?: throw DatoInvalido("Esta paciente ya no está en el teléfono.")
+        val ficha = fichaParaCapturar(fichaId)
         val fichas = almacen.fichas()
         val vivas = Uniones.vivas(fichas)
         val juntas = fichas.map { it.id }.filter { vivas[it] == vivas[fichaId] }
@@ -243,21 +264,27 @@ class Captura(
 
 private fun String.limpio(): String? = trim().ifEmpty { null }
 
-/** Solo los campos distintos a los de [antes]; uno vaciado no viaja, porque la API no deja borrar. */
-fun cambios(antes: Paciente, edadDeHoy: Int?, ahora: NuevaPaciente): CamposEditables {
+/**
+ * Solo los campos distintos a los de [antes]; uno vaciado no viaja, porque la API no deja borrar. [edadVista] es la que
+ * salía al abrir el formulario: si se vuelve a calcular, un cumpleaños pasa por algo que escribió la persona.
+ */
+fun cambios(antes: Paciente, edadVista: Int?, ahora: NuevaPaciente): CamposEditables {
     fun distinto(nuevo: String, viejo: String?) = nuevo.limpio()?.takeIf { it != viejo.orEmpty() }
     return CamposEditables(
         nombre = distinto(ahora.nombre, antes.nombre),
         apellidoPaterno = distinto(ahora.apellidoPaterno, antes.apellidoPaterno),
         apellidoMaterno = distinto(ahora.apellidoMaterno, antes.apellidoMaterno),
         nacimiento = distinto(ahora.nacimiento, antes.nacimiento),
-        edad = ahora.edad.trim().toIntOrNull()?.takeIf { it != edadDeHoy },
+        edad = ahora.edad.trim().toIntOrNull()?.takeIf { it != edadVista },
         comunidad = distinto(ahora.comunidad, antes.comunidad),
         municipio = distinto(ahora.municipio, antes.municipio),
         entidadNacimiento = distinto(ahora.entidadNacimiento, antes.entidadNacimiento),
         idExterno = distinto(ahora.idExterno, antes.idExterno),
     )
 }
+
+/** Con estos cambios, una firma ya tomada no vale. El municipio no dice quién es: ver [NuevaPaciente.esLaMismaQue]. */
+val CamposEditables.cambianQuienEs: Boolean get() = this != CamposEditables(municipio = municipio)
 
 private val Paciente.editables
     get() = CamposEditables(nombre, apellidoPaterno, apellidoMaterno, nacimiento, edad, edadEn, comunidad, municipio, entidadNacimiento, idExterno)
