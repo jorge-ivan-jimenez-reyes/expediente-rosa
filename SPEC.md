@@ -23,6 +23,7 @@ Queremos que una paciente que regresa sea reconocida aunque su nombre esté escr
 | Enfermería | Busca, da de alta, toma consentimiento firmado, escanea hojas viejas |
 | Médico | Ve el expediente y el resumen, agrega estudios y resultados |
 | Coordinadora | Revisa posibles duplicados del servidor: une o separa |
+| Patología | Interpreta los papanicolaous en el panel |
 
 ## Pantallas (app iOS, SwiftUI + SwiftData, iOS 26)
 
@@ -40,7 +41,7 @@ Si Foundation Models no está disponible (simulador o iPhone sin Apple Intellige
 - Datos mínimos: no se piden dirección, teléfono ni CURP.
 - Consentimiento expreso y firmado: la LFPDPPP 2025 lo pide así para datos de salud.
 - La IA corre en el teléfono: los datos de salud no salen a la nube para usar el modelo.
-- Cada rol ve solo lo que necesita: enfermería no ve resultados. Hoy eso lo cumple la pantalla, no la API: `GET /pacientes` y `GET /seguimiento` sí le mandan resultados al teléfono de enfermería.
+- Cada rol ve solo lo que necesita: enfermería no ve resultados. Lo decide el servidor: a su teléfono no le llegan (ver «Qué recibe cada rol»).
 - Solo datos ficticios.
 
 ## Arquitectura
@@ -77,20 +78,46 @@ Sesión: `POST /sesion` con `{ usuario, contrasena }` → `{ token, cuenta: { lo
 | Método y ruta | Devuelve |
 |---|---|
 | `POST /sync` | `{ aplicados, repetidos, posiblesDuplicados[] }` |
-| `GET /pacientes?comunidad=` · `GET /pacientes/:id` | Paciente(s) con `estudios[]` (nota y consentimiento ya descifrados) |
+| `GET /pacientes?comunidad=` · `GET /pacientes/:id` | Paciente(s) con `estudios[]` (nota y consentimiento ya descifrados), según el rol. La lista sin `comunidad`, o con puros espacios, responde 400 `{ error }` a enfermería y médico; coordinación recibe todas |
 | `GET /duplicados` · `POST /duplicados/resolver` | Cola de pares `{ llave, puntaje, razones, a, b }` · `{ ok }` (unir también mueve el seguimiento) |
-| `GET /seguimiento?comunidad=` | Estudios `anormal` sin atender, vencidos primero: `[{ estudioId, tipo, fecha, fechaLimite, vencido, diasRestantes, paciente{id, folio, nombre, apellidos, comunidad} }]`. Límite = fecha del estudio + 15 días. Valkey: sorted set `seguimiento` |
+| `GET /seguimiento?comunidad=` | Estudios `anormal` sin atender, vencidos primero: `[{ estudioId, tipo, fecha, fechaLimite, vencido, diasRestantes, paciente{id, folio, nombre, apellidos, comunidad} }]`. Límite = fecha del estudio + 15 días. Valkey: sorted set `seguimiento`. Enfermería recibe otra lista: todos los estudios `interpretado` sin avisar, normales y anormales, por fecha de toma: `[{ estudioId, tipo, fecha, etapa, paciente }]` |
 | `POST /seguimiento/:estudioId/atendido` | `{ ok }` y lo saca de la lista; 404 si no estaba |
-| `GET /jornada/:comunidad?dia=AAAA-MM-DD` | Conteo del día (CDMX): `{ comunidad, dia, altas, estudios, porTipo{…}, anormales, duplicados }`. Valkey: hash `jornada:<comunidad>:<día>` |
-| `GET /jornada/:comunidad/en-vivo` | SSE: `estado` al conectar; luego `alta`, `estudio` con el conteo nuevo; `latido` cada 15 s. Valkey: PUBLISH/SUBSCRIBE `canal:jornada:<comunidad>` |
+| `GET /jornada/:comunidad?dia=AAAA-MM-DD` | Conteo del día (CDMX): `{ comunidad, dia, altas, estudios, porTipo{…}, anormales, duplicados }`. Enfermería no recibe `anormales`. Valkey: hash `jornada:<comunidad>:<día>` |
+| `GET /jornada/:comunidad/en-vivo` | SSE: `estado` al conectar; luego `alta`, `estudio` con el conteo nuevo; `latido` cada 15 s. A enfermería le llegan sin `resultado` ni `anormales`. Valkey: PUBLISH/SUBSCRIBE `canal:jornada:<comunidad>` |
 | `GET /buscar?nombre=&apellidoPaterno=&apellidoMaterno=&edad=&nacimiento=&comunidad=&k=10` | `{ motor: 'valkey-search' \| 'bloques', resultados: [{ paciente, puntaje, razones, posible, distancia? }] }`. Con `valkey-bundle` (demo) usa KNN de valkey-search; si no (producción), los sets de bloque |
 | `GET /estadisticas` | `{ pacientes, duplicadosPendientes, eventos, seguimientoPendiente, seguimientoVencido }` |
 | `GET /salud` | `{ ok, valkey, cifrado }` |
 | `GET /conflictos` | (Reto 1) Actualizaciones que no se aplicaron, más viejas primero: `[{ id, pacienteId, autor, dispositivo, creado, motivo: 'version-distinta' \| 'paciente-no-existe', versionBase, versionActual, campos: [{ campo, propuesto, actual, alRecibir }], paciente{id, folio, nombre, apellidoPaterno, apellidoMaterno, comunidad} }]`. Valkey: hash `conflicto:<id>` + sorted set `conflictos` (score = fecha) |
 | `POST /conflictos/:id/resolver` | (Reto 1) Body `{ decision: 'aceptar' \| 'rechazar', autor? }` → `{ ok, version? }`. Aceptar aplica lo propuesto encima de lo actual y sube `version`; 404 si ya no está pendiente; 409 si la paciente no existe |
-| `GET /bitacora?limite=50&pacienteId=` | (Reto 1) Stream `eventos` con XREVRANGE, más nuevo primero (limite 1–500): `[{ id, cuando, tipo, autor, dispositivo, pacienteId, otraPacienteId?, estudioId?, visitaId?, conflictoId?, campos?, version? }]`. `tipo`: alta, estudio, visita, actualizacion, conflicto, conflicto-aceptar, conflicto-rechazar, duplicado-unir, duplicado-separar, seguimiento-atendido. Sin datos clínicos: ni resultados, ni clasificación, ni notas, ni valores de campos (solo sus nombres) |
+| `GET /bitacora?limite=50&pacienteId=` | (Reto 1) Stream `eventos` con XREVRANGE, más nuevo primero (limite 1–500): `[{ id, cuando, tipo, autor, dispositivo, pacienteId, otraPacienteId?, estudioId?, visitaId?, conflictoId?, campos?, version?, sincronizo? }]`. En lo que llegó por `/sync`, `autor` es quien capturó según el teléfono y `sincronizo` el login de la cuenta que lo subió. `tipo`: alta, estudio, visita, actualizacion, conflicto, conflicto-aceptar, conflicto-rechazar, duplicado-unir, duplicado-separar, seguimiento-atendido. Sin datos clínicos: ni resultados, ni clasificación, ni notas, ni valores de campos (solo sus nombres) |
 
-Cifrado en reposo: `consentimiento` y `nota` van con AES-256-GCM si hay `CLAVE_DATOS` (32 bytes base64); sin ella se guardan en claro y la API lo avisa en el log.
+Cifrado en reposo: `consentimiento` y `nota` van con AES-256-GCM si hay `CLAVE_DATOS` (32 bytes base64); sin ella se guardan en claro y la API lo avisa en el log. La nota que queda en `declarado` se cifra igual.
+
+### Qué recibe cada rol
+
+Lo decide `vista` en `api/src/vista.ts`, con listas de campos permitidos: un campo nuevo no les llega a enfermería ni a patología hasta que se agregue ahí.
+
+| Dato | Enfermería | Médico y coordinación | Patología |
+|---|---|---|---|
+| Ficha de la paciente | Completa | Completa | `id`, `folio`, nombre, apellidos, `edad` y `comunidad`. Si falta la edad, se calcula de la fecha de nacimiento |
+| Visitas | Sí | Sí | No |
+| Estudios | De todos los tipos, solo `id`, `pacienteId`, `tipo`, `fecha`, `registradoPor`, `visitaId`, `etapa`, `avisadoPor` y `avisadoEn` | Completos, con `declarado` si existe | Solo papanicolaous, completos salvo `declarado` |
+| `GET /seguimiento` | Todo lo interpretado sin avisar, normal o anormal, sin motivo ni plazos | Lo que pide seguimiento, con motivo y plazos | 403 |
+| Conteo de la jornada y tablero en vivo | Sin `anormales` ni `resultado` | Completo | 403 |
+| `estudiosPendientes` de `GET /jornadas` | En laboratorio más interpretados sin avisar | En laboratorio más los de seguimiento | Igual que coordinación |
+
+Enfermería puede marcar el aviso con `POST /estudios/:id/avisado`; la respuesta trae el estudio recortado.
+
+### Qué se acepta de un teléfono
+
+`POST /sync` no rechaza nada por permisos: responde 200 y `aplicados + repetidos` es igual a los eventos enviados. Lo que la cuenta no puede afirmar no se toma por bueno y queda en `declarado`, dentro del estudio: `{ resultado?, clasificacion?, conducta?, etapa?, nota? }`. No cambia al interpretar, avisar ni unir. La regla es `ajustarEstudio` en `api/src/estudio.ts` y usa el rol de la cuenta que sube:
+
+- **Papanicolaou subido por enfermería:** siempre entra como `pendiente` y `en-laboratorio`. Si traía resultado, clasificación, conducta o etapa `interpretado` o `avisado`, todo eso y la nota pasan a `declarado`. Una nota sola se queda en `nota`.
+- **Etapa `avisado`, de cualquier cuenta y tipo de estudio:** no se guarda; la etapa se deduce del resultado. Avisar solo se hace en `POST /estudios/:id/avisado`.
+- **Papanicolaou de médico o coordinación:** con resultado, por ejemplo de una hoja anterior, se acepta. `interpretado` o `avisado` sin resultado va a la cola de patología.
+- **Los demás estudios subidos por enfermería** conservan su resultado: el teléfono puede ser compartido con el médico.
+
+Cola, seguimiento, contadores y tablero salen del estudio ya ajustado. Un reenvío se reconoce por lo que se recibió, así que cuenta como repetido aunque lo suba otra cuenta.
 
 ### Reto 1 (definición oficial de EIRA): campos y eventos nuevos
 
@@ -143,7 +170,7 @@ Coordinación programa en el panel a qué comunidad va la brigada y qué día; l
 | Método y ruta | Devuelve |
 |---|---|
 | `POST /jornadas` | Body `{ comunidad, estado, municipio?, fecha: 'AAAA-MM-DD', equipo?: string[] (≤20), nota?: string ≤300, autor }` → **201** `{ id, comunidad, estado, municipio, fecha, equipo, nota, autor, creada }` (`municipio` y `nota` en `null` si no vienen, `equipo` `[]`). Valkey: hash `jornada:<id>` (id = UUID, no choca con los contadores `jornada:<comunidad>:<día>`) + sorted set `jornadas` (score = medianoche CDMX de `fecha`, epoch ms). Bitácora `jornada-programada` con `autor`, `jornadaId` y `comunidad`, sin pacientes ni datos clínicos. 400 cuerpo inválido (fecha que no existe, como `2026-02-30`, también) |
-| `GET /jornadas?desde=AAAA-MM-DD&dias=N` | Por omisión desde hoy (CDMX) y 30 días (`dias` 1–366; el rango es `[desde, desde + dias)`). `[{ id, comunidad, estado, municipio, fecha, equipo, nota, autor, creada, pacientesPrevias, estudiosPendientes }]` por fecha. `pacientesPrevias` = pacientes sin `fusionadaEn` con esa comunidad; `estudiosPendientes` = estudios de esas pacientes en `seguimiento` o con `etapa: 'en-laboratorio'` (cada estudio cuenta una vez). La comunidad se compara sin mayúsculas ni acentos |
+| `GET /jornadas?desde=AAAA-MM-DD&dias=N` | Por omisión desde hoy (CDMX) y 30 días (`dias` 1–366; el rango es `[desde, desde + dias)`). `[{ id, comunidad, estado, municipio, fecha, equipo, nota, autor, creada, pacientesPrevias, estudiosPendientes }]` por fecha. `pacientesPrevias` = pacientes sin `fusionadaEn` con esa comunidad; `estudiosPendientes` = estudios de esas pacientes en `seguimiento` o con `etapa: 'en-laboratorio'` (cada estudio cuenta una vez); para enfermería, los `en-laboratorio` y los `interpretado` sin avisar. La comunidad se compara sin mayúsculas ni acentos |
 | `DELETE /jornadas/:id` | `autor` en query (`?autor=`) o en el body (por omisión «coordinadora») → `{ ok }`; borra el hash y la saca de `jornadas`. Bitácora `jornada-cancelada` con `autor`, `jornadaId` y `comunidad`. 404 si no existe |
 
 `GET /bitacora` suma a cada fila `login?` (la cuenta que firma; el panel lo muestra si dos personas se llaman igual), `jornadaId?` y `comunidad?`. `cuenta-bloqueada` trae `cuenta`: aparece la primera vez en 15 minutos que una cuenta llega a su tope de contraseñas malas. `tipo` suma `jornada-programada`, `jornada-cancelada` y `consulta-asistente`. Panel: vista **Jornadas** (Coordinación) con la lista, «Programar jornada» y cancelar con confirmación.

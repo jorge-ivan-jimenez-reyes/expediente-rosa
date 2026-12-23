@@ -114,7 +114,7 @@ Para un iPhone físico:
 ### Pruebas
 
 ```bash
-# Las pruebas de la API usan Valkey en localhost:6379, bases 10 a 15, y las limpian.
+# Las pruebas de la API usan Valkey en localhost:6379, bases 1 a 15, y las limpian.
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d valkey
 cd api && pnpm test
 cd ios && xcodebuild test -scheme ExpedienteRosa -destination 'platform=iOS Simulator,name=iPhone 17'
@@ -179,7 +179,7 @@ Guarda esa llave: lo que se cifró con ella no se puede leer con otra.
 - **Datos mínimos.** Nombre, apellidos, edad o fecha de nacimiento y comunidad. No se piden dirección, teléfono ni CURP.
 - **Consentimiento firmado.** La Ley Federal de Protección de Datos Personales en Posesión de los Particulares (DOF, 20 de marzo de 2025) pide consentimiento expreso y por escrito para datos de salud. La paciente firma en la pantalla y sin firma no se guarda. El trazo se queda en el teléfono; al servidor va la fecha del consentimiento.
 - **IA en el teléfono y en la Mac.** Leer hojas, explicar coincidencias y resumir el historial no manda datos de salud a ningún servicio en la nube. El asistente del panel responde sin modelo; si se activa, usa el de Apple en la misma Mac que la API.
-- **Roles.** Enfermería captura y no ve resultados. Médico ve el historial y agrega estudios. Coordinación revisa duplicados, conflictos, seguimiento y bitácora. Patología solo ve las muestras por interpretar. El rol sale de la cuenta con la que se entra; qué parte del expediente ve cada rol todavía lo decide la app, no el servidor.
+- **Roles.** Enfermería captura y no ve resultados. Médico ve el historial y agrega estudios. Coordinación revisa duplicados, conflictos, seguimiento y bitácora. Patología ve la identificación de la paciente y sus papanicolaous. El rol sale de la cuenta con la que se entra y el servidor decide qué recibe: al teléfono de enfermería no le llegan resultados, solo qué estudios faltan por avisar. Si una cuenta de enfermería sube un papanicolaou ya con resultado, espera a patología y lo que decía el teléfono queda aparte. El detalle está en [`SPEC.md`](SPEC.md#qué-recibe-cada-rol).
 - **Nunca se fusiona solo.** El servidor propone posibles duplicados; unir dos expedientes lo decide una persona, y la ficha unida queda marcada, no se borra.
 - **Bitácora sin datos clínicos.** Registra quién hizo qué, cuándo, desde qué dispositivo y el folio de la paciente, sin resultados, clasificaciones, notas ni valores de campos. De las consultas al asistente guarda solo quién preguntó, sin la pregunta ni la respuesta.
 - **Cifrado en reposo** de notas y consentimiento con `CLAVE_DATOS`.
@@ -200,7 +200,7 @@ Todo va bajo `/api`. El detalle de cada respuesta está en [`SPEC.md`](SPEC.md#e
 | `GET /buscar?nombre=&apellidoPaterno=&edad=&comunidad=` | Coincidencias con puntaje y razones (valkey-search o sets por bloque) |
 | `GET /duplicados` · `POST /duplicados/resolver` | Cola de posibles duplicados; unir o separar |
 | `GET /conflictos` · `POST /conflictos/:id/resolver` | Cambios hechos sobre una versión vieja de la ficha |
-| `GET /seguimiento` · `POST /seguimiento/:id/atendido` | Anormales pendientes, vencidos primero |
+| `GET /seguimiento` · `POST /seguimiento/:id/atendido` | Anormales pendientes, vencidos primero; a enfermería, todo lo que falta avisar |
 | `GET /patologia` · `POST /estudios/:id/interpretacion` · `POST /estudios/:id/avisado` | Papanicolaous por interpretar, resultado Bethesda y aviso a la paciente |
 | `GET /resumen?estado=&comunidad=` | Personas, estudios y anormales por estado y comunidad |
 | `GET /jornada/:comunidad` · `GET /jornada/:comunidad/en-vivo` | Conteo del día; en vivo por Server-Sent Events |
