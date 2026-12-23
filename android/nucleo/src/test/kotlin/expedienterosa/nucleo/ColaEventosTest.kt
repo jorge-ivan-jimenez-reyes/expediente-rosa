@@ -219,6 +219,19 @@ class ColaEventosTest {
         assertNull(almacen.leer<Preparacion>(Ajuste.PREPARADA + "x")!!.etag)
     }
 
+    @Test fun `si la base cambia mientras van uno por uno, se empieza otra vez por la primera`() {
+        encolar("a")
+        cola.sincronizar()
+        encolar("b", "c")
+        servidor.enElEnvio = { n, normal ->
+            if (n == 2) throw Falla(TipoFalla.NO_SE_ACEPTO)
+            if (n == 3) { servidor.epoca = "epoca-2"; servidor.aplicados.clear() }
+            normal()
+        }
+        assertNull(cola.sincronizar().interrupcion)
+        assertEquals(listOf("b", "a", "c"), servidor.aplicados)
+    }
+
     @Test fun `lo que dependía de un alta perdida entra en la misma vuelta`() {
         encolar("alta")
         cola.sincronizar()

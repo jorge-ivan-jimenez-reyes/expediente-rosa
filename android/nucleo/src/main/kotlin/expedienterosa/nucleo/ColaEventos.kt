@@ -41,8 +41,27 @@ class ColaEventos(
         // Pacientes con una corrección que no entró y se va a reintentar: las que siguen no se le pueden adelantar.
         val esperan = mutableSetOf<String>()
 
-        fun mandar(lote: List<EventoGuardado>) {
-            val respuesta = enviar(cuerpo(lote))
+        /** La base es otra: se empieza otra vez por la primera, que lo confirmado ya volvió a su lugar. */
+        fun empezarOtraVez() {
+            // Un servidor que cambia de época en cada respuesta no debe dejarnos mandando para siempre.
+            if (++epocas > 3) throw Falla(TipoFalla.SERVIDOR_CON_PROBLEMAS)
+            desde = 0
+            esperan.clear()
+        }
+
+        /** Devuelve si la base cambió: lo que falte del lote ya no va en este orden. */
+        fun mandar(lote: List<EventoGuardado>): Boolean {
+            val respuesta = try {
+                enviar(cuerpo(lote))
+            } catch (f: Falla) {
+                val nueva = f.epoca ?: throw f
+                almacen.enTransaccion {
+                    lote.forEach(almacen::marcar) // no se aplicó nada: quedan como antes de salir
+                    if (almacen.registrarEpoca(nueva)) total = total.copy(cambioEpoca = true)
+                }
+                empezarOtraVez()
+                return true
+            }
             if (respuesta.protocolo != PROTOCOLO) throw Falla(TipoFalla.SERVIDOR_VIEJO)
             val resultados = respuesta.resultados.associateBy { it.llave }
             var cambio = false
@@ -75,11 +94,9 @@ class ColaEventos(
             if (faltaron) throw Falla(TipoFalla.RESPUESTA_INCOMPLETA)
             if (cambio) {
                 total = total.copy(cambioEpoca = true)
-                // Un servidor que cambia de época en cada respuesta no debe dejarnos mandando para siempre.
-                if (++epocas > 3) throw Falla(TipoFalla.SERVIDOR_CON_PROBLEMAS)
-                desde = 0
-                esperan.clear() // se empieza otra vez por la primera
+                empezarOtraVez()
             }
+            return cambio
         }
 
         try {
@@ -94,7 +111,7 @@ class ColaEventos(
                         noMandados += d.llave
                     }
                     // Se marcan en la misma transacción en que se leen: una captura al mismo tiempo ya no los cambia.
-                    unaCorreccionPorPaciente(queQuepan(sanos.filter { it.tipo != "actualizacion" || it.pacienteId !in esperan })).map { it.copy(enviado = true) }.onEach(almacen::marcar)
+                    unaCorreccionPorPaciente(queQuepan(sanos.filter { it.tipo != "actualizacion" || it.pacienteId !in esperan })).onEach { almacen.marcar(it.copy(enviado = true)) }
                 }
                 if (candidatos.isEmpty()) break
                 desde = (lote.lastOrNull() ?: candidatos.last()).orden
@@ -106,7 +123,7 @@ class ColaEventos(
                     // El lote entero no pasó: uno por uno, para que el malo no atore a los demás.
                     for (evento in lote) {
                         try {
-                            mandar(listOf(evento))
+                            if (mandar(listOf(evento))) break
                         } catch (f: Falla) {
                             if (f.tipo != TipoFalla.NO_SE_ACEPTO) throw f
                             almacen.marcar(evento.copy(motivo = "no-se-acepto", reintentable = false, enviado = false))
@@ -131,7 +148,7 @@ class ColaEventos(
 
     private fun confirmar(evento: EventoGuardado, r: ResultadoEvento) {
         almacen.marcar(
-            evento.copy(estado = EstadoEvento.CONFIRMADO, confirmado = reloj.millis(), conflictoId = r.conflictoId, motivo = null, reintentable = false),
+            evento.copy(estado = EstadoEvento.CONFIRMADO, confirmado = reloj.millis(), conflictoId = r.conflictoId, motivo = null, reintentable = false, enviado = true),
         )
         if (r.estado == "conflicto") {
             // En el teléfono está lo propuesto y en el servidor otra cosa: hay que traer lo que vale hoy.
@@ -167,9 +184,11 @@ class ColaEventos(
         return eventos.takeWhile { it.tipo != "actualizacion" || vistas.add(it.pacienteId) }
     }
 
+    /** Con la época que se conoce, el servidor avisa que la base es otra antes de aplicar nada. */
     private fun cuerpo(lote: List<EventoGuardado>): String {
+        val epoca = almacen.ajuste(Ajuste.EPOCA)?.let { """"epoca":${JsonContrato.encodeToString(it)},""" }.orEmpty()
         val eventos = lote.joinToString(",", "[", "]") { it.json }
-        return """{"protocolo":$PROTOCOLO,"dispositivo":${JsonContrato.encodeToString(dispositivo)},"eventos":$eventos}"""
+        return """{"protocolo":$PROTOCOLO,$epoca"dispositivo":${JsonContrato.encodeToString(dispositivo)},"eventos":$eventos}"""
     }
 
     /** El servidor acepta 2 MB por envío, y una firma larga pesa cerca de 90 KB. Uno solo va aunque se pase. */

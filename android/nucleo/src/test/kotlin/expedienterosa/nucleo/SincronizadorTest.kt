@@ -205,6 +205,69 @@ class SincronizadorTest {
         assertNotNull(enfermera.almacen.ficha(a.id)) // no se borra aunque el servidor ya no la conozca
     }
 
+    /** Una corrección confirmada que el respaldo no tenía y otra, encima de esa, que sigue en la cola. */
+    private fun restaurarConUnaCorreccionEncima(): String {
+        val f = enfermera.alta()
+        enfermera.sync.ponerAlDia()
+        val restaurar = servidor.respaldo()
+        enfermera.corregir(f.id, CamposEditables(apellidoPaterno = "Corregida"))
+        enfermera.sync.ponerAlDia()
+        enfermera.corregir(f.id, CamposEditables(municipio = "Municipio Ficticio"))
+        restaurar()
+        return f.id
+    }
+
+    @Test fun `al restaurar con algo en la cola, primero va lo que el respaldo no tenía`() {
+        val id = restaurarConUnaCorreccionEncima()
+        val r = enfermera.sync.ponerAlDia()
+        assertNull(r.falla)
+        assertTrue(r.cola.cambioEpoca)
+        assertEquals(0, r.cola.conflictos)
+        assertEquals("Corregida" to "Municipio Ficticio", enServidor(id, "apellidoPaterno") to enServidor(id, "municipio"))
+        assertEquals(3, enfermera.almacen.ficha(id)!!.version)
+        assertEquals(0, enfermera.pendientes())
+    }
+
+    @Test fun `un servidor que ignora la época no deja nada sin mandar`() {
+        servidor.revisaEpoca = false
+        val id = restaurarConUnaCorreccionEncima()
+        val r = enfermera.sync.ponerAlDia()
+        assertNull(r.falla)
+        assertEquals(1, r.cola.conflictos) // la segunda la decide coordinación: por eso existe el 409
+        assertEquals("Corregida", enServidor(id, "apellidoPaterno"))
+        assertEquals(0, enfermera.pendientes())
+    }
+
+    @Test fun `un 409 sin época es un error como cualquiera, y uno que no acaba tiene tope`() {
+        enfermera.alta()
+        enfermera.sync.ponerAlDia()
+        enfermera.alta("Otra")
+        var n = 0
+        fun contesta(cuerpo: () -> String) { n = 0; servidor.enVezDe = { if (it.ruta == "/sync") 409 to cuerpo() else null } }
+        contesta { """{"error":"x"}""".also { n++ } }
+        assertEquals(TipoFalla.CHOCA, enfermera.sync.ponerAlDia().falla?.tipo)
+        assertEquals(1 to 2, n to enfermera.pendientes())
+        contesta { """{"error":"x","epoca":"nueva-${n++}"}""" }
+        assertEquals(TipoFalla.SERVIDOR_CON_PROBLEMAS, enfermera.sync.ponerAlDia().falla?.tipo)
+        assertEquals(4, n)
+        contesta { """{"error":"x","epoca":"la-misma"}""".also { n++ } }
+        assertEquals(TipoFalla.SERVIDOR_CON_PROBLEMAS, enfermera.sync.ponerAlDia().falla?.tipo)
+        assertEquals(4, n)
+        servidor.enVezDe = { null }
+        assertNull(enfermera.sync.ponerAlDia().falla)
+        assertEquals(0 to 2, enfermera.pendientes() to servidor.pacientes.size)
+    }
+
+    @Test fun `lo que el 409 no dejó pasar todavía se puede corregir`() {
+        val f = enfermera.alta()
+        enfermera.sync.ponerAlDia()
+        enfermera.corregir(f.id, CamposEditables(nombre = "Rosita"))
+        var n = 0
+        servidor.enVezDe = { if (it.ruta == "/sync") 409 to """{"error":"x","epoca":"nueva-${n++}"}""" else null }
+        enfermera.sync.ponerAlDia()
+        assertEquals(false, enfermera.almacen.eventos(EstadoEvento.PENDIENTE).single { it.tipo == "actualizacion" }.enviado)
+    }
+
     @Test fun `al salir se queda solo lo que falta mandar`() {
         val mandada = enfermera.alta("Mandada")
         enfermera.sync.ponerAlDia()

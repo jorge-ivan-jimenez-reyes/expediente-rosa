@@ -37,7 +37,7 @@ class ClienteApi(
     @Volatile var alVencer: (token: String) -> Unit = {}
 
     @Serializable private data class Credenciales(val usuario: String, val contrasena: String)
-    @Serializable private data class ErrorServidor(val error: String, val reiniciar: Boolean = false)
+    @Serializable private data class ErrorServidor(val error: String, val reiniciar: Boolean = false, val epoca: String? = null)
     @Serializable private data class Versiones(val a: Int, val b: Int)
     @Serializable private data class Resolver(val a: String, val b: String, val decision: String, val versiones: Versiones)
 
@@ -124,7 +124,7 @@ class ClienteApi(
             401 -> TipoFalla.SESION_VENCIDA
             403 -> TipoFalla.SIN_PERMISO
             404 -> TipoFalla.NO_EXISTE
-            409 -> throw Falla(TipoFalla.CHOCA, errorDe(r)?.error)
+            409 -> errorDe(r).let { throw Falla(TipoFalla.CHOCA, it?.error, epoca = it?.epoca) }
             426 -> TipoFalla.APP_VIEJA
             429 -> TipoFalla.ESPERAR
             in 500..599 -> TipoFalla.SERVIDOR_CON_PROBLEMAS

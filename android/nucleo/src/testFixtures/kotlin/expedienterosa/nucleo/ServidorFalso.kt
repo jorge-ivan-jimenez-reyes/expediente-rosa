@@ -34,6 +34,8 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
     val url get() = "http://127.0.0.1:${http.address.port}/api"
 
     var epoca = "epoca-1"
+    /** Contesta 409 si el teléfono manda otra época. Uno viejo ignora el campo. */
+    var revisaEpoca = true
     var pacientes = linkedMapOf<String, JsonObject>()
     var registros = linkedMapOf<String, JsonObject>()
     private var llaves = mutableMapOf<String, Guardado>()
@@ -181,6 +183,7 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
     private fun sincronizar(texto: String, cuenta: Cuenta): Pair<Int, String> {
         val peticion = runCatching { JsonContrato.parseToJsonElement(texto).jsonObject }.getOrNull() ?: return 400 to """{"error":"no es JSON"}"""
         if (peticion["protocolo"]?.jsonPrimitive?.intOrNull != PROTOCOLO) return 426 to """{"error":"Actualiza","minimo":1,"maximo":1}"""
+        if (revisaEpoca && peticion.texto("epoca").let { it != null && it != epoca }) return 409 to """{"error":"La base es otra.","epoca":"$epoca"}"""
         val resultados = peticion["eventos"]!!.jsonArray.map { it.jsonObject }.map { evento ->
             val r = aplicar(evento)
             // Lo que enfermería afirma de un papanicolaou queda por confirmar.
