@@ -1,8 +1,8 @@
 // PR-08: cada evento de /api/sync se aplica entero o no se aplica, y reenviarlo no
 // cambia nada. Valkey real en la DB 7 (se limpia).
 import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest';
-import { randomUUID } from 'node:crypto';
 import Valkey from 'iovalkey';
+import { inyectar, paciente, estudio, visita, alta, est, vis, act, conOtraLlave, type Ev } from './fallas';
 
 const URL_PRUEBA = process.env.VALKEY_URL_TEST_ATOMICO ?? new URL('/7', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
 if (!/^rediss?:\/\/[^/?#]+\/7$/.test(URL_PRUEBA)) throw new Error('estas pruebas limpian la base: la URL debe terminar en /7'); // nunca borrar la DB de la demo
@@ -18,22 +18,6 @@ const otro = new Valkey(URL_PRUEBA); // segunda conexión, sin las fallas inyect
 vi.setSystemTime(new Date(process.env.RELOJ || '2026-12-01T18:00:00Z'));
 vi.spyOn(console, 'error').mockImplementation(() => {}); // los 500 de las caídas inyectadas
 
-const paciente = (o: Record<string, unknown>) => ({
-  id: randomUUID(), folio: 'F-1', consentimiento: '2026-11-21T10:00:00Z', creadaPor: 'enf-1', creada: '2026-11-21T10:00:00Z', comunidad: 'Tuxpan', ...o,
-});
-const estudio = (pacienteId: string, o: Record<string, unknown> = {}) => ({
-  id: randomUUID(), pacienteId, tipo: 'mastografia', fecha: '2026-11-21', resultado: 'normal', registradoPor: 'med-1', ...o,
-});
-const visita = (pacienteId: string, o: Record<string, unknown> = {}) => ({
-  id: randomUUID(), pacienteId, fecha: '2026-11-21T09:00:00-06:00', comunidad: 'Tuxpan', registradaPor: 'enf-1', ...o,
-});
-type Ev = { llave: string; tipo: string } & Record<string, unknown>;
-const alta = (p: object): Ev => ({ llave: randomUUID(), tipo: 'alta', paciente: p });
-const est = (e: object): Ev => ({ llave: randomUUID(), tipo: 'estudio', estudio: e });
-const vis = (v: object): Ev => ({ llave: randomUUID(), tipo: 'visita', visita: v });
-const act = (pacienteId: string, campos: object, versionBase = 1, autor = 'enf-1'): Ev => ({ llave: randomUUID(), tipo: 'actualizacion', actualizacion: { pacienteId, campos, versionBase, autor } });
-const conOtraLlave = (ev: Ev): Ev => ({ ...ev, llave: randomUUID() });
-
 const mandar = (eventos: object[]) => coord.request('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dispositivo: 'tel-1', eventos }) });
 async function sync(...eventos: object[]) {
   const r = await mandar(eventos);
@@ -45,52 +29,7 @@ async function sync(...eventos: object[]) {
 const get = async (ruta: string) => (await coord.request(ruta)).json() as Promise<any>;
 const post = (quien: typeof coord, ruta: string, body: object) => quien.request(ruta, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
-// --- Caída inyectada: la n-ésima escritura y todo lo que sigue ya no llegan a Valkey,
-// como si el proceso hubiera muerto justo antes. Un MULTI cuenta como una escritura.
-const ESCRIBE = new Set(['set', 'hset', 'hsetnx', 'hincrby', 'sadd', 'srem', 'zadd', 'zrem', 'rpush', 'xadd', 'expire', 'publish', 'multi', 'eval', 'evalsha']);
-const enviarOriginal = valkey.sendCommand.bind(valkey);
-function caerEn(n: number) {
-  let cuenta = 0, muerto = false, enMulti = false;
-  (valkey as any).sendCommand = (cmd: any, stream: any) => {
-    const deLaSesion = String(cmd.args[0]).startsWith('sesion:'); // renovar la sesión no es del evento
-    if (!enMulti && !deLaSesion && ESCRIBE.has(cmd.name) && ++cuenta === n) muerto = true;
-    if (cmd.name === 'multi') enMulti = true;
-    if (cmd.name === 'exec') enMulti = false;
-    if (muerto) { cmd.reject(new Error('caída inyectada')); return cmd.promise; }
-    return enviarOriginal(cmd, stream);
-  };
-  return () => { (valkey as any).sendCommand = enviarOriginal; return muerto; };
-}
-
-// Todo lo que hay en la base, comparable entre corridas: sin ids del stream y con el
-// id de cada conflicto (aleatorio) cambiado por su posición.
-async function foto() {
-  const out: Record<string, unknown> = {};
-  for (const k of (await otro.keys('*')).sort()) {
-    if (/^(usuario|sesion|dispositivo|limite):/.test(k)) continue; // de quien entra, no del evento
-    const t = await otro.type(k);
-    if (t === 'string') out[k] = await otro.get(k);
-    else if (t === 'hash') out[k] = Object.fromEntries(Object.entries(await otro.hgetallBuffer(k)).map(([c, v]) => [c, c === 'v' ? v.toString('hex') : v.toString()]).sort());
-    else if (t === 'set') out[k] = (await otro.smembers(k)).sort();
-    else if (t === 'list') out[k] = await otro.lrange(k, 0, -1);
-    else if (t === 'zset') out[k] = await otro.zrange(k, 0, -1, 'WITHSCORES');
-    else if (t === 'stream') out[k] = ((await otro.xrange(k, '-', '+')) as [string, string[]][]).map(([, campos]) => campos.join(' '));
-    else throw new Error(`tipo ${t} sin comparar`);
-  }
-  let texto = JSON.stringify(out, null, 1);
-  for (const [i, id] of (await otro.zrange('conflictos', 0, -1)).entries()) texto = texto.replaceAll(id, `conflicto-${i}`);
-  return JSON.parse(texto);
-}
-const bitacoraDe = async (llave: string) => ((await otro.xrange('eventos', '-', '+')) as [string, string[]][]).filter(([, c]) => c.includes(llave)).map(([, c]) => c);
-
-// La base 0 (la de la demo) la rechaza test/preparar.ts antes de cargar este archivo.
-// Vacía la base pero conserva las cuentas y sesiones: entrar de nuevo cuesta un scrypt cada vez.
-async function vaciar() {
-  const llaves = (await otro.keys('*')).filter((k) => /^(usuario|sesion):/.test(k));
-  const copias = await Promise.all(llaves.map(async (k) => [k, await otro.dumpBuffer(k), await otro.pttl(k)] as const));
-  await otro.flushdb();
-  for (const [k, copia, ttl] of copias) await otro.restore(k, Math.max(0, ttl), copia!);
-}
+const { enviarOriginal, caerEn, foto, bitacoraDe, vaciar } = inyectar(valkey, otro);
 beforeEach(vaciar);
 afterAll(async () => { await otro.flushdb(); await otro.quit(); await cerrar(); });
 
