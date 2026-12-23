@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import SwiftData
 
 /// Forma de lo guardado en el teléfono. Para cambiar un modelo: se congela aquí la versión actual,
@@ -39,8 +40,27 @@ final class Almacen {
             contenedor = try ModelContainer(for: Schema(versionedSchema: EsquemaV1.self), migrationPlan: PlanMigracion.self,
                                             configurations: ModelConfiguration(url: url))
             falla = nil
+            proteger()
         } catch {
             falla = String(describing: error)
+        }
+    }
+
+    /// Cifrado con el código del teléfono mientras está bloqueado. `completeUnlessOpen` y no `complete`: con
+    /// `complete`, si la pantalla se bloquea a media sincronización el archivo abierto deja de poder escribirse,
+    /// y la bajada de jornadas en segundo plano casi siempre corre con el teléfono bloqueado. Así el archivo ya
+    /// abierto sigue sirviendo y uno cerrado no se puede abrir. La carpeta va incluida para que la hereden
+    /// los archivos que SQLite crea después.
+    private func proteger() {
+        let carpeta = url.deletingLastPathComponent()
+        let archivos = ((try? FileManager.default.contentsOfDirectory(atPath: carpeta.path)) ?? [])
+            .filter { $0.contains(url.deletingPathExtension().lastPathComponent) }
+        for ruta in [carpeta.path] + archivos.map({ carpeta.appending(path: $0).path }) {
+            do {
+                try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: ruta)
+            } catch {
+                Logger(subsystem: "org.eira.expedienterosa", category: "Almacen").error("Sin protección: \(error.localizedDescription)")
+            }
         }
     }
 }

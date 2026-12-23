@@ -6,13 +6,14 @@ import SwiftData
 @MainActor
 struct Repositorio {
     enum Falla: LocalizedError, Equatable {
-        case sinFirma, faltaNombre, faltaComunidad, nacimientoInvalido, edadInvalida, notaLarga
+        case sinFirma, faltaNombre, faltaComunidad, faltaEdad, nacimientoInvalido, edadInvalida, notaLarga
         case sinCambios, campoNoEditable(String), campoVacio(String), motivoLargo, clasificacionLarga
         var errorDescription: String? {
             switch self {
             case .sinFirma: "Sin firma de consentimiento no se puede guardar."
             case .faltaNombre: "Faltan el nombre o el apellido paterno."
             case .faltaComunidad: "Falta la comunidad."
+            case .faltaEdad: "Falta la edad o la fecha de nacimiento."
             case .nacimientoInvalido: "La fecha de nacimiento debe ser AAAA-MM-DD."
             case .edadInvalida: "La edad debe estar entre 0 y 120."
             case .notaLarga: "La nota no puede pasar de 500 caracteres."
@@ -67,6 +68,7 @@ struct Repositorio {
         let nacimiento = p.nacimiento?.limpio.nilSiVacio
         if let nacimiento, nacimiento.wholeMatch(of: /\d{4}-\d{2}-\d{2}/) == nil { throw Falla.nacimientoInvalido }
         if let edad = p.edad, !(0...120).contains(edad) { throw Falla.edadInvalida }
+        guard nacimiento != nil || p.edad != nil else { throw Falla.faltaEdad }
 
         let paciente = Paciente(nombre: nombre, apellidoPaterno: paterno,
                                 apellidoMaterno: p.apellidoMaterno?.limpio.nilSiVacio,
@@ -126,10 +128,11 @@ struct Repositorio {
     nonisolated static let camposEditables: Set<String> = ["nombre", "apellidoPaterno", "apellidoMaterno", "nacimiento", "edad",
                                                "comunidad", "municipio", "entidadNacimiento", "idEira"]
 
-    /// Corrige datos de la paciente: aplica local y encola "actualizacion" con `versionBase = p.version`.
-    /// Manda solo los campos que se pasan (los cambiados). Si en el servidor alguien más ya cambió a la
-    /// paciente, no se aplica allá y queda en /conflictos para la coordinadora.
-    /// La versión local sube 1 para que una segunda corrección sin señal salga con la base correcta.
+    /// Corrige datos de la paciente: aplica local y encola "actualizacion" con `versionBase = p.version`,
+    /// la última que se sabe del servidor (solo la mueve el Sincronizador). Manda solo los campos que se
+    /// pasan (los cambiados). Si en el servidor alguien más ya cambió a la paciente, no se aplica allá y
+    /// queda en /conflictos para la coordinadora.
+    /// Si ya hay una corrección suya por mandar, se juntan en una: dos con la misma base chocarían entre sí.
     func actualizar(_ p: Paciente, campos: [String: ValorCampo]) throws {
         var limpios: [String: ValorCampo] = [:]
         for (k, v) in campos {
@@ -152,20 +155,37 @@ struct Repositorio {
         }
         guard !limpios.isEmpty else { throw Falla.sinCambios }
 
-        let a = ActualizacionDTO(pacienteId: p.id, campos: limpios, versionBase: p.version, autor: autor)
-        let evento = EventoPendiente(tipo: "actualizacion", payload: try JSONEncoder().encode(a))
-        let antes = p.instantanea
+        let previa = correccionPendiente(de: p)
+        let a = ActualizacionDTO(pacienteId: p.id, campos: (previa?.dto.campos ?? [:]).merging(limpios) { $1 },
+                                 versionBase: previa?.dto.versionBase ?? p.version, autor: autor)
+        let payload = try JSONEncoder().encode(a)
+        let evento = previa?.evento ?? EventoPendiente(tipo: "actualizacion", payload: payload)
+        let antes = p.instantanea, llaveAntes = evento.llave, payloadAntes = evento.payload
+        if previa != nil {
+            // Llave nueva: la anterior pudo llegar sin que volviera la respuesta, y el servidor daría esta por repetida.
+            evento.llave = UUID().uuidString
+            evento.payload = payload
+        } else {
+            contexto.insert(evento)
+        }
         for (k, v) in limpios { p.poner(k, v) }
-        p.version += 1
-        contexto.insert(evento)
         do {
             try contexto.save()
         } catch {
-            contexto.delete(evento)
+            if previa == nil { contexto.delete(evento) } else { evento.llave = llaveAntes; evento.payload = payloadAntes }
             p.restaurar(antes)
             throw error
         }
         alCambiar?()
+    }
+
+    private func correccionPendiente(de p: Paciente) -> (evento: EventoPendiente, dto: ActualizacionDTO)? {
+        let d = FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.tipo == "actualizacion" },
+                                                 sortBy: [SortDescriptor(\.creado, order: .reverse)])
+        for ev in (try? contexto.fetch(d)) ?? [] {
+            if let a = try? JSONDecoder().decode(ActualizacionDTO.self, from: ev.payload), a.pacienteId == p.id { return (ev, a) }
+        }
+        return nil
     }
 
     /// Visitas de la paciente, la más reciente primero.
@@ -263,13 +283,12 @@ extension Paciente {
     }
 
     var instantanea: Instantanea {
-        var d: Instantanea = ["version": .numero(version)]
+        var d: Instantanea = [:]
         for c in Repositorio.camposEditables { d[c] = .some(valor(c)) }
         return d
     }
 
     func restaurar(_ i: Instantanea) {
         for c in Repositorio.camposEditables { poner(c, i[c] ?? nil) }
-        if case .numero(let v)?? = i["version"] { version = v }
     }
 }

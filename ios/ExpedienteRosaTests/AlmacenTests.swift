@@ -13,7 +13,7 @@ final class AlmacenTests: XCTestCase {
     }
 
     /// `almacen-v1.store` lo escribió la app de antes de `EsquemaV1`: una paciente, su visita, su estudio y tres eventos por mandar.
-    /// Si esta prueba falla después de cambiar un modelo, falta `EsquemaV2` y su paso en `PlanMigracion`.
+    /// Si falla después de cambiar un modelo, ese cambio no migra solo: falta `EsquemaV2` y su paso en `PlanMigracion`.
     func testAbreLoQueGuardoLaVersionAnterior() throws {
         let origen = try XCTUnwrap(Bundle(for: AlmacenTests.self).url(forResource: "almacen-v1", withExtension: "store"))
         let url = try carpeta().appending(path: "default.store")
@@ -50,5 +50,19 @@ final class AlmacenTests: XCTestCase {
         almacen.abrir()
         XCTAssertNotNil(almacen.contenedor)
         XCTAssertNil(almacen.falla)
+    }
+
+    func testElArchivoQuedaCifradoConElTelefonoBloqueado() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("el simulador no tiene clases de protección: se prueba en un iPhone")
+        #else
+        let url = try carpeta().appending(path: "default.store")
+        let almacen = Almacen(url: url)
+        XCTAssertNotNil(almacen.contenedor)
+        let clase = { (u: URL) in try FileManager.default.attributesOfItem(atPath: u.path)[.protectionKey] as? FileProtectionType }
+        for u in [url, URL(filePath: url.path + "-wal"), url.deletingLastPathComponent()] {
+            XCTAssertEqual(try clase(u), .completeUnlessOpen, u.lastPathComponent)
+        }
+        #endif
     }
 }
