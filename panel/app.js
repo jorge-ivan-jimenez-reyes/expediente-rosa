@@ -564,7 +564,7 @@
   }
 
   // ---------- 3. Patología ----------
-  const BETHESDA = ['Negativa', 'ASC-US', 'LSIL', 'HSIL', 'ASC-H', 'AGC', 'Carcinoma'];
+  const BETHESDA = ['Negativa', 'ASC-US', 'ASC-H', 'LSIL', 'HSIL', 'AGC', 'Carcinoma'];
 
   async function vistaPatologia(vista, q = {}) {
     const soloLectura = usuario.rol !== 'patologia';
@@ -987,11 +987,13 @@
     const resumenEl = h('span', {}, 'Cargando…');
     const ejemplo = h('span', { class: 'pildora ejemplo', hidden: true }, h('span', { class: 'punto' }), 'Datos de ejemplo');
     const cuerpo = h('section', { class: 'panel' }, h('p', { class: 'cargando' }, 'Cargando…'));
+    const incompletos = h('section', { class: 'panel', 'aria-labelledby': 't-incompletos', hidden: true });
     vista.append(
       h('div', { class: 'encabezado' },
         h('div', {}, h('h1', {}, 'Seguimiento'), h('p', { class: 'meta' }, resumenEl, ejemplo)),
         h('div', { class: 'derecha' }, h('label', { class: 'campo' }, h('span', {}, 'Comunidad'), sel))),
-      cuerpo);
+      cuerpo, incompletos);
+    listaIncompletos(incompletos, comunidad);
 
     // Opciones de comunidad: de lo que ya conoce el tablero o de la lista sin filtro.
     const r = await pedir(conQuery('/api/seguimiento', { comunidad }));
@@ -1056,14 +1058,29 @@
       tbody)));
     tbody.querySelector('tr.elegida')?.scrollIntoView({ block: 'center', behavior: reducido.matches ? 'auto' : 'smooth' });
   }
+  // BI-RADS 0: falta otra imagen. No lleva plazo porque nadie del equipo médico lo ha definido.
+  async function listaIncompletos(caja, comunidad) {
+    const r = await pedirReal(conQuery('/api/seguimiento/incompletos', { comunidad }), undefined, 'GET');
+    const titulo = h('div', { class: 'panel-cabeza' }, h('h2', { class: 'panel-titulo', id: 't-incompletos' }, 'Estudios incompletos'), h('p', {}, 'BI-RADS 0 sin otra imagen después. Todavía no tienen fecha límite.'));
+    if (r.rutaFaltante) return;
+    caja.hidden = false;
+    if (!r.ok) { caja.replaceChildren(titulo, h('p', { class: 'error' }, `No se pudieron leer los estudios incompletos (${r.status}).`)); return; }
+    const filas = r.datos || [];
+    if (!filas.length) { caja.hidden = true; return; }
+    caja.replaceChildren(titulo, h('div', { class: 'tabla-caja' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Paciente', 'Comunidad', 'Estudio', 'Fecha'].map((t) => h('th', { scope: 'col' }, t)))),
+      h('tbody', {}, filas.map((f) => h('tr', {},
+        h('td', {}, h('div', { class: 'persona' }, h('b', {}, nombreCompleto(f.paciente)), h('small', { class: 'mono' }, f.paciente.folio))),
+        h('td', {}, f.paciente.comunidad), h('td', {}, TIPO_ESTUDIO[f.tipo] || f.tipo), h('td', {}, fechaCorta(f.fecha))))))));
+  }
   function vistaSeguimientoVacia(cuerpo) {
     cuerpo.replaceChildren(vacioConMascota('Todas avisadas', 'Cuando patología marque un resultado anormal, la paciente aparece aquí con su fecha límite.'));
   }
   // Como pedir(), pero distingue «la ruta no existe» para probar otra ruta real antes del ejemplo.
-  async function pedirReal(ruta, cuerpo) {
+  async function pedirReal(ruta, cuerpo, metodo = 'POST') {
     try {
-      let res = await llamar(ruta, 'POST', cuerpo);
-      if (res.status === 401 && usuario && !usuario.ejemplo && await volverAEntrar()) res = await llamar(ruta, 'POST', cuerpo);
+      let res = await llamar(ruta, metodo, cuerpo);
+      if (res.status === 401 && usuario && !usuario.ejemplo && await volverAEntrar()) res = await llamar(ruta, metodo, cuerpo);
       if (esRutaFaltante(res)) return { rutaFaltante: true };
       let datos = null; try { datos = await res.json(); } catch { /* nada */ }
       return { ok: res.ok, status: res.status, datos };

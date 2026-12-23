@@ -100,7 +100,8 @@ Todo es opcional y se agregó sin cambiar los contratos anteriores.
 - `Estudio`: `visitaId?`, `clasificacion?` (texto, p. ej. «BI-RADS 4», «Bethesda: LSIL»), `conducta?`: `rutina-1-anio` \| `mastografia-tamizaje` \| `imagen-complementaria` \| `evaluacion-6-meses` \| `referencia`.
 - `GET /pacientes` y `GET /pacientes/:id` devuelven también `visitas[]` (ordenadas por fecha). Valkey: hash `visita:<id>` + sorted set `paciente:<id>:visitas` (score = fecha). Unir mueve también las visitas.
 - `POST /sync` responde además `conflictos: [{ pacienteId, campos[] }]`.
-- `GET /seguimiento` agrega `motivo` a cada fila. Regla: resultado `anormal`, BI-RADS 4 o 5, Bethesda anormal (ASC-US, ASC-H, LSIL, HSIL, AGC, carcinoma) o conducta `referencia` → 15 días; BI-RADS 3 o conducta `evaluacion-6-meses` → 6 meses.
+- `GET /seguimiento` agrega `motivo` a cada fila. La regla vive en `api/src/reglas.ts` y sus casos en `contrato/casos-seguimiento.json`: resultado `anormal`, BI-RADS 4 o 5, Bethesda que no sea negativa o conducta `referencia` → 15 días; BI-RADS 3 o conducta `evaluacion-6-meses` → 6 meses.
+- `GET /seguimiento/incompletos?comunidad=` (médico y coordinación): BI-RADS 0 sin otra mastografía o ultrasonido después. No lleva `fechaLimite`: el plazo está pendiente de que lo defina el equipo médico.
 - `GET /estadisticas` agrega `conflictosPendientes`. `POST /duplicados/resolver` y `POST /seguimiento/:id/atendido` aceptan `autor?` para la bitácora.
 - Coincidencias: si las dos pacientes traen `entidadNacimiento` y es distinta, el par igual entra a la cola de duplicados, con 0.1 menos de puntaje y la razón «distinta entidad de nacimiento». **Es un ajuste solo del servidor** (`ajusteEntidad` en `api/src/index.ts`); `coincidencias.ts` y su gemelo Swift no cambiaron.
 

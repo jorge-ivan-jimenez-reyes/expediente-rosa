@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Sync, type Actualizacion, type CamposEditables, type Estudio, type Evento, type Paciente, type Visita } from './esquemas';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
+import { decidirSeguimiento, estaIncompleto, type Seguimiento } from './reglas';
 import { cifrar, descifrar, sePuedeDescifrar, cifradoActivo, huellaDe } from './cifrado';
 import { guardarVector, camposVector, hayModuloSearch, crearIndice, knn, llaveVector } from './busqueda';
 import { existsSync } from 'node:fs';
@@ -167,23 +168,8 @@ async function escuchar(canal: string, fn: (msg: string) => void) {
 }
 
 // --- Seguimiento de anormales (C1) ------------------------------------------
-// Reto 1, formato de EIRA: cuándo un estudio entra a seguimiento y con qué plazo.
-//   resultado anormal, BI-RADS 4/5, Bethesda anormal o conducta «referencia» → 15 días
-//   BI-RADS 3 o conducta «evaluacion-6-meses» → 6 meses
-export function reglaSeguimiento(e: Pick<TEstudio, 'resultado' | 'clasificacion' | 'conducta'>): { plazo: '15-dias' | '6-meses'; motivo: string } | null {
-  const c = e.clasificacion ?? '';
-  const birads = c.match(/bi-?rads\s*:?\s*([0-6])/i)?.[1];
-  const bethesdaAnormal = /bethesda/i.test(c) && /\b(asc-?us|asc-?h|lsil|hsil|agc|carcinoma)\b/i.test(c);
-  if (birads === '4' || birads === '5') return { plazo: '15-dias', motivo: `BI-RADS ${birads}` };
-  if (e.resultado === 'anormal') return { plazo: '15-dias', motivo: 'resultado anormal' };
-  if (bethesdaAnormal) return { plazo: '15-dias', motivo: 'Bethesda anormal' };
-  if (e.conducta === 'referencia') return { plazo: '15-dias', motivo: 'referencia' };
-  if (birads === '3') return { plazo: '6-meses', motivo: 'BI-RADS 3' };
-  if (e.conducta === 'evaluacion-6-meses') return { plazo: '6-meses', motivo: 'evaluación a 6 meses' };
-  return null;
-}
-
-function comandosSeguimiento(e: TEstudio, regla = reglaSeguimiento(e) ?? { plazo: '15-dias' as const, motivo: 'resultado anormal' }, desde = e.fecha): Comando[] {
+// Cuándo entra un estudio y con qué plazo lo decide reglas.ts.
+function comandosSeguimiento(e: TEstudio, regla: Seguimiento, desde = e.fecha): Comando[] {
   const parsed = Date.parse(desde);
   const base = Number.isNaN(parsed) ? Date.now() : parsed;
   let limite = base + DIAS_SEGUIMIENTO * DIA_MS;
@@ -412,7 +398,7 @@ async function indexarEstudioViejo(id: string, pacienteId: string) {
 
 async function aplicarEstudio(recibido: TEstudio, origen: Origen) {
   const e = conEtapa(recibido);
-  const regla = reglaSeguimiento(e);
+  const regla = decidirSeguimiento(e);
   const [comunidad] = await Promise.all([valkey.hget(K.paciente(e.pacienteId), 'comunidad'), indexarEstudioViejo(e.id, e.pacienteId)]);
   const quien = { pacienteId: e.pacienteId, autor: e.registradoPor, estudioId: e.id, visitaId: e.visitaId };
   const { estado } = await aplicarUnidad({
@@ -692,6 +678,25 @@ app.get('/seguimiento', solo(...BRIGADA), async (c) => {
   return c.json(out);
 });
 
+// Imagen incompleta (BI-RADS 0) sin otra imagen después. No lleva fecha límite: ver reglas.ts.
+app.get('/seguimiento/incompletos', solo('medico', 'coordinacion'), async (c) => {
+  const comunidad = c.req.query('comunidad');
+  const esImagen = (e: TEstudio) => e.tipo === 'mastografia' || e.tipo === 'ultrasonido';
+  const conPlazo = new Set(await valkey.zrange(K.seguimiento, 0, -1));
+  const out = [];
+  for (const { p, estudios } of await cargarExpedientes(await valkey.smembers(K.todas))) {
+    if (comunidad && norm(p.comunidad) !== norm(comunidad)) continue;
+    for (const e of estudios) {
+      if (!estaIncompleto(e) || conPlazo.has(e.id)) continue;
+      if (estudios.some((o) => esImagen(o) && !estaIncompleto(o) && Date.parse(o.fecha) > Date.parse(e.fecha))) continue;
+      out.push({
+        estudioId: e.id, tipo: e.tipo, fecha: e.fecha,
+        paciente: { id: p.id, folio: p.folio, nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno, comunidad: p.comunidad },
+      });
+    }
+  }
+  return c.json(out.sort((a, b) => Date.parse(a.fecha) - Date.parse(b.fecha)));
+});
 app.post('/seguimiento/:estudioId/atendido', solo('medico', 'coordinacion'), async (c) => {
   const id = c.req.param('estudioId');
   const pacienteId = await valkey.hget(K.segEstudio(id), 'pacienteId');
@@ -770,7 +775,7 @@ app.get('/buscar', solo(...BRIGADA), async (c) => {
 export async function preparar() {
   if (await valkey.set('migracion:seguimiento-v1', new Date().toISOString(), 'NX')) {
     for (const id of await valkey.smembers(K.todas))
-      for (const e of await leerEstudios(id)) if (e.resultado === 'anormal' && (await valkey.zscore(K.seguimiento, e.id)) == null) await registrarSeguimiento(e);
+      for (const e of await leerEstudios(id)) if (e.resultado === 'anormal' && (await valkey.zscore(K.seguimiento, e.id)) == null) await registrarSeguimiento(e, decidirSeguimiento(e)!); // anormal siempre da plazo
   }
   if (await valkey.set('migracion:vectores-v1', new Date().toISOString(), 'NX')) {
     for (const id of await valkey.smembers(K.todas)) {
@@ -1016,9 +1021,6 @@ app.get('/patologia', solo('patologia', 'coordinacion'), async (c) => {
   return c.json(out);
 });
 
-// Bethesda «Negativa» (o NILM) es lo único que no pide seguimiento.
-export const bethesdaNegativa = (c?: string) => !c || /^(negativ|nilm)/.test(clave(c));
-
 const Interpretacion = z.object({
   resultado: z.enum(['normal', 'anormal']),
   clasificacion: z.string().trim().min(1).max(100).optional(),
@@ -1031,9 +1033,8 @@ app.post('/estudios/:id/interpretacion', solo('patologia'), async (c) => {
   // Quién interpreta y su cédula salen de la cuenta de patología.
   const patologo = quien(c), cedula = c.get('cuenta').cedula;
   const ahora = new Date().toISOString();
-  // Anormal o Bethesda distinta de «Negativa» → seguimiento a 15 días desde hoy.
-  const seguimiento = resultado === 'anormal' || !bethesdaNegativa(clasificacion);
-  const motivo = bethesdaNegativa(clasificacion) ? 'resultado anormal' : `Bethesda ${clasificacion}`;
+  // Si pide seguimiento, el plazo cuenta desde hoy. La conducta ya se aplicó al sincronizar.
+  const regla = decidirSeguimiento({ tipo: 'papanicolaou', resultado, clasificacion });
   const r = await cambiarEstudio(c.req.param('id'), (e) => {
     if (e.etapa === 'interpretado' || e.etapa === 'avisado') return { conflicto: e.etapa };
     return {
@@ -1041,14 +1042,14 @@ app.post('/estudios/:id/interpretacion', solo('patologia'), async (c) => {
       ...(clasificacion ? { clasificacion } : {}), ...(nota ? { nota } : {}), ...(cedula ? { cedula } : {}),
     };
   }, (e) => [
-    ...(seguimiento ? comandosSeguimiento(e, { plazo: '15-dias', motivo }, ahora) : []),
+    ...(regla ? comandosSeguimiento(e, regla, ahora) : []),
     comandoBitacora({ tipo: 'interpretacion', pacienteId: e.pacienteId, estudioId: e.id, ...firma(c) }),
   ]);
   if ('error' in r) return r.error === 'no-existe'
     ? c.json({ error: 'no existe' }, 404)
     : r.error === 'llave' ? c.json({ error: 'Este estudio ya tiene una nota que la CLAVE_DATOS actual no puede abrir. No se guardó nada.' }, 503)
     : c.json({ error: 'ya estaba interpretado', etapa: r.etapa }, 409);
-  return c.json({ ok: true, seguimiento, estudio: r.estudio });
+  return c.json({ ok: true, seguimiento: !!regla, estudio: r.estudio });
 });
 
 app.post('/estudios/:id/avisado', solo(...BRIGADA), async (c) => {
