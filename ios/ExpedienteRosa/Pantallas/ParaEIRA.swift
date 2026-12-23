@@ -10,7 +10,7 @@ struct ParaEIRA: View {
                 .foregroundStyle(Tema.rosa)
                 .accessibilityLabel("EIRA Movimiento Rosa")
             Text("Hecho para EIRA Movimiento Rosa A.C.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(Tema.secundario)
         }
         .frame(maxWidth: .infinity)
     }

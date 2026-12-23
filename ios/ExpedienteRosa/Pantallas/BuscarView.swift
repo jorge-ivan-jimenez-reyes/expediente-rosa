@@ -57,7 +57,7 @@ struct BuscarView: View {
             Mascota(estado: sync.enLinea ? .reposo : .sinSenal, tamano: 72)
             Text(sync.enLinea ? "Lo que captures se guarda aquí primero." : "Sin señal. Todo se guarda en este teléfono.")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Tema.secundario)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
@@ -144,7 +144,7 @@ struct BuscarView: View {
             }
         }
         .font(.nota)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Tema.secundario)
         .contentTransition(.numericText(value: Double(cuantas)))
         .animation(Tema.resorte, value: cuantas)
         .accessibilityElement(children: .combine)
@@ -181,7 +181,7 @@ struct BuscarView: View {
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
                             Text("Escanear hoja").font(.title3.weight(.bold))
-                            Text("Foto de la hoja de papel; la app busca a la paciente")
+                            Text("Con la cámara o una foto; la app busca a la paciente")
                                 .font(.nota)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -217,7 +217,7 @@ struct BuscarView: View {
                         .transition(.opacity)
                 } else {
                     Text("o escribe sus datos")
-                        .font(.nota).foregroundStyle(.secondary)
+                        .font(.nota).foregroundStyle(Tema.secundario)
                         .transition(.opacity)
                 }
                 Spacer(minLength: Tema.Espacio.s)
@@ -249,7 +249,7 @@ struct BuscarView: View {
     /// La comunidad ya viene puesta (la de la jornada). Tocarla la cambia solo para esta búsqueda.
     private var chipComunidad: some View {
         VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
-            Text("Comunidad").font(.nota).foregroundStyle(.secondary)
+            Text("Comunidad").font(.nota).foregroundStyle(Tema.secundario)
             Button {
                 borradorComunidad = comunidad
                 editandoComunidad = true
@@ -287,7 +287,7 @@ struct BuscarView: View {
         if hayConsulta {
             if candidatas.isEmpty {
                 Label("Sin coincidencias en el teléfono", systemImage: "person.crop.circle.badge.questionmark")
-                    .font(.cuerpo).foregroundStyle(.secondary)
+                    .font(.cuerpo).foregroundStyle(Tema.secundario)
                     .padding(.top, Tema.Espacio.s)
                     .transition(.opacity)
             } else {
@@ -452,7 +452,7 @@ private struct YaVinieron: View {
                     Text("Ya vinieron").font(.seccion)
                     Spacer()
                     Text(lista.count == pacientes.count ? "\(pacientes.count)" : "\(lista.count) de \(pacientes.count)")
-                        .font(.nota).monospacedDigit().foregroundStyle(.secondary)
+                        .font(.nota).monospacedDigit().foregroundStyle(Tema.secundario)
                         .contentTransition(.numericText(value: Double(lista.count)))
                 }
                 .padding(.top, Tema.Espacio.s)
@@ -460,7 +460,7 @@ private struct YaVinieron: View {
 
                 if lista.isEmpty {
                     Text("Nadie con ese nombre en \(comunidad).")
-                        .font(.cuerpo).foregroundStyle(.secondary)
+                        .font(.cuerpo).foregroundStyle(Tema.secundario)
                         .padding(.vertical, Tema.Espacio.s)
                 } else {
                     LazyVStack(spacing: 0) {
@@ -484,12 +484,12 @@ private struct YaVinieron: View {
                         .font(.cuerpo.weight(.semibold))
                         .foregroundStyle(.primary)
                     Text(detalle(p, ultimo: ultimo))
-                        .font(.nota).foregroundStyle(.secondary)
+                        .font(.nota).foregroundStyle(Tema.secundario)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right")
                     .font(.nota.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Tema.secundario)
                     .accessibilityHidden(true)
             }
             .multilineTextAlignment(.leading)
@@ -531,7 +531,7 @@ private struct YaVinieron: View {
                 Mascota(estado: .reposo, tamano: 56)
                     .padding(.leading, -6) // el dibujo trae aire; así el expediente alinea con el margen
                 Text(texto)
-                    .font(.cuerpo).foregroundStyle(.secondary)
+                    .font(.cuerpo).foregroundStyle(Tema.secundario)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Button(action: irAJornada) {
@@ -561,9 +561,9 @@ struct FilaCandidata: View {
                     AnilloPuntaje(puntaje: candidata.puntaje)
                     VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
                         Text(candidata.paciente.nombreCompleto).font(.seccion).foregroundStyle(.primary)
-                        Text(candidata.paciente.subtitulo).font(.nota).foregroundStyle(.secondary)
+                        Text(candidata.paciente.subtitulo).font(.nota).foregroundStyle(Tema.secundario)
                         Text(candidata.razones.joined(separator: " · ").capitalizandoPrimera)
-                            .font(.nota).foregroundStyle(.secondary)
+                            .font(.nota).foregroundStyle(Tema.secundario)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

@@ -31,19 +31,20 @@ El reto pide demostrar cuatro cosas: alta de una paciente ficticia, búsqueda co
 
 Además de lo que pide el reto:
 
-- **Jornadas programadas.** Coordinación programa en el panel la comunidad, la fecha y el equipo. La app muestra las jornadas de los próximos 30 días y baja sola a las pacientes de cada comunidad: al abrirse, cada 10 segundos mientras hay señal, cuando la señal vuelve y en segundo plano cuando iOS la despierta. «Bajar», a mano, sigue disponible.
-- **Leer la hoja de diagnóstico.** En «Agregar estudio», «Leer hoja» toma la foto de la hoja del día y llena tipo de estudio, BI-RADS o Bethesda, referencia y notas. Usa Vision y reglas fijas, así que funciona sin Apple Intelligence. El médico revisa antes de guardar.
+- **Jornadas programadas.** Coordinación programa en el panel la comunidad, la fecha y el equipo. La app muestra las jornadas de los próximos 30 días y baja sola a las pacientes de cada comunidad: al abrirse, cuando la señal vuelve y en segundo plano cuando iOS la despierta. «Bajar», a mano, sigue disponible.
+- **Leer la hoja de diagnóstico.** En «Agregar estudio», «Escanear hoja» abre la cámara, o eliges una foto, y llena tipo de estudio, BI-RADS o Bethesda, referencia y notas. Usa Vision y reglas fijas, así que funciona sin Apple Intelligence. El médico revisa antes de guardar.
 - **Asistente de coordinación.** En el panel, Coordinación pregunta en español y recibe una respuesta corta con cifras y folios. La API calcula las cifras y el modelo de Apple, en la Mac, solo las redacta (detalle más abajo).
 - **Bitácora con folio y nombre.** Cada entrada muestra el folio de la paciente y quién capturó, por ejemplo «Rocío (Enfermería)». El nombre se escribe una vez en la tarjeta «Quién ve qué» de la pestaña Jornada; en el panel sale del nombre con que se entra.
 
 ## El recorrido de una brigada
 
 1. Antes de salir, con señal: Coordinación programa la jornada en el panel y el teléfono baja solo a las pacientes que ya vinieron a esa comunidad, con su historial. También se puede elegir estado y comunidad en Jornada y tocar «Bajar».
-2. En la comunidad, sin señal: Enfermería busca por nombre y edad. «Es ella» abre su expediente; «Es nueva» pide datos mínimos y la firma del consentimiento.
+2. En la comunidad, sin señal: Enfermería busca por nombre y edad. «Es ella» abre su expediente; «Es nueva» pide datos mínimos, con la edad o la fecha de nacimiento, y la firma del consentimiento.
 3. El médico ve el historial (resultado, BI-RADS, conducta) y registra los estudios de hoy, a mano o leyendo la hoja con la cámara. El papanicolaou queda «En laboratorio».
-4. Al volver la señal la app sincroniza sola; «Sincronizar» lo hace a mano. Lo que se reenvía no se duplica; los posibles duplicados y los cambios en conflicto van a Revisión, donde Coordinación decide.
-5. En el panel web, Coordinación ve personas, estudios y anormales por estado y comunidad. Patología interpreta cada papanicolaou; si sale anormal, entra a seguimiento con fecha límite.
-6. Coordinación avisa a la paciente y la marca como avisada. La siguiente vez que la brigada baje esa comunidad, el teléfono ya trae el resultado.
+4. Al volver la señal la app sincroniza sola; «Sincronizar» lo hace a mano. Si algo no se pudo mandar, la app dice cuántos registros faltan, por qué y qué hacer, y los conserva. Lo que se reenvía no se duplica; los posibles duplicados y los cambios en conflicto van a Revisión, donde Coordinación decide.
+5. Al salir de la cuenta, el teléfono borra las pacientes que ya se mandaron y deja lo pendiente y las firmas. Antes avisa si falta algo por mandar.
+6. En el panel web, Coordinación ve personas, estudios y anormales por estado y comunidad. Patología interpreta cada papanicolaou; si sale anormal, entra a seguimiento con fecha límite.
+7. Coordinación avisa a la paciente y la marca como avisada. La siguiente vez que la brigada baje esa comunidad, el teléfono ya trae el resultado.
 
 El recorrido completo está en [`docs/happy-path.md`](docs/happy-path.md).
 
@@ -99,13 +100,15 @@ cd ios && xcodegen && open ExpedienteRosa.xcodeproj
 
 Elige el simulador iPhone 17 y corre el esquema `ExpedienteRosa`. En el simulador la app llega sola a la API en `http://localhost:8787/api`.
 
+«Simular sin señal», el campo «Servidor» y las hojas de «Ejemplo» solo existen al correr desde Xcode en Debug; la versión de entrega no los trae.
+
 Para probar sin señal en el simulador: pestaña Jornada, activa «Simular sin señal». Da de alta pacientes o agrega estudios y el contador de pendientes sube. Apaga el interruptor y toca «Sincronizar»: el contador baja a cero y `/api/estadisticas` muestra los registros nuevos. Si sincronizas otra vez, el servidor responde que todo era repetido.
 
 Para un iPhone físico:
 
 1. En `ios/project.yml` cambia `DEVELOPMENT_TEAM` por tu equipo de firma y vuelve a correr `xcodegen`.
 2. Conecta el iPhone a la misma red Wi-Fi que la Mac, en una red de confianza, y abre la API a esa red con `API_BIND=0.0.0.0 docker compose up -d`. Saca la IP de la Mac con `ipconfig getifaddr en0`. Al terminar, `docker compose up -d` la vuelve a cerrar.
-3. En la app: Jornada → Servidor → escribe `http://<IP de la Mac>:8787/api` → «Usar servidor». También se puede cambiar `API_URL` en `ios/project.yml` antes de correr `xcodegen`.
+3. En la app: Jornada → Servidor → escribe `http://<IP de la Mac>:8787/api` → «Usar servidor». También se puede cambiar `API_URL_DISPOSITIVO` en `ios/project.yml` antes de correr `xcodegen`.
 4. Para cortar la señal usa modo avión o el mismo «Simular sin señal».
 
 ### Pruebas
@@ -117,9 +120,18 @@ cd api && pnpm test
 cd ios && xcodebuild test -scheme ExpedienteRosa -destination 'platform=iOS Simulator,name=iPhone 17'
 ```
 
+Dos grupos de la app van aparte:
+
+```bash
+# contra una API de pruebas con las cuentas de la demo; deja pacientes ficticias en ella
+TEST_RUNNER_API_PRUEBAS=http://localhost:8787/api xcodebuild test -scheme ExpedienteRosa -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:ExpedienteRosaTests/SyncTests
+# con el modelo de Apple; necesita Apple Intelligence y su respuesta cambia de una corrida a otra
+xcodebuild test -scheme ExpedienteRosa -testPlan ModeloReal -destination 'platform=iOS Simulator,name=iPhone 17'
+```
+
 ## Sin Apple Intelligence
 
-Todo funciona. Alta, búsqueda con coincidencias, historial, sincronización, duplicados, conflictos y lectura de hojas corren sin el modelo. Cuando Foundation Models está disponible agrega una línea que explica por qué dos fichas parecen la misma persona y un resumen de tres líneas del historial. La lectura de hojas usa Vision y reglas fijas para los formatos de EIRA: «Escanear» llena los datos de la paciente y «Leer hoja», en el expediente, llena el estudio de hoy (tipo, BI-RADS o Bethesda, referencia y notas). Con el modelo, «Escanear» también saca los estudios previos y lee hojas con otro formato. Lo que no está escrito en el papel no se llena, y quien captura revisa antes de guardar.
+Todo funciona. Alta, búsqueda con coincidencias, historial, sincronización, duplicados, conflictos y lectura de hojas corren sin el modelo. Cuando Foundation Models está disponible agrega una línea que explica por qué dos fichas parecen la misma persona y un resumen de tres líneas del historial. La lectura de hojas usa Vision y reglas fijas para los formatos de EIRA: «Escanear» llena los datos de la paciente y «Escanear hoja», en el expediente, llena el estudio de hoy (tipo, BI-RADS o Bethesda, referencia y notas). Con el modelo, «Escanear» también saca los estudios previos y lee hojas con otro formato. Lo que no está escrito en el papel no se llena, y quien captura revisa antes de guardar.
 
 ## Asistente de coordinación
 
@@ -168,7 +180,7 @@ Guarda esa llave: lo que se cifró con ella no se puede leer con otra.
 ## Datos ficticios
 
 - `seed/pacientes.json`: las 40 pacientes del seed.
-- `docs/hojas-ejemplo/`: hojas de registro con el formato de EIRA llenadas con datos inventados (revisión mamaria, citología y las hojas de Eulalia García Luna). Sirven para probar «Escanear» con la cámara; la app trae copias en «Usar ejemplo».
+- `docs/hojas-ejemplo/`: hojas de registro con el formato de EIRA llenadas con datos inventados (revisión mamaria, citología y las hojas de Eulalia García Luna). Sirven para probar «Escanear» con la cámara; en Debug la app trae copias en «Ejemplo».
 
 ## API
 

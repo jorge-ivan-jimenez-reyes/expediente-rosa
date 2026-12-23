@@ -2,11 +2,12 @@ import XCTest
 import SwiftData
 @testable import ExpedienteRosa
 
-/// Carril A. Las pruebas con servidor necesitan `docker compose up` + la API en localhost:8787; si no está, se saltan.
+/// Carril A. La prueba con servidor escribe en él, así que solo corre si se dice en cuál:
+/// `TEST_RUNNER_API_PRUEBAS=http://localhost:8787/api xcodebuild test …`.
 @MainActor
 final class SyncTests: XCTestCase {
     let caida = ClienteAPI(base: URL(string: "http://127.0.0.1:1/api")!, espera: 3)
-    var real = ClienteAPI(base: URL(string: "http://localhost:8787/api")!, token: { nil })
+    var real = ClienteAPI(base: URL(string: ProcessInfo.processInfo.environment["API_PRUEBAS"] ?? "http://127.0.0.1:1/api")!, token: { nil })
 
     /// La API local pide sesión: entra con la cuenta de la demo (`pnpm usuario demo`).
     private func entrarAlReal() async throws {
@@ -47,7 +48,7 @@ final class SyncTests: XCTestCase {
     func testHistorialMasRecientePrimero() throws {
         let ctx = try nuevoContexto()
         let repo = Repositorio(contexto: ctx)
-        let p = try repo.alta(NuevaPaciente(nombre: "Herminia", apellidoPaterno: "Zacarías", comunidad: "Prueba"), firma: firma)
+        let p = try repo.alta(NuevaPaciente(nombre: "Herminia", apellidoPaterno: "Zacarías", edad: 47, comunidad: "Prueba"), firma: firma)
         try repo.agregarEstudio(NuevoEstudio(tipo: .papanicolaou, fecha: .now.addingTimeInterval(-86_400 * 365), resultado: .normal), a: p)
         try repo.agregarEstudio(NuevoEstudio(tipo: .mastografia, resultado: .pendiente), a: p)
         XCTAssertEqual(repo.historial(de: p).map(\.tipo), [.mastografia, .papanicolaou])
@@ -70,9 +71,8 @@ final class SyncTests: XCTestCase {
 
     // A5: 3 altas sin servidor → se levanta → sincronizar → Valkey tiene 3 → repetir no duplica
     func testTresAltasSinSenalLuegoSincroniza() async throws {
-        let arriba = await real.salud()
-        try XCTSkipUnless(arriba, "API local no está arriba")
-        do { try await entrarAlReal() } catch { throw XCTSkip("sin la cuenta demo en la API local: pnpm usuario demo") }
+        try XCTSkipIf(ProcessInfo.processInfo.environment["API_PRUEBAS"] == nil, "sin API_PRUEBAS")
+        try await entrarAlReal()   // cuentas de `pnpm usuario demo`
         let ctx = try nuevoContexto()
         let sync = Sincronizador(contexto: ctx, api: caida, autor: "enf-xctest", vigilarRed: false)
         let comunidad = "Prueba-XCTest"
@@ -101,6 +101,31 @@ final class SyncTests: XCTestCase {
         let despues = try await real.pacientes(comunidad: comunidad).filter { ids.contains($0.id) }
         XCTAssertEqual(despues.count, 3)
     }
+
+    /// SYNC-02 contra el servidor: B corrige primero; las dos de A, hechas sin señal, chocan y lo de B se queda.
+    func testDosCorreccionesSinSenalNoPisanLaDeOtroTelefono() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["API_PRUEBAS"] == nil, "sin API_PRUEBAS")
+        try await entrarAlReal()
+        let comunidad = "Prueba-XCTest-\(UUID().uuidString.prefix(6))"
+        let a = Sincronizador(contexto: try nuevoContexto(), api: real, autor: "tel-a", vigilarRed: false)
+        let b = Sincronizador(contexto: try nuevoContexto(), api: real, autor: "tel-b", vigilarRed: false)
+        let enA = try a.repositorio.alta(NuevaPaciente(nombre: "Herminia", apellidoPaterno: "Zacarías", edad: 47, comunidad: comunidad), firma: firma)
+        try await a.sincronizar()
+        try await b.prepararJornada(comunidad: comunidad)
+        let enB = try XCTUnwrap(b.repositorio.pacientes().first)
+
+        try b.repositorio.actualizar(enB, campos: ["nombre": "DeB"])
+        try await b.sincronizar()
+        try a.repositorio.actualizar(enA, campos: ["nombre": "DeA-1"])
+        try a.repositorio.actualizar(enA, campos: ["nombre": "DeA-2"])
+        let r = try await a.sincronizar()
+
+        XCTAssertEqual(r.conflictos?.count, 1)
+        let enServidor = try await real.pacientes(comunidad: comunidad)
+        XCTAssertEqual(enServidor.map(\.nombre), ["DeB"])
+        let suyos = try await real.conflictos().filter { $0.pacienteId == enA.id }
+        XCTAssertEqual(suyos.map { $0.campos.map(\.propuesto) }, [["DeA-2"]])
+    }
 }
 
 
@@ -109,13 +134,21 @@ final class ServidorFalso: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var codigo = 200
     nonisolated(unsafe) static var cuerpo = Data("{}".utf8)
     nonisolated(unsafe) static var ultimaAutorizacion: String?
+    /// Contesta según los eventos que llegan a /sync. Si es nil, contesta siempre `codigo` y `cuerpo`.
+    nonisolated(unsafe) static var alRecibir: (@Sendable (_ eventos: [[String: Any]]) -> (Int, String))?
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         Self.ultimaAutorizacion = request.value(forHTTPHeaderField: "Authorization")
-        let r = HTTPURLResponse(url: request.url!, statusCode: Self.codigo, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        var (codigo, cuerpo) = (Self.codigo, Self.cuerpo)
+        if let alRecibir = Self.alRecibir {
+            let peticion = try? JSONSerialization.jsonObject(with: request.leerCuerpo()) as? [String: Any]
+            let r = alRecibir(peticion?["eventos"] as? [[String: Any]] ?? [])
+            (codigo, cuerpo) = (r.0, Data(r.1.utf8))
+        }
+        let r = HTTPURLResponse(url: request.url!, statusCode: codigo, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: r, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Self.cuerpo)
+        client?.urlProtocol(self, didLoad: cuerpo)
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
@@ -124,6 +157,17 @@ final class ServidorFalso: URLProtocol, @unchecked Sendable {
         let c = URLSessionConfiguration.ephemeral
         c.protocolClasses = [ServidorFalso.self]
         return ClienteAPI(base: URL(string: "https://falso.local/api")!, sesion: URLSession(configuration: c), espera: 3, token: { token })
+    }
+}
+
+private extension URLRequest {
+    /// URLSession le pasa el cuerpo a URLProtocol como stream.
+    func leerCuerpo() -> Data {
+        guard let s = httpBodyStream else { return httpBody ?? Data() }
+        s.open(); defer { s.close() }
+        var d = Data(), b = [UInt8](repeating: 0, count: 4096)
+        while case let n = s.read(&b, maxLength: b.count), n > 0 { d.append(contentsOf: b[..<n]) }
+        return d
     }
 }
 
@@ -163,7 +207,7 @@ final class SesionTests: XCTestCase {
         }
         XCTAssertEqual(sync.pendientes, 1)
         XCTAssertTrue(sync.necesitaEntrar)
-        XCTAssertEqual(sync.ultimoError, ErrorSync.sesionVencida.errorDescription)
+        XCTAssertEqual(sync.fallaEnvio, .sesionVencida)
     }
 
     func testLaCuentaDeCoordinacionEsCoordinadoraEnLaApp() {

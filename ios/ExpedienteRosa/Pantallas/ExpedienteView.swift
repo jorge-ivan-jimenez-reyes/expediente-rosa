@@ -15,6 +15,7 @@ struct ExpedienteView: View {
     @State private var agregar = false
     @State private var editar = false
     @State private var visitaGuardada = 0
+    @State private var error: String?
 
     init(paciente: Paciente) {
         self.paciente = paciente
@@ -79,6 +80,7 @@ struct ExpedienteView: View {
         .sheet(isPresented: $agregar) { AgregarEstudioView(paciente: paciente) }
         .sheet(isPresented: $editar) { EditarDatosView(paciente: paciente) }
         .sensoryFeedback(.success, trigger: visitaGuardada)
+        .noSeGuardo($error)
         .task(id: "\(estudios.count)-\(rol.rawValue)") { await resumir() }
         #if DEBUG
         .onAppear {
@@ -89,24 +91,27 @@ struct ExpedienteView: View {
     }
 
     private func registrarVisita() {
-        if (try? sync.repositorio.registrarVisita(paciente, motivo: "jornada de tamizaje")) != nil {
+        do {
+            try sync.repositorio.registrarVisita(paciente, motivo: "jornada de tamizaje")
             withAnimation(Tema.resorteLogro) { visitaGuardada += 1 }
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 
     private var encabezado: some View {
         VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
             Text(paciente.nombreCompleto).font(.titulo)
-            Text(paciente.subtitulo).font(.cuerpo).foregroundStyle(.secondary)
+            Text(paciente.subtitulo).font(.cuerpo).foregroundStyle(Tema.secundario)
             if let extra = datosEira {
-                Text(extra).font(.nota).foregroundStyle(.secondary)
+                Text(extra).font(.nota).foregroundStyle(Tema.secundario)
             }
             HStack(spacing: Tema.Espacio.s) {
                 Text(paciente.folio).monospaced()
                 Text("·")
                 Text("Firmó el \(paciente.consentimiento.formatted(.dateTime.day().month(.abbreviated).year()))")
             }
-            .font(.nota).foregroundStyle(.secondary)
+            .font(.nota).foregroundStyle(Tema.secundario)
             .padding(.top, Tema.Espacio.xs)
         }
         .padding(.top, Tema.Espacio.s)
@@ -124,11 +129,11 @@ struct ExpedienteView: View {
                 Spacer()
                 if !veResultados && !estudios.isEmpty {
                     Label("Resultados: solo médico", systemImage: "lock.fill")
-                        .font(.nota).foregroundStyle(.secondary)
+                        .font(.nota).foregroundStyle(Tema.secundario)
                 }
             }
             if grupos.isEmpty {
-                Text("Primera visita").font(.cuerpo).foregroundStyle(.secondary)
+                Text("Primera visita").font(.cuerpo).foregroundStyle(Tema.secundario)
             } else {
                 VStack(alignment: .leading, spacing: Tema.Espacio.l) {
                     ForEach(Array(grupos.enumerated()), id: \.element.id) { i, g in
@@ -169,11 +174,11 @@ struct BloqueVisita: View {
                     .font(.cuerpo.weight(.semibold))
                 if Calendar.current.isDateInToday(grupo.fecha) { Chip(texto: "Hoy") }
                 Spacer()
-                if let c = grupo.comunidad { Text(c).font(.nota).foregroundStyle(.secondary) }
+                if let c = grupo.comunidad { Text(c).font(.nota).foregroundStyle(Tema.secundario) }
             }
             .accessibilityElement(children: .combine)
             if grupo.estudios.isEmpty {
-                Text("Sin estudios todavía").font(.nota).foregroundStyle(.secondary)
+                Text("Sin estudios todavía").font(.nota).foregroundStyle(Tema.secundario)
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(grupo.estudios.enumerated()), id: \.element.id) { i, e in
@@ -191,7 +196,7 @@ struct FilaEstudio: View {
     var veResultado: Bool
     var ultima: Bool
 
-    private var colorPunto: Color { veResultado ? Tema.color(estudio.resultado) : Color.secondary }
+    private var colorPunto: Color { veResultado ? Tema.color(estudio.resultado) : Tema.secundario }
     /// Clasificación y conducta: solo las ve el médico.
     private var detalleClinico: String? {
         let partes = [estudio.clasificacion, estudio.conducta?.nombre].compactMap { $0 }
@@ -226,7 +231,7 @@ struct FilaEstudio: View {
                     if let detalle = detalleClinico {
                         Text(detalle).font(.nota.weight(.semibold))
                     }
-                    if let nota = estudio.nota { Text(nota).font(.nota).foregroundStyle(.secondary) }
+                    if let nota = estudio.nota { Text(nota).font(.nota).foregroundStyle(Tema.secundario) }
                 }
             }
             .padding(.top, Tema.Espacio.xs)
@@ -265,23 +270,37 @@ struct AgregarEstudioView: View {
     @State private var foto: PhotosPickerItem?
     @State private var leyendo = false
     @State private var leido: String?
+    @State private var camara = false
+    @State private var avisoCamara: String?
+    @State private var error: String?
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     HStack {
-                        PhotosPicker(selection: $foto, matching: .images) {
-                            Label("Leer hoja", systemImage: "doc.viewfinder")
+                        if CamaraHoja.disponible {
+                            Button("Escanear hoja", systemImage: "camera") { avisoCamara = nil; camara = true }
+                                .buttonStyle(.borderless)
+                            Spacer()
                         }
+                        PhotosPicker(selection: $foto, matching: .images) {
+                            Label(CamaraHoja.disponible ? "Elegir foto" : "Leer hoja", systemImage: "doc.viewfinder")
+                        }
+                        .buttonStyle(.borderless)
                         Spacer()
+                        #if DEBUG
                         Menu("Ejemplo") {
                             Button("Hoja de hoy: Eulalia") { leerEjemplo("eulalia-hoy-p2") }
                             Button("Hoja de 2025: Eulalia") { leerEjemplo("eulalia-p2") }
                             Button("Revisión mamaria: Rosa María") { leerEjemplo("eira-mamaria-2") }
                             Button("Citología: Rosa María") { leerEjemplo("eira-citologia") }
                         }
+                        #endif
                         if leyendo { ProgressView().padding(.leading, 8) }
+                    }
+                    if let avisoCamara {
+                        Label(avisoCamara, systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(Tema.ambar)
                     }
                     if let leido {
                         Label(leido, systemImage: "checkmark.circle.fill")
@@ -289,9 +308,9 @@ struct AgregarEstudioView: View {
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
                 } header: {
-                    Text("Desde la hoja")
+                    Text("Desde la hoja").foregroundStyle(Tema.secundario)
                 } footer: {
-                    Text("Foto de la hoja de diagnóstico. Se lee en el teléfono; revisa antes de guardar.")
+                    Text("Foto de la hoja de diagnóstico. Se lee en el teléfono; revisa antes de guardar.").foregroundStyle(Tema.secundario)
                 }
                 Section {
                         TextField("mastografía normal, regresa en un año", text: $dictado, axis: .vertical)
@@ -305,11 +324,11 @@ struct AgregarEstudioView: View {
                         }
                         .disabled(dictado.limpio.isEmpty || interpretando)
                     } header: {
-                        Text("Dictar")
+                        Text("Dictar").foregroundStyle(Tema.secundario)
                     } footer: {
-                        Text("Usa el micrófono del teclado. No necesita internet.")
+                        Text("Usa el micrófono del teclado. No necesita internet.").foregroundStyle(Tema.secundario)
                     }
-                Section("Estudio") {
+                Section {
                     Picker("Tipo", selection: $tipo) {
                         ForEach(TipoEstudio.allCases, id: \.self) { Text($0.nombre).tag($0) }
                     }
@@ -328,6 +347,8 @@ struct AgregarEstudioView: View {
                         ForEach(Conducta.allCases, id: \.self) { Text($0.nombre).tag(Conducta?.some($0)) }
                     }
                     TextField("Nota", text: $nota, axis: .vertical)
+                } header: {
+                    Text("Estudio").foregroundStyle(Tema.secundario)
                 }
             }
             .onChange(of: tipo) { if !Clasificacion.opciones(tipo).contains(clasificacion) { clasificacion = "" } }
@@ -338,6 +359,8 @@ struct AgregarEstudioView: View {
                     await leerImagen(img)
                 }
             }
+            .camaraHoja(abierta: $camara) { avisoCamara = $0 } alLeer: { img in Task { await leerImagen(img) } }
+            .noSeGuardo($error)
             .navigationTitle("Estudio de hoy")
             .navigationBarTitleDisplayMode(.inline)
             .tint(Tema.rosa)
@@ -380,11 +403,13 @@ struct AgregarEstudioView: View {
         }
     }
 
+    #if DEBUG
     private func leerEjemplo(_ nombre: String) {
         guard let url = Bundle.main.url(forResource: nombre, withExtension: "jpg"),
               let img = UIImage(contentsOfFile: url.path) else { return }
         Task { await leerImagen(img) }
     }
+    #endif
 
     private func leerImagen(_ img: UIImage) async {
         leyendo = true; leido = nil
@@ -401,9 +426,22 @@ struct AgregarEstudioView: View {
     private func guardar() {
         let e = NuevoEstudio(tipo: tipo, fecha: .now, resultado: resultado, nota: nota.limpio.nilSiVacio,
                              clasificacion: clasificacion.nilSiVacio, conducta: conducta)
-        if (try? sync.repositorio.agregarEstudio(e, a: paciente)) != nil {
+        do {
+            try sync.repositorio.agregarEstudio(e, a: paciente)
             guardado = true
             cerrar()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+private extension View {
+    func noSeGuardo(_ error: Binding<String?>) -> some View {
+        alert("No se guardó", isPresented: Binding { error.wrappedValue != nil } set: { if !$0 { error.wrappedValue = nil } }) {
+            Button("Entendido") {}
+        } message: {
+            Text(error.wrappedValue ?? "")
         }
     }
 }

@@ -94,6 +94,8 @@ struct EventoDTO: Codable, Sendable {
     var estudio: EstudioDTO?
     var visita: VisitaDTO? = nil
     var actualizacion: ActualizacionDTO? = nil
+
+    var pacienteId: String? { paciente?.id ?? estudio?.pacienteId ?? visita?.pacienteId ?? actualizacion?.pacienteId }
 }
 
 struct SyncPeticion: Codable, Sendable {

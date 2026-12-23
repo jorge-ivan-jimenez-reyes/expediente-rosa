@@ -27,7 +27,7 @@ struct EntrarView: View {
                         Mascota(estado: sync.enLinea ? .saluda : .sinSenal, tamano: 56)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(reentrar ? "Vuelve a entrar" : "Entrar").font(.largeTitle.bold())
-                            Text(reentrar ? "Lo que capturaste sigue en el teléfono." : "Expediente Rosa").font(.nota).foregroundStyle(.secondary)
+                            Text(reentrar ? "Lo que capturaste sigue en el teléfono." : "Expediente Rosa").font(.nota).foregroundStyle(Tema.secundario)
                         }
                     }
                     .padding(.top, Tema.Espacio.l)
@@ -61,7 +61,7 @@ struct EntrarView: View {
                                 .focused($foco, equals: .contrasena)
                                 .onSubmit { Task { await entrar() } }
                                 Button { verContrasena.toggle() } label: {
-                                    Image(systemName: verContrasena ? "eye.slash" : "eye").foregroundStyle(.secondary)
+                                    Image(systemName: verContrasena ? "eye.slash" : "eye").foregroundStyle(Tema.secundario)
                                         .frame(minWidth: Tema.toque, minHeight: Tema.toque)
                                 }
                                 .accessibilityLabel(verContrasena ? "Ocultar contraseña" : "Mostrar contraseña")
@@ -81,7 +81,7 @@ struct EntrarView: View {
                     .disabled(entrando || usuario.isEmpty || contrasena.isEmpty || !sync.enLinea)
 
                     Text("¿No puedes entrar? Pídele a coordinación que te cambie la contraseña.")
-                        .font(.nota).foregroundStyle(.secondary)
+                        .font(.nota).foregroundStyle(Tema.secundario)
                 }
                 .padding(Tema.Espacio.l)
                 .animation(Tema.resorte, value: error)
@@ -104,7 +104,7 @@ struct EntrarView: View {
 
     private func campo<C: View>(_ titulo: String, @ViewBuilder _ contenido: () -> C) -> some View {
         VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
-            Text(titulo).font(.nota).foregroundStyle(.secondary)
+            Text(titulo).font(.nota).foregroundStyle(Tema.secundario)
             contenido()
                 .font(.cuerpo)
                 .padding(.leading, Tema.Espacio.m)
@@ -129,9 +129,8 @@ struct EntrarView: View {
             contrasena = ""
             sync.necesitaEntrar = false
             alEntrar()
-            // Lo que quedó esperando la sesión se manda solo.
-            if sync.pendientes > 0 { Task { try? await sync.sincronizar() } }
-            await sync.prepararProximas()
+            // Al entrar desde cero lo hace `Pestanas` cuando aparece.
+            if reentrar { await sync.ponerAlDia() }
         } catch {
             self.error = error.localizedDescription
             fallos += 1
@@ -153,7 +152,7 @@ struct MenuCuenta: View {
         Menu {
             Section("\(nombre) · \(rol.nombre)") {
                 Button("Salir", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                    if sync.pendientes > 0 { confirmar = true } else { Task { await salir() } }
+                    confirmar = true
                 }
             }
         } label: {
@@ -166,16 +165,31 @@ struct MenuCuenta: View {
             .frame(minHeight: Tema.toque)
         }
         .accessibilityLabel("Cuenta: \(nombre), \(rol.nombre)")
-        .confirmationDialog("¿Salir?", isPresented: $confirmar, titleVisibility: .visible) {
-            Button("Salir", role: .destructive) { Task { await salir() } }
+        .alert("¿Salir?", isPresented: $confirmar) {
+            Button("Cancelar", role: .cancel) {}
+            Button("Salir", role: .destructive, action: salir)
         } message: {
-            Text("Hay \(sync.pendientes) registro(s) sin mandar. Se quedan guardados en el teléfono y se mandan cuando alguien vuelva a entrar.")
+            Text(advertencia)
         }
     }
 
-    private func salir() async {
-        await sync.api.salir()
+    private var advertencia: String {
+        var t = "Se borran de este teléfono las pacientes que ya se mandaron. Para volver a entrar necesitas señal"
+        t += sync.enLinea ? "." : ", y ahora no hay."
+        if sync.pendientes > 0 {
+            let cuantos = sync.pendientes == 1 ? "Hay 1 registro" : "Hay \(sync.pendientes) registros"
+            t = "\(cuantos) sin mandar. Se quedan guardados y se mandan cuando alguien vuelva a entrar. " + t
+        }
+        return t
+    }
+
+    private func salir() {
+        // El teléfono sale ya; al servidor se le avisa después, si hay señal.
+        var api = sync.api
+        let token = api.token()
+        api.token = { token }
+        Task { [api] in await api.salir() }
         Sesion.borrar()
-        login = ""   // ContentView vuelve a Entrar
+        login = ""   // ContentView vuelve a Entrar y borra lo sincronizado
     }
 }

@@ -3,6 +3,14 @@ import Network
 import Observation
 import SwiftData
 
+/// Un registro que el servidor no acepta, con lo necesario para ubicarlo.
+struct Rechazado: Identifiable, Equatable, Sendable {
+    var id: String       // llave del evento
+    var quien: String    // nombre de la paciente
+    var que: String      // «Alta», «Estudio»…
+    var motivo: String
+}
+
 /// Estado de señal y envío de la cola de eventos a `POST /api/sync`.
 ///
 /// Uso en la app:
@@ -16,23 +24,35 @@ import SwiftData
 final class Sincronizador {
     static let tamanoLote = 100
 
-    /// Hay red y no se está simulando «sin señal».
-    var enLinea: Bool { redDisponible && !simularSinSenal }
+    /// Hay red (y, en Debug, no se está simulando «sin señal»).
+    var enLinea: Bool {
+        #if DEBUG
+        redDisponible && !simularSinSenal
+        #else
+        redDisponible
+        #endif
+    }
     /// Eventos guardados en el teléfono que el servidor aún no confirma.
     private(set) var pendientes: Int = 0
     private(set) var ultimaSync: Date?
     private(set) var sincronizando = false
-    /// Último error de sincronización, para mostrarlo en Inicio. nil si la última salió bien.
-    private(set) var ultimoError: String?
-    /// Eventos que el servidor rechazó (400) en la última sincronización; se quedan guardados.
-    private(set) var rechazados: Int = 0
+    /// Por qué no se mandó la cola la última vez, también si se intentó sola. nil si salió bien.
+    private(set) var fallaEnvio: ErrorSync?
+    /// Lo que el servidor no aceptó en la última sincronización. Se queda guardado y se reintenta en la siguiente.
+    private(set) var rechazados: [Rechazado] = []
+    /// Lo que pasó con lo último que se mandó, a mano o solo.
+    private(set) var ultimoResultado: ResultadoSync?
+    /// Hay registros que ya se intentaron mandar y siguen en el teléfono.
+    var colaAtorada: Bool { pendientes > 0 && (fallaEnvio != nil || !rechazados.isEmpty) }
     /// El servidor dijo que la sesión ya no vale. La captura sigue; solo falta volver a entrar para mandar.
     var necesitaEntrar = false
 
+    #if DEBUG
     /// Para la demo: corta la «señal» sin tocar el modo avión del teléfono.
     var simularSinSenal = false {
         didSet { if oldValue && !simularSinSenal { senalVolvio() } }
     }
+    #endif
     /// Si es true, al volver la señal se sincroniza solo.
     var sincronizarAlVolver = true
     /// Si es true, al volver la señal se bajan solas las jornadas programadas.
@@ -94,49 +114,49 @@ final class Sincronizador {
     /// y la llave de cada evento evita que el servidor lo aplique dos veces.
     @discardableResult
     func sincronizar() async throws -> ResultadoSync {
-        guard enLinea else { throw fallo(.sinSenal) }
+        guard enLinea else { throw ErrorSync.sinSenal }
         guard !sincronizando else { throw ErrorSync.enCurso }
         sincronizando = true
         defer { sincronizando = false; actualizarPendientes() }
 
         var total = ResultadoSync(aplicados: 0, repetidos: 0, posiblesDuplicados: [])
-        var saltar: [String] = []   // llaves rechazadas en esta vuelta: se conservan pero no se reintentan ahora
+        var malos: [Rechazado] = []   // se conservan pero no se reintentan en esta vuelta
+        defer { if total.aplicados + total.repetidos > 0 { ultimoResultado = total } }
         do {
             while true {
-                let lote = try siguienteLote(sin: saltar)
+                let lote = try siguienteLote(sin: malos.map(\.id))
                 if lote.isEmpty { break }
-                var listos: [(EventoPendiente, EventoDTO)] = []
+                var listos: [EventoDTO] = []
                 for ev in lote {
-                    if let dto = Self.dto(de: ev) { listos.append((ev, dto)) } else { saltar.append(ev.llave) }
+                    if let dto = Self.dto(de: ev) { listos.append(dto) } else {
+                        malos.append(Rechazado(id: ev.llave, quien: "Sin nombre", que: ev.tipo.capitalizandoPrimera,
+                                               motivo: "El teléfono no lo pudo leer."))
+                    }
                 }
                 if listos.isEmpty { continue }
                 do {
-                    let r = try await enviar(listos.map(\.1))
-                    guard r.aplicados + r.repetidos == listos.count else { throw ErrorSync.respuestaIncompleta }
-                    try confirmar(listos.map(\.0))
-                    sumar(r, a: &total)
-                } catch ErrorSync.rechazado(400, _) {
-                    // Algún evento no pasó la validación del servidor: se mandan uno por uno para no atorar a los demás.
-                    for (ev, dto) in listos {
+                    sumar(try await mandar(listos), a: &total)
+                } catch ErrorSync.rechazado(let codigo, _) where codigo == 400 || codigo == 413 {
+                    // Algún evento no pasó o el lote pesa de más: van uno por uno para no atorar a los demás.
+                    for dto in listos {
                         do {
-                            let r = try await enviar([dto])
-                            try confirmar([ev])
-                            sumar(r, a: &total)
-                        } catch ErrorSync.rechazado(400, _) {
-                            saltar.append(ev.llave)
+                            sumar(try await mandar([dto]), a: &total)
+                        } catch ErrorSync.rechazado(let codigo, _) where codigo == 400 || codigo == 413 {
+                            malos.append(rechazado(dto, codigo))
                         }
                     }
                 }
             }
         } catch {
-            if case ErrorSync.sesionVencida = error { necesitaEntrar = true }
-            ultimoError = error.localizedDescription
-            throw error
+            let falla = error as? ErrorSync ?? .telefono(error.localizedDescription)
+            if falla == .sesionVencida { necesitaEntrar = true }
+            fallaEnvio = falla
+            throw falla
         }
         necesitaEntrar = false
-        rechazados = saltar.count
+        rechazados = malos
         ultimaSync = .now
-        ultimoError = saltar.isEmpty ? nil : "\(saltar.count) registro(s) rechazados por el servidor; siguen guardados."
+        fallaEnvio = nil
         return total
     }
 
@@ -146,19 +166,20 @@ final class Sincronizador {
     /// Devuelve cuántas pacientes trajo el servidor.
     @discardableResult
     func prepararJornada(comunidad: String) async throws -> Int {
-        guard enLinea else { throw fallo(.sinSenal) }
+        guard enLinea else { throw ErrorSync.sinSenal }
         do {
-            let n = try await bajar(comunidad: comunidad)
-            ultimoError = nil
-            return n
+            return try await bajar(comunidad: comunidad)
         } catch {
-            ultimoError = error.localizedDescription
+            if case ErrorSync.sesionVencida = error { necesitaEntrar = true }
             throw error
         }
     }
 
     private func bajar(comunidad: String) async throws -> Int {
+        let sesion = api.token()
         let lista = try await api.pacientes(comunidad: comunidad)
+        // Alguien salió mientras bajaba: ya no se guarda.
+        guard api.token() == sesion else { throw ErrorSync.sesionVencida }
         try importar(lista)
         return lista.count
     }
@@ -266,7 +287,8 @@ final class Sincronizador {
             if let ya = porId[d.id] {
                 p = ya
             } else {
-                p = Paciente(id: d.id, nombre: d.nombre, apellidoPaterno: d.apellidoPaterno, comunidad: d.comunidad, creadaPor: d.creadaPor)
+                p = Paciente(id: d.id, nombre: d.nombre, apellidoPaterno: d.apellidoPaterno, comunidad: d.comunidad,
+                             consentimientoFirmado: Firmas.leer(d.id), creadaPor: d.creadaPor)
                 contexto.insert(p)
                 porId[d.id] = p
             }
@@ -336,19 +358,20 @@ final class Sincronizador {
     private func cambioDeRed(_ hay: Bool) {
         let antes = redDisponible
         redDisponible = hay
-        if !antes && hay && !simularSinSenal { senalVolvio() }
+        if !antes && enLinea { senalVolvio() }
     }
 
     private func senalVolvio() {
-        actualizarPendientes()
-        if prepararAlVolver { Task { await self.prepararProximas() } }
-        guard sincronizarAlVolver, pendientes > 0, !sincronizando else { return }
-        Task { try? await self.sincronizar() }
+        Task { await ponerAlDia() }
     }
 
-    private func fallo(_ e: ErrorSync) -> ErrorSync {
-        ultimoError = e.localizedDescription
-        return e
+    /// Al abrir la app y al volver la señal: manda la cola y luego baja las jornadas (en ese orden, para que
+    /// la bajada ya traiga lo recién mandado). No lanza: lo que falle queda en `fallaEnvio` y `errorJornadas`.
+    func ponerAlDia() async {
+        actualizarPendientes()
+        guard enLinea, api.token() != nil else { return }
+        if sincronizarAlVolver, pendientes > 0 { _ = try? await sincronizar() }
+        if prepararAlVolver { await prepararProximas() }
     }
 
     private func siguienteLote(sin saltar: [String]) throws -> [EventoPendiente] {
@@ -358,13 +381,64 @@ final class Sincronizador {
         return try contexto.fetch(d)
     }
 
-    private func enviar(_ eventos: [EventoDTO]) async throws -> ResultadoSync {
-        try await api.sincronizar(SyncPeticion(dispositivo: autor, eventos: eventos))
+    /// Manda un lote y quita de la cola lo que el servidor confirmó. Si lanza, la cola queda igual.
+    private func mandar(_ eventos: [EventoDTO]) async throws -> ResultadoSync {
+        let r = try await api.sincronizar(SyncPeticion(dispositivo: autor, eventos: eventos))
+        guard r.aplicados + r.repetidos == eventos.count else { throw ErrorSync.respuestaIncompleta }
+        // Por llave: si corrigieron a la paciente mientras se mandaba, la corrección junta lleva otra y se queda.
+        let llaves = eventos.map(\.llave)
+        for ev in try contexto.fetch(FetchDescriptor<EventoPendiente>(predicate: #Predicate { llaves.contains($0.llave) })) {
+            contexto.delete(ev)
+        }
+        // La versión solo avanza si es seguro que el servidor aplicó esta corrección. Si chocó, o si es un
+        // reenvío y no se sabe, la siguiente debe chocar en vez de pisar lo de otro teléfono.
+        if r.repetidos == 0 {
+            let chocaron = Set((r.conflictos ?? []).map(\.pacienteId))
+            for a in eventos.compactMap(\.actualizacion) where !chocaron.contains(a.pacienteId) {
+                if let p = paciente(a.pacienteId) { p.version = max(p.version, a.versionBase + 1) }
+            }
+        }
+        try contexto.save()
+        return r
     }
 
-    private func confirmar(_ eventos: [EventoPendiente]) throws {
-        for ev in eventos { contexto.delete(ev) }
+    private func paciente(_ id: String) -> Paciente? {
+        try? contexto.fetch(FetchDescriptor<Paciente>(predicate: #Predicate { $0.id == id })).first
+    }
+
+    private func rechazado(_ ev: EventoDTO, _ codigo: Int) -> Rechazado {
+        let quien = ev.paciente.map { [$0.nombre, $0.apellidoPaterno].joined(separator: " ") }
+            ?? ev.pacienteId.flatMap(paciente)?.nombreCompleto
+        let que = switch ev.tipo {
+        case "alta": "Alta"
+        case "estudio": "Estudio"
+        case "visita": "Visita"
+        default: "Corrección"
+        }
+        return Rechazado(id: ev.llave, quien: quien ?? "Sin nombre", que: que,
+                         motivo: codigo == 413 ? "Pesa más de lo que el servidor acepta." : "El servidor no aceptó los datos.")
+    }
+
+    // MARK: - Salir
+
+    /// Al salir: borra del teléfono lo que ya está en el servidor. Se queda lo que falta mandar, con la ficha
+    /// de su paciente. Las firmas de las que se borran pasan a `Firmas`, porque el servidor no las tiene.
+    func borrarSincronizado() throws {
+        let eventos = try contexto.fetch(FetchDescriptor<EventoPendiente>()).compactMap(Self.dto(de:))
+        let pacientes = Set(eventos.compactMap(\.pacienteId))
+        let estudios = Set(eventos.compactMap(\.estudio?.id))
+        let visitas = Set(eventos.compactMap { $0.visita?.id ?? $0.estudio?.visitaId })
+
+        let sobran = try contexto.fetch(FetchDescriptor<Paciente>()).filter { !pacientes.contains($0.id) }
+        for p in sobran { if let firma = p.consentimientoFirmado { try Firmas.guardar(firma, de: p.id) } }
+        for p in sobran { contexto.delete(p) }
+        for e in try contexto.fetch(FetchDescriptor<Estudio>()) where !estudios.contains(e.id) { contexto.delete(e) }
+        for v in try contexto.fetch(FetchDescriptor<Visita>()) where !visitas.contains(v.id) { contexto.delete(v) }
         try contexto.save()
+
+        preparacion = [:]
+        guardarJornadas()
+        ultimoResultado = nil
     }
 
     private func sumar(_ r: ResultadoSync, a total: inout ResultadoSync) {

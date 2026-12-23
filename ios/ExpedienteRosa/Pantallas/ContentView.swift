@@ -6,6 +6,7 @@ struct ContentView: View {
     @Environment(\.modelContext) private var contexto
     @State private var sync: Sincronizador?
     @State private var arrancando = true
+    @State private var quedoSinBorrar = false
     /// Lo pone Sesion.guardar al entrar y MenuCuenta lo borra al salir.
     @AppStorage("login") private var login = ""
 
@@ -36,6 +37,11 @@ struct ContentView: View {
                 // Sin cuenta no se entra; con el token en el Llavero, sí aunque no haya señal.
                 if login.isEmpty || Sesion.token == nil {
                     EntrarView { login = UserDefaults.standard.string(forKey: "login") ?? "" }.environment(sync)
+                        // Aquí y no en «Salir»: ya no hay pantallas mostrando a las pacientes que se borran,
+                        // y si la app se cerró a la mitad se termina al abrirla. Sin token pero con cuenta
+                        // (Llavero cerrado) no se borra nada.
+                        // Si salió a media sincronización, espera a que termine: lo que confirme ya se puede borrar.
+                        .task(id: sync.sincronizando) { if login.isEmpty, !sync.sincronizando { borrarSincronizado(sync) } }
                 } else {
                     Pestanas().environment(sync)
                 }
@@ -51,9 +57,16 @@ struct ContentView: View {
             }
             Inteligencia.precalentar()
             ExpedienteRosaApp.programarJornadas()
-            // Al abrir con señal: baja las jornadas programadas y sus pacientes.
-            if let sync, sync.enLinea { await sync.prepararProximas() }
         }
+        .alert("No se pudo borrar lo que ya se mandó", isPresented: $quedoSinBorrar) {
+            Button("Entendido") {}
+        } message: {
+            Text("Las pacientes de la cuenta anterior siguen en este teléfono. Cierra la app y ábrela otra vez.")
+        }
+    }
+
+    private func borrarSincronizado(_ sync: Sincronizador) {
+        do { try sync.borrarSincronizado() } catch { quedoSinBorrar = true }
     }
 }
 
@@ -62,6 +75,7 @@ struct Pestanas: View {
     @Environment(Sincronizador.self) private var sync
     @State var pestana = "buscar"
     @State private var reentrar = false
+    @Environment(\.scenePhase) private var fase
 
     var body: some View {
         TabView(selection: $pestana) {
@@ -78,32 +92,36 @@ struct Pestanas: View {
         }
         .tint(Tema.rosa)
         .tabBarMinimizeBehavior(.onScrollDown)
-        // La sesión venció a media jornada: nunca bloquea la captura, solo avisa arriba.
+        // La sesión venció o la cola no se mandó: nunca bloquea la captura, solo avisa arriba.
         .safeAreaInset(edge: .top, spacing: 0) {
             if sync.necesitaEntrar {
-                Button { reentrar = true } label: {
-                    Label("Vuelve a entrar para mandar lo capturado", systemImage: "person.badge.key")
-                        .font(.nota.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: Tema.toque)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Tema.ambar)
-                .background(.bar)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                aviso("Vuelve a entrar para mandar lo capturado", icono: "person.badge.key") { reentrar = true }
+            } else if sync.colaAtorada && pestana != "jornada" {
+                aviso("\(sync.pendientes) sin mandar. Ver por qué", icono: "exclamationmark.triangle.fill") { pestana = "jornada" }
             }
         }
         .animation(Tema.resorte, value: sync.necesitaEntrar)
+        .animation(Tema.resorte, value: sync.colaAtorada)
         .sheet(isPresented: $reentrar) {
             EntrarView(reentrar: true) { reentrar = false }
         }
-        // Con la app abierta y con señal, revisa cada 10 s si coordinación programó o cambió una jornada
-        // en el panel, y baja sus pacientes. Sin señal no hace nada.
-        .task {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(10))
-                if sync.enLinea { _ = await sync.prepararProximas() }
-            }
+        // Al abrir la app y cada vez que vuelve a primer plano: manda lo pendiente y baja las jornadas.
+        .onChange(of: fase, initial: true) { _, nueva in
+            if nueva == .active { Task { await sync.ponerAlDia() } }
         }
+    }
+
+    private func aviso(_ texto: String, icono: String, accion: @escaping () -> Void) -> some View {
+        Button(action: accion) {
+            Label(texto, systemImage: icono)
+                .font(.nota.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: Tema.toque)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Tema.ambar)
+        .background(.bar)
+        .transition(.move(edge: .top).combined(with: .opacity))
     }
 }
 
