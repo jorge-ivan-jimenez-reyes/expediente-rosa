@@ -27,13 +27,13 @@ El reto pide demostrar cuatro cosas: alta de una paciente ficticia, búsqueda co
 - **App de iPhone y iPad** (`ios/`): SwiftUI y SwiftData en iOS 26. Funciona completa sin señal. Vision lee las hojas de papel en español y Foundation Models, el modelo de Apple que corre dentro del teléfono, explica coincidencias, resume el historial y ayuda a leer las hojas. Roles en la app: Enfermería, Médico y Coordinación. En iPad gira a cualquier orientación y el contenido queda en una columna centrada.
 - **API** (`api/`): Hono sobre Node 24 con Valkey. Junta lo que mandan las brigadas, detecta duplicados entre teléfonos y lleva el seguimiento de anormales, las jornadas programadas y la bitácora. La imagen `valkey/valkey-bundle` trae valkey-search, que la API usa para buscar pacientes por similitud del nombre.
 - **Panel web** (`panel/`): HTML, CSS y JavaScript sin build, servido por la misma API en `/panel`. Coordinación ve el tablero por estado y comunidad, programa jornadas, lleva el seguimiento de anormales, revisa la bitácora y le pregunta al asistente. Patología ve los papanicolaous por interpretar y captura el resultado Bethesda.
-- **Asistente** (`asistente/`): binario Swift que usa Foundation Models en la Mac de la API para redactar las respuestas del asistente de coordinación.
+- **Asistente** (`asistente/`): binario Swift opcional, apagado por defecto, que usa Foundation Models en la Mac de la API para redactar las respuestas del asistente de coordinación.
 
 Además de lo que pide el reto:
 
 - **Jornadas programadas.** Coordinación programa en el panel la comunidad, la fecha y el equipo. La app muestra las jornadas de los próximos 30 días y baja sola a las pacientes de cada comunidad: al abrirse, cuando la señal vuelve y en segundo plano cuando iOS la despierta. «Bajar», a mano, sigue disponible.
 - **Leer la hoja de diagnóstico.** En «Agregar estudio», «Escanear hoja» abre la cámara, o eliges una foto, y llena tipo de estudio, BI-RADS o Bethesda, referencia y notas. Usa Vision y reglas fijas, así que funciona sin Apple Intelligence. El médico revisa antes de guardar.
-- **Asistente de coordinación.** En el panel, Coordinación pregunta en español y recibe una respuesta corta con cifras y folios. La API calcula las cifras y el modelo de Apple, en la Mac, solo las redacta (detalle más abajo).
+- **Asistente de coordinación.** En el panel, Coordinación pregunta en español y recibe una respuesta corta con cifras y folios. La API calcula las cifras y responde con una redacción fija; si se activa, el modelo de Apple las redacta en la Mac (detalle más abajo).
 - **Bitácora con folio y nombre.** Cada entrada muestra el folio de la paciente y quién capturó, por ejemplo «Rocío (Enfermería)». El nombre se escribe una vez en la tarjeta «Quién ve qué» de la pestaña Jornada; en el panel sale del nombre con que se entra.
 
 ## El recorrido de una brigada
@@ -135,9 +135,11 @@ Todo funciona. Alta, búsqueda con coincidencias, historial, sincronización, du
 
 ## Asistente de coordinación
 
-En el panel, Coordinación pregunta en español («¿Cuántas mujeres de San Martín Peras tienen un BI-RADS 4 sin atender?», «Resume la jornada de hoy», «¿Qué pasó con Eulalia?») y recibe una respuesta corta con cifras y folios. Los folios llevan a Seguimiento o a Patología, y «Datos usados» muestra la tabla de lo que se le pasó al modelo.
+En el panel, Coordinación pregunta en español («¿Cuántas mujeres de San Martín Peras tienen un BI-RADS 4 sin atender?», «Resume la jornada de hoy», «¿Qué pasó con Eulalia?») y recibe una respuesta corta con cifras y folios. Los folios llevan a Seguimiento o a Patología, y «Datos usados» muestra la tabla de donde salió.
 
-Las cuentas las hace la API. El modelo de Apple (Foundation Models), que corre en la misma Mac que la API, solo redacta la respuesta ya calculada; si escribe un folio o un número que no venía en los datos, la API lo descarta y muestra las cifras directas. Ningún dato sale a la nube.
+Las cuentas las hace la API y, por defecto, también la respuesta: una redacción fija con esas cifras, sin ningún modelo. El panel la marca «Sin modelo: cifras directas». Ningún dato sale a la nube.
+
+El modelo de Apple (Foundation Models) es opcional: corre en la misma Mac que la API y solo cambia la redacción. La API compara lo que escribe con la respuesta ya calculada y ante la duda lo descarta y muestra la redacción fija. Descarta una cifra, un plazo, una clasificación o un folio cambiados o puestos en otra paciente, también si el número va con letra; una negación que cambia el dato; un folio, un resultado, un seguimiento o una jornada que falte; y cualquier afirmación que no esté en los datos, como «está sana». Por eso también se pierden redacciones correctas pero muy distintas.
 
 Para compilarlo hace falta una Mac con macOS 26 o posterior y Apple Intelligence encendido:
 
@@ -147,15 +149,20 @@ cd asistente && swift build -c release
 echo '{"pregunta":"¿Cuántas hay?","contexto":"RESPUESTA CALCULADA: 2 pacientes."}' | .build/release/asistente
 ```
 
-Reinicia la API después de compilar: al arrancar precalienta el modelo. La primera respuesta en frío puede tardar 20 a 30 s; las siguientes, de 2 a 8 s.
+Compilarlo no lo activa. Hay que arrancar la API, fuera de Docker, con `ASISTENTE_MODELO=1`; con cualquier otro valor, o sin la variable, el binario no se ejecuta:
 
-Sin Apple Intelligence (Linux, Docker o una Mac sin el modelo) el asistente igual responde: la API devuelve la redacción fija con las mismas cifras y el panel lo marca «Sin modelo: cifras directas».
+```bash
+docker compose stop api
+cd api && ASISTENTE_MODELO=1 pnpm start
+```
 
-Para desplegarlo hay dos caminos. El primero es una Mac en la oficina de coordinación con la API, Valkey y el binario; el panel se abre desde la red de la oficina. El segundo deja la API en la nube y el asistente en la Mac de coordinación: esa Mac corre su propia API apuntando al mismo Valkey (`VALKEY_URL`) y es la única que llama al modelo. En los dos casos los datos de salud solo se leen en una máquina de EIRA.
+Al arrancar así, la API precalienta el modelo. La primera respuesta en frío puede tardar 20 a 30 s; las siguientes, de 2 a 8 s. Si está activado pero no hay Apple Intelligence o el binario falla, sale la redacción fija y el panel dice por qué.
+
+Para desplegarlo con el modelo hay dos caminos. El primero es una Mac en la oficina de coordinación con la API, Valkey y el binario; el panel se abre desde la red de la oficina. El segundo deja la API en la nube y el asistente en la Mac de coordinación: esa Mac corre su propia API apuntando al mismo Valkey (`VALKEY_URL`) y es la única que llama al modelo. En los dos casos los datos de salud solo se leen en una máquina de EIRA.
 
 ## Credenciales
 
-Las cuentas de la demo usan la contraseña pública `demo-eira-2026`; para una cuenta real, `pnpm usuario` en `api/` explica cómo crearla. No hay llaves de terceros porque la IA corre en el teléfono y, para el asistente, en la Mac de la API. Las variables de la API están en `.env.example` y los valores por defecto sirven para correrlo en local: `VALKEY_URL` (`redis://localhost:6379`) y `PORT` (`8787`).
+Las cuentas de la demo usan la contraseña pública `demo-eira-2026`; para una cuenta real, `pnpm usuario` en `api/` explica cómo crearla. No hay llaves de terceros porque la IA corre en el teléfono y, para el asistente, en la Mac de la API. Las variables de la API están en `.env.example` y los valores por defecto sirven para correrlo en local: `VALKEY_URL` (`redis://localhost:6379`) y `PORT` (`8787`). `ASISTENTE_MODELO` viene vacía: el modelo del asistente está apagado y solo `1` lo activa.
 
 `CLAVE_DATOS` es opcional: una llave de 32 bytes en base64 que cifra en reposo, con AES-256-GCM, la nota de cada estudio y el consentimiento. Sin ella la API guarda en claro y lo avisa en el log. `docker-compose.yml` la toma del ambiente o de `.env`, igual que `NODE_ENV` y `PROXY_CONFIANZA`. Para probar el cifrado, genera la llave una sola vez en `.env`, que Git ignora:
 
@@ -171,7 +178,7 @@ Guarda esa llave: lo que se cifró con ella no se puede leer con otra.
 
 - **Datos mínimos.** Nombre, apellidos, edad o fecha de nacimiento y comunidad. No se piden dirección, teléfono ni CURP.
 - **Consentimiento firmado.** La Ley Federal de Protección de Datos Personales en Posesión de los Particulares (DOF, 20 de marzo de 2025) pide consentimiento expreso y por escrito para datos de salud. La paciente firma en la pantalla y sin firma no se guarda. El trazo se queda en el teléfono; al servidor va la fecha del consentimiento.
-- **IA en el teléfono y en la Mac.** Leer hojas, explicar coincidencias y resumir el historial no manda datos de salud a ningún servicio en la nube. El asistente del panel usa el modelo de Apple en la misma Mac que la API.
+- **IA en el teléfono y en la Mac.** Leer hojas, explicar coincidencias y resumir el historial no manda datos de salud a ningún servicio en la nube. El asistente del panel responde sin modelo; si se activa, usa el de Apple en la misma Mac que la API.
 - **Roles.** Enfermería captura y no ve resultados. Médico ve el historial y agrega estudios. Coordinación revisa duplicados, conflictos, seguimiento y bitácora. Patología solo ve las muestras por interpretar. El rol sale de la cuenta con la que se entra; qué parte del expediente ve cada rol todavía lo decide la app, no el servidor.
 - **Nunca se fusiona solo.** El servidor propone posibles duplicados; unir dos expedientes lo decide una persona, y la ficha unida queda marcada, no se borra.
 - **Bitácora sin datos clínicos.** Registra quién hizo qué, cuándo, desde qué dispositivo y el folio de la paciente, sin resultados, clasificaciones, notas ni valores de campos. De las consultas al asistente guarda solo quién preguntó, sin la pregunta ni la respuesta.
@@ -198,7 +205,7 @@ Todo va bajo `/api`. El detalle de cada respuesta está en [`SPEC.md`](SPEC.md#e
 | `GET /resumen?estado=&comunidad=` | Personas, estudios y anormales por estado y comunidad |
 | `GET /jornada/:comunidad` · `GET /jornada/:comunidad/en-vivo` | Conteo del día; en vivo por Server-Sent Events |
 | `GET /bitacora` · `GET /estadisticas` · `GET /salud` | Bitácora, totales y estado de la API |
-| `POST /asistente` | Pregunta en español; cifras de la API redactadas por el modelo de Apple en la Mac |
+| `POST /asistente` | Pregunta en español; responde con cifras de la API en una redacción fija o, si se activa, del modelo de Apple |
 
 Valkey guarda cada paciente en un hash con versión, los estudios en listas y las visitas en un sorted set por fecha. Las llaves de envío van con `SET NX` y caducan en 30 días, y así un reenvío no duplica. Hay sets por apellido fonético y por apellido más año para comparar solo contra candidatas probables, y un índice vectorial de valkey-search sobre trigramas fonéticos del nombre. Duplicados, seguimiento, conflictos y muestras por interpretar van en sorted sets; la bitácora en un stream, y el conteo en vivo de la jornada en un canal pub/sub por comunidad. La lógica de coincidencias está en `api/src/coincidencias.ts` y sus puertos en `ios/ExpedienteRosa/Coincidencias/` y `android/nucleo/`; los tres dan el mismo resultado con los casos de `contrato/casos-coincidencias.json`.
 
@@ -206,7 +213,7 @@ Valkey guarda cada paciente en un hash con versión, los estudios en listas y la
 
 ```
 api/src/                 API Hono: rutas, coincidencias, búsqueda, cifrado, asistente
-asistente/               binario Swift con Foundation Models que redacta las respuestas del asistente
+asistente/               binario Swift opcional con Foundation Models que redacta las respuestas del asistente
 api/scripts/seed.ts      carga de datos ficticios por POST /api/sync
 api/test/                pruebas (vitest)
 contrato/                casos de coincidencias, JSON Schema de /api/sync y ejemplos, para todos los clientes
