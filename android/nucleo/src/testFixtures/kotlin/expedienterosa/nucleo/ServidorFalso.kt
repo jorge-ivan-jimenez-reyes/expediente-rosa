@@ -227,8 +227,10 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
             while (true) viva = pacientes[viva]?.texto("fusionadaEn") ?: break
             val redirigido = if (viva == nombrada) emptyArray() else arrayOf<Pair<String, JsonElement>>("redirigidoA" to JsonPrimitive(viva))
             if (tipo == "actualizacion") {
-                val version = pacientes[nombrada]!!["version"]!!.jsonPrimitive.int
-                if (dato["versionBase"]!!.jsonPrimitive.int != version) conflicto() else {
+                val hoy = pacientes[nombrada]!!
+                // Tras restaurar un respaldo, la misma versión puede ser otra historia: manda lo que se tenía a la vista.
+                val cambioDesdeQueSeVio = dato["visto"]?.jsonObject?.let { visto -> (dato["campos"]!!.jsonObject.keys - "edadEn").any { hoy.loQueDice(it) != visto.loQueDice(it) } } == true
+                if (dato["versionBase"]!!.jsonPrimitive.int != hoy["version"]!!.jsonPrimitive.int || cambioDesdeQueSeVio) conflicto() else {
                     for (id in setOf(nombrada, viva)) pacientes[id] = JsonObject(pacientes[id]!! + dato["campos"]!!.jsonObject + ("version" to JsonPrimitive(pacientes[id]!!["version"]!!.jsonPrimitive.int + 1)))
                     resultado("aplicado", *redirigido)
                 }
@@ -254,12 +256,16 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
             "paciente" to EDITABLES + setOf("id", "folio", "consentimiento", "creadaPor", "creada"),
             "estudio" to setOf("id", "pacienteId", "tipo", "fecha", "resultado", "nota", "registradoPor", "visitaId", "clasificacion", "conducta", "etapa"),
             "visita" to setOf("id", "pacienteId", "fecha", "comunidad", "motivo", "registradaPor", "estado", "jornada"),
-            "actualizacion" to setOf("pacienteId", "campos", "versionBase", "autor"),
+            "actualizacion" to setOf("pacienteId", "campos", "versionBase", "visto", "autor"),
             "consentimiento" to setOf("id", "pacienteId", "version", "huellaTexto", "aceptado", "registradoPor", "firma"),
         )
         private val DIA = Regex("\\d{4}-\\d{2}-\\d{2}")
 
         private fun JsonObject.texto(campo: String): String? = (this[campo] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+        /** La edad se compara por el año en que nació: la misma, preguntada otro día, no es otro dato. */
+        private fun JsonObject.loQueDice(campo: String): Any? =
+            if (campo == "edad") (this["edad"] as? JsonPrimitive)?.intOrNull?.let { (texto("edadEn")?.take(4)?.toInt() ?: 0) - it } else texto(campo)?.ifEmpty { null }
 
         /** Las reglas del contrato que se pueden revisar sin mirar la base. */
         fun motivoDeRechazo(evento: JsonObject): String? {
@@ -268,7 +274,7 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
             (evento.keys - setOf("llave", "tipo", nombre)).firstOrNull()?.let { return "campo-desconocido:$it" }
             (dato.keys - CAMPOS.getValue(nombre)).firstOrNull()?.let { return "campo-desconocido:$it" }
             val editables = if (nombre == "actualizacion") dato["campos"]!!.jsonObject else dato
-            if (nombre == "actualizacion") (editables.keys - EDITABLES).firstOrNull()?.let { return "campo-desconocido:$it" }
+            if (nombre == "actualizacion") (editables.keys + (dato["visto"]?.jsonObject?.keys.orEmpty()) - EDITABLES).firstOrNull()?.let { return "campo-desconocido:$it" }
             for (campo in listOf("edadEn", "nacimiento")) editables.texto(campo)?.let { if (!DIA.matches(it)) return "dato-invalido:$nombre.$campo" }
             if (nombre == "consentimiento") {
                 if (!Regex("[0-9a-f]{64}").matches(dato.texto("huellaTexto").orEmpty())) return "dato-invalido:consentimiento.huellaTexto"

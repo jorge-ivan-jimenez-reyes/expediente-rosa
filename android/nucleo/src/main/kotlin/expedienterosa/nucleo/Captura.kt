@@ -1,5 +1,9 @@
 package expedienterosa.nucleo
 
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.time.Clock
 import java.time.LocalDate
 import java.time.YearMonth
@@ -148,7 +152,8 @@ class Captura(
     /**
      * Corrige datos de la paciente. Solo viajan los [campos] que cambiaron, con la versión que la persona tenía
      * enfrente: [vista] es la ficha como estaba al abrir el formulario. Si alguien más la cambió desde entonces,
-     * aunque ese cambio ya haya bajado, el servidor no lo pisa y decide coordinación.
+     * aunque ese cambio ya haya bajado, el servidor no lo pisa y decide coordinación. La versión no basta: al volver a un
+     * respaldo se repite con otra historia, y por eso también viaja lo que se tenía a la vista.
      *
      * Si lo que se corrige es un alta que nunca entró, vale la regla del alta nueva: con otra identidad, la paciente
      * vuelve a firmar. Para eso son [firma] y [organizacion].
@@ -181,10 +186,11 @@ class Captura(
             // Dos seguidas de la misma persona van juntas, si la primera no ha salido. La de otra persona, o una que ya
             // salió, se queda como está: esta espera en la cola a saber qué pasó con ella.
             val previa = suyos.lastOrNull { it.tipo == "actualizacion" }?.takeIf { !it.enviado && it.cuenta == cuenta().login }
-            val antes = previa?.let { (leerEvento(it.json) as? Evento.DeActualizacion)?.actualizacion }
+            // Una de antes, que no dice qué se tenía a la vista, también se queda como está.
+            val antes = previa?.let { (leerEvento(it.json) as? Evento.DeActualizacion)?.actualizacion }?.takeIf { it.visto != null }
             // Si dice lo mismo que vio, la versión nueva es la de su propia corrección anterior.
             val base = if (ficha.paciente.editables == vista.paciente.editables) ficha.version else vista.version
-            val junta = Actualizacion(fichaId, antes?.campos?.con(limpios) ?: limpios, antes?.versionBase ?: base, autor())
+            val junta = Actualizacion(fichaId, antes?.campos?.con(limpios) ?: limpios, antes?.versionBase ?: base, autor(), JsonObject(visto(vista.paciente, limpios) + antes?.visto.orEmpty()))
             val evento = Evento.DeActualizacion(nuevoId(), junta)
             if (previa != null && antes != null) almacen.reemplazar(previa.llave, guardado(evento, fichaId)) else encolar(evento, fichaId)
         }
@@ -301,6 +307,13 @@ val CamposEditables.cambianQuienEs: Boolean get() = this != CamposEditables(muni
 
 private val Paciente.editables
     get() = CamposEditables(nombre, apellidoPaterno, apellidoMaterno, nacimiento, edad, edadEn, comunidad, municipio, entidadNacimiento, idExterno)
+
+/** Lo que decía [vista] en cada campo de [cambian]. La API no acepta un texto vacío: es no tener nada. */
+private fun visto(vista: Paciente, cambian: CamposEditables): JsonObject {
+    fun CamposEditables.json() = JsonContrato.encodeToJsonElement(CamposEditables.serializer(), this).jsonObject
+    val habia = vista.editables.json()
+    return JsonObject(cambian.json().mapValues { (campo, _) -> habia[campo]?.takeIf { it.jsonPrimitive.content.isNotEmpty() } ?: JsonNull })
+}
 
 /** Se guarda lo mismo que viaja: así la pantalla no puede decir otra cosa que el evento. */
 internal fun Estudio.local(): EstudioLocal =

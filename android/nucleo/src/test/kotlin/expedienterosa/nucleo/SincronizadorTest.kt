@@ -675,6 +675,28 @@ class SincronizadorTest {
         assertEquals(1, servidor.pacientes.size)
     }
 
+    @Test fun `una corrección de antes no pisa lo que la paciente acaba de firmar al volver a registrarla`() {
+        val restaurar = servidor.respaldo()
+        val medico = Telefono("medico")
+        val f = medico.alta("Perdida")
+        medico.sync.ponerAlDia()
+        enfermera.almacen.pedirDespues(f.id)
+        enfermera.sync.ponerAlDia()
+        enfermera.corregir(f.id, CamposEditables(apellidoPaterno = "López"))
+        restaurar()
+        enfermera.sync.ponerAlDia()
+        assertEquals("paciente-pendiente", enfermera.almacen.eventos(EstadoEvento.PENDIENTE).single().motivo)
+        assertEquals(setOf(f.id), enfermera.almacen.leer<Set<String>>(Ajuste.NO_ESTAN))
+
+        enfermera.captura.alta(NuevaPaciente("Perdida", "García", edad = "52", comunidad = "Comunidad Ficticia"), ServidorFalso.ORGANIZACION, FIRMA, f.id)
+        val conflictos = List(2) { enfermera.sync.ponerAlDia().cola.conflictos }
+        assertEquals("García" to "1", enServidor(f.id, "apellidoPaterno") to servidor.pacientes[f.id]!!["version"].toString())
+        assertEquals(1, conflictos.sum())
+        assertEquals(0, enfermera.pendientes())
+        enfermera.sync.ponerAlDia()
+        assertEquals("García", enfermera.almacen.ficha(f.id)!!.paciente.apellidoPaterno)
+    }
+
     @Test fun `el aviso de por confirmar es de quien capturó y de quien subió, y se quita al interpretarse`() {
         val telefono = Telefono("medico")
         val f = telefono.alta()

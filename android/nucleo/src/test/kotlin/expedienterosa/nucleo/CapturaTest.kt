@@ -1,5 +1,6 @@
 package expedienterosa.nucleo
 
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -151,6 +152,36 @@ class CapturaTest {
         val nueva = Firma.de("dedo", listOf(listOf(0.3f to 0.3f, 0.9f to 0.9f)))
         captura.corregir(almacen.ficha(f.id)!!, CamposEditables(nombre = "Rosalba"), nueva, organizacion)
         assertEquals(nueva, eventos().filterIsInstance<Evento.DeConsentimiento>().single().consentimiento.firma)
+    }
+
+    private fun visto() = JsonContrato.parseToJsonElement(almacen.eventos(EstadoEvento.PENDIENTE).last().json).jsonObject["actualizacion"]!!.jsonObject["visto"]?.toString()
+
+    @Test fun `una corrección dice lo que había en cada campo que cambia`() {
+        val f = captura.alta(rosa, organizacion, firma)
+        captura.corregir(f, CamposEditables(nombre = "Rosalía", municipio = "Municipio Ficticio"))
+        assertEquals("""{"nombre":"Rosa","municipio":null}""", visto())
+        reloj.dias(1)
+        // Juntas: de lo que ya se había cambiado vale lo que había antes de la primera.
+        captura.corregir(almacen.ficha(f.id)!!, CamposEditables(nombre = "Rosalba", edad = 53, nacimiento = "1973-05-01"))
+        assertEquals(JsonContrato.parseToJsonElement("""{"nombre":"Rosa","municipio":null,"edad":52,"edadEn":"2026-12-23","nacimiento":null}"""), JsonContrato.parseToJsonElement(visto()!!))
+        assertEquals(2 + 1, eventos().size)
+    }
+
+    @Test fun `lo que había es lo que la persona tenía enfrente, y un texto vacío es nada`() {
+        val vista = Ficha(captura.alta(rosa, organizacion, firma).paciente.copy(idExterno = ""))
+        almacen.guardar(vista.copy(paciente = vista.paciente.copy(apellidoPaterno = "De Otra")))
+        captura.corregir(vista, CamposEditables(apellidoPaterno = "López", idExterno = "X-2"))
+        assertEquals("""{"apellidoPaterno":"Ficticia","idExterno":null}""", visto())
+    }
+
+    @Test fun `una corrección que ya estaba en la cola sin decir qué había se manda igual`() {
+        val f = captura.alta(rosa, organizacion, firma)
+        val vieja = """{"tipo":"actualizacion","llave":"vieja","actualizacion":{"pacienteId":"${f.id}","campos":{"nombre":"Rosita"},"versionBase":1,"autor":"Rocío Ficticia"}}"""
+        almacen.agregar(EventoGuardado("vieja", vieja, "actualizacion", f.id, creado = reloj.millis(), cuenta = "enfermeria-1"))
+        captura.corregir(almacen.ficha(f.id)!!, CamposEditables(municipio = "Municipio Ficticio"))
+        val (primera, segunda) = almacen.eventos(EstadoEvento.PENDIENTE).takeLast(2)
+        assertEquals("vieja" to vieja, primera.llave to primera.json)
+        assertEquals(CamposEditables(municipio = "Municipio Ficticio"), (leerEvento(segunda.json) as Evento.DeActualizacion).actualizacion.campos)
     }
 
     @Test fun `solo viajan los campos que cambiaron`() {

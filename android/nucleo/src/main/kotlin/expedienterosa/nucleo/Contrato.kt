@@ -3,6 +3,7 @@ package expedienterosa.nucleo
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 
 // Lo que viaja entre el teléfono y la API. Las reglas están en SPEC.md, «Contrato común de las
 // plataformas»; las pruebas comparan estos tipos con contrato/ejemplos/.
@@ -129,7 +130,17 @@ data class Visita(
 )
 
 @Serializable
-data class Actualizacion(val pacienteId: String, val campos: CamposEditables, val versionBase: Int, val autor: String)
+data class Actualizacion(
+    val pacienteId: String,
+    val campos: CamposEditables,
+    val versionBase: Int,
+    val autor: String,
+    /**
+     * Lo que se tenía a la vista en cada campo de [campos], con `null` donde no había nada. Se pone al capturar y no se
+     * vuelve a calcular. Es JSON y no [CamposEditables] porque aquí un `null` sí viaja. Lo de versiones anteriores no lo trae.
+     */
+    val visto: JsonObject? = null,
+)
 
 /** Solo viajan los que cambiaron; al menos uno. */
 @Serializable
