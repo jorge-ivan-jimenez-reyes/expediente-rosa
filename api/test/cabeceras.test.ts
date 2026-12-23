@@ -54,3 +54,20 @@ it('sin sesión no hay 304: no confirma que la copia de alguien sigue vigente', 
   const etag = (await app.request('/api/pacientes?comunidad=Tuxpan')).headers.get('etag')!;
   expect((await raiz.request('/api/pacientes?comunidad=Tuxpan', { headers: { 'if-none-match': etag } })).status).toBe(401);
 });
+
+// La bitácora es el registro de quién hizo qué: no se recorta sola.
+it('un sync con 20,000 entradas previas en la bitácora agrega la suya y conserva la primera', async () => {
+  const ENTRADAS = 20_000;
+  await valkey.flushdb();
+  const p = valkey.pipeline();
+  for (let i = 0; i < ENTRADAS; i++) p.xadd('eventos', `${i + 1}-0`, 'tipo', 'alta', 'autor', 'enf-1');
+  await p.exec();
+  const paciente = { id: randomUUID(), folio: 'B-1', nombre: 'Eulalia', apellidoPaterno: 'García', comunidad: 'Tuxpan', consentimiento: '2026-11-21', creadaPor: 'enf-1', creada: '2026-11-21' };
+  const r = await comoRol(raiz, valkey, 'enfermeria').request('/api/sync', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ dispositivo: 'test', eventos: [{ llave: randomUUID(), tipo: 'alta', paciente }] }),
+  });
+  expect(r.status).toBe(200);
+  expect(await valkey.xlen('eventos')).toBe(ENTRADAS + 1);
+  expect((await valkey.xrange('eventos', '-', '+', 'COUNT', 1))[0][0]).toBe('1-0');
+});

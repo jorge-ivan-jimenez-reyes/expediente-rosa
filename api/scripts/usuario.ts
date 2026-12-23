@@ -12,7 +12,8 @@
 //                                       el rol que tenía ese día. Si ya no es su rol, haz un alta)
 //   pnpm usuario reactivar --todas <código>   (el código sale en la lista: hay que verla primero, porque
 //                                              ahí vuelven las bajas posteriores al respaldo)
-//   pnpm usuario demo                  (cuentas de la demo local; nunca en producción)
+//   pnpm usuario demo                  (cuentas de la demo local, con contraseña pública: solo en una base
+//                                       vacía o que ya es de la demo; nunca en producción)
 //
 // VALKEY_URL dice a qué Valkey (por defecto redis://localhost:6379).
 import { createHash, randomBytes } from 'node:crypto';
@@ -69,6 +70,9 @@ try {
     }
   } else if (accion === 'demo') {
     if (process.env.NODE_ENV === 'production') throw new Error('las cuentas de la demo no se crean en producción');
+    // Una VALKEY_URL equivocada dejaría entrar a cualquiera a los expedientes de otra base.
+    const cuentas = await listarCuentas(valkey), ajenas = cuentas.filter((c) => !CUENTAS_DEMO.some((d) => d.login === c.login && d.nombre === c.nombre));
+    if (ajenas.length || (!cuentas.length && await valkey.exists('pacientes'))) throw new Error('esa base no es de la demo: ya tiene otras cuentas o pacientes. No se tocó nada');
     for (const c of CUENTAS_DEMO) await crearUsuario(valkey, { ...c, contrasena: DEMO_CONTRASENA });
     console.log(`Cuentas de la demo: ${CUENTAS_DEMO.map((c) => c.login).join(', ')} · contraseña ${DEMO_CONTRASENA}`);
   } else uso();

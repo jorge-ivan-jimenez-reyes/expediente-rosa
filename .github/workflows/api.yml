@@ -36,7 +36,7 @@ jobs:
         working-directory: api
     env:
       RELOJ: ${{ matrix.reloj }}
-      VALKEY_BUNDLE_URL: redis://localhost:6379/8
+      VALKEY_BUNDLE_URL: redis://localhost:6379/9 # la única que no usa otra suite
     steps:
       - uses: actions/checkout@v7
         with:

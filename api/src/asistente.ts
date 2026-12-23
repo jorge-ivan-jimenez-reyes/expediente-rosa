@@ -31,9 +31,13 @@ const DIA_MS = 24 * 60 * 60 * 1000;
 const TZ = 'America/Mexico_City';
 export const LIMITE_CONTEXTO = 6000;
 const aFecha = (iso: string) => new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T12:00:00-06:00` : iso);
-export const diaDe = (iso: string | number) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(typeof iso === 'number' ? new Date(iso) : aFecha(iso));
-const fechaTxt = (iso: string) => new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'short', year: 'numeric', timeZone: TZ }).format(aFecha(iso)).replace(/\./g, '').replace(/ de /g, ' ');
-const horaTxt = (iso: string) => new Intl.DateTimeFormat('es-MX', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: TZ }).format(new Date(iso));
+// Uno por formato, no uno por renglón: cada uno ocupa memoria que Node no cuenta en su límite.
+const DIA = new Intl.DateTimeFormat('en-CA', { timeZone: TZ });
+const FECHA = new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'short', year: 'numeric', timeZone: TZ });
+const HORA = new Intl.DateTimeFormat('es-MX', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: TZ });
+export const diaDe = (iso: string | number) => DIA.format(typeof iso === 'number' ? new Date(iso) : aFecha(iso));
+const fechaTxt = (iso: string) => FECHA.format(aFecha(iso)).replace(/\./g, '').replace(/ de /g, ' ');
+const horaTxt = (iso: string) => HORA.format(new Date(iso));
 const TIPO: Record<string, string> = { mastografia: 'mastografía', ultrasonido: 'ultrasonido', papanicolaou: 'papanicolaou', exploracion: 'exploración' };
 const tipoTxt = (t: string) => TIPO[t] ?? t;
 const nombreDe = (p: Pick<PacienteA, 'nombre' | 'apellidoPaterno' | 'apellidoMaterno'>) => [p.nombre, p.apellidoPaterno, p.apellidoMaterno].filter(Boolean).join(' ');

@@ -1,0 +1,19 @@
+{
+  "servicios": {
+    "valkey": {
+      "imagen": "valkey/valkey:8.1-alpine",
+      "puerto": 6379,
+      "listo": "valkey-cli ping",
+      "env": {
+        "VALKEY_URL": "redis://127.0.0.1:{puerto}",
+        "VALKEY_URL_TEST": "redis://127.0.0.1:{puerto}/15"
+      }
+    },
+    "bundle": {
+      "imagen": "valkey/valkey-bundle:8",
+      "puerto": 6379,
+      "listo": "valkey-cli ping",
+      "env": { "VALKEY_BUNDLE_URL": "redis://127.0.0.1:{puerto}/15" }
+    }
+  }
+}

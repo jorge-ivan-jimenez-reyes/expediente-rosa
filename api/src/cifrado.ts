@@ -42,19 +42,25 @@ function abrir(valor: string): string | null {
   if (!valor.startsWith(PREFIJO)) return valor;
   const k = obtenerLlave();
   if (!k) return null;
+  const claro = conLlave(valor, k);
+  if (claro === null) console.error('[cifrado] un valor no se pudo descifrar con la CLAVE_DATOS actual');
+  return claro;
+}
+function conLlave(valor: string, k: Buffer): string | null {
   try {
     const [iv, tag, datos] = valor.slice(PREFIJO.length).split(':');
     const d = createDecipheriv('aes-256-gcm', k, Buffer.from(iv, 'base64'));
     d.setAuthTag(Buffer.from(tag, 'base64'));
     return Buffer.concat([d.update(Buffer.from(datos, 'base64')), d.final()]).toString('utf8');
   } catch {
-    console.error('[cifrado] un valor no se pudo descifrar con la CLAVE_DATOS actual');
     return null;
   }
 }
 
-/** El primer valor cifrado que haya dentro de un texto, también si es parte de un JSON. */
-export const algoCifrado = (texto: string) => texto.match(new RegExp(`${PREFIJO}[A-Za-z0-9+/=:]+`))?.[0];
+/** Los valores cifrados que haya dentro de un texto, también si son parte de un JSON. Con la forma exacta: alguien puede escribir el prefijo en un campo. */
+export const cifradosEn = (texto: string) => texto.match(new RegExp(`${PREFIJO}[A-Za-z0-9+/]{16}:[A-Za-z0-9+/]{22}==:[A-Za-z0-9+/]*={0,2}`, 'g')) ?? [];
+/** Como `sePuedeDescifrar`, sin anotar cada uno en el log. */
+export const seAbre = (valor: string) => { const k = obtenerLlave(); return !!k && conLlave(valor, k) !== null; };
 
 export const sePuedeDescifrar = (valor: string) => abrir(valor) !== null;
 

@@ -1,7 +1,9 @@
 // `edad` es la que tenía el día `edadEn`, no la de hoy. Los casos están en contrato/casos-edad.json.
 export type ConEdad = { nacimiento?: string; edad?: number; edadEn?: string };
 
-const enCDMX = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' }).format(d);
+// Una sola vez: crearlo cuesta cien veces más que usarlo, y comparar() pregunta por el día en cada ficha.
+const formato = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' });
+const enCDMX = (d: Date) => formato.format(d);
 /** Las jornadas son en México: el «día» se corta a medianoche de la CDMX. */
 export const hoy = () => enCDMX(new Date());
 /** El día de una fecha ISO. Una que ya viene sin hora se queda igual. */

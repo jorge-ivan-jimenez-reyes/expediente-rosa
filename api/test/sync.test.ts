@@ -8,7 +8,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { comoRol } from './ayuda';
+import { atender, comoRol } from './ayuda';
 
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379/15';
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
@@ -113,9 +113,9 @@ describe('seguimiento de anormales (C1)', () => {
     expect(lista[1].vencido).toBe(false);
     expect(Date.parse(lista[1].fechaLimite) - Date.parse(nuevo.fecha)).toBe(15 * DIA);
 
-    expect((await post(`/api/seguimiento/${viejo.id}/atendido`)).status).toBe(200);
+    expect((await atender(app, viejo.id)).status).toBe(200);
     expect((await get('/api/seguimiento?comunidad=huehuetla')).map((s: any) => s.estudioId)).toEqual([nuevo.id]);
-    expect((await post(`/api/seguimiento/${viejo.id}/atendido`)).status).toBe(404);
+    expect((await atender(app, viejo.id)).status).toBe(404);
   });
 });
 
@@ -148,9 +148,9 @@ describe('tablero en vivo (C2)', () => {
   });
 
   it('manda por SSE el estado y después cada alta en cuanto llega', async () => {
-    const c = 'Pantepec';
+    const c = `Pantepec ${randomUUID()}`; // los avisos no distinguen bases: otra suite podría estar usando la misma
     const ctrl = new AbortController();
-    const r = await app.request(`/api/jornada/${c}/en-vivo`, { signal: ctrl.signal });
+    const r = await app.request(`/api/jornada/${encodeURIComponent(c)}/en-vivo`, { signal: ctrl.signal });
     expect(r.headers.get('content-type')).toContain('text/event-stream');
     const lector = r.body!.getReader();
     const dec = new TextDecoder();
@@ -168,7 +168,7 @@ describe('tablero en vivo (C2)', () => {
     await sync([alta(p)]);
     await leerHasta(/event: alta[\s\S]*\n\n/);
     const datos = JSON.parse(texto.split('event: alta')[1].match(/data: (.*)/)![1]);
-    expect(datos).toMatchObject({ tipo: 'alta', pacienteId: p.id, conteo: { comunidad: 'pantepec', altas: 1 } });
+    expect(datos).toMatchObject({ tipo: 'alta', pacienteId: p.id, conteo: { comunidad: c.toLowerCase(), altas: 1 } });
     ctrl.abort();
     await lector.cancel().catch(() => {});
   });
