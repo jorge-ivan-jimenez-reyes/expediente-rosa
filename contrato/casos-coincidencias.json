@@ -1,0 +1,305 @@
+{
+  "umbral": 0.82,
+  "normalizar": [
+    {"texto": "Ma. Lupe Hdz", "esperado": "maria guadalupe hernandez"},
+    {"texto": "Ma. del Carmen", "esperado": "maria carmen"},
+    {"texto": "MA. DE LOS ÁNGELES", "esperado": "maria angeles"},
+    {"texto": "Mª Carmen", "esperado": "m carmen"},
+    {"texto": "Lupe.", "esperado": "lupe"},
+    {"texto": "Hdz.", "esperado": "hernandez"},
+    {"texto": "Toña", "esperado": "antonia"},
+    {"texto": "Nena", "esperado": ""},
+    {"texto": "", "esperado": ""},
+    {"texto": " . ", "esperado": ""},
+    {"texto": "Núñez Güemes", "esperado": "nunez guemes"},
+    {"texto": "Nu\u0301n\u0303ez", "esperado": "nunez"},
+    {"texto": "O'Farrill", "esperado": "o farrill"},
+    {"texto": "Peña-Nieto", "esperado": "pena nieto"},
+    {"texto": "Rosa\u00a0Elena\tRuiz", "esperado": "rosa elena ruiz"},
+    {"texto": "İpek", "esperado": "ipek"},
+    {"texto": "Straße", "esperado": "stra e"},
+    {"texto": "2 de Abril", "esperado": "abril"}
+  ],
+  "fonetica": [
+    {"palabra": "hernandez", "esperado": "ernandes"},
+    {"palabra": "vazquez", "esperado": "baskes"},
+    {"palabra": "llamas", "esperado": "yamas"},
+    {"palabra": "cecilia", "esperado": "sesilia"},
+    {"palabra": "gerardo", "esperado": "jerardo"},
+    {"palabra": "accesso", "esperado": "akseso"},
+    {"palabra": "guillermina", "esperado": "guiyermina"},
+    {"palabra": "quintero", "esperado": "kintero"},
+    {"palabra": "hhuerta", "esperado": "huerta"},
+    {"palabra": "zacatecas", "esperado": "sakatekas"},
+    {"palabra": "anna", "esperado": "ana"},
+    {"palabra": "", "esperado": ""}
+  ],
+  "jaroWinkler": [
+    {"a": "martha", "b": "marhta", "esperado": 0.9611111111111111},
+    {"a": "maria guadalupe", "b": "guadalupe", "esperado": 0.7740740740740741},
+    {"a": "bibiana", "b": "viviana", "esperado": 0.8095238095238096},
+    {"a": "", "b": "a", "esperado": 0},
+    {"a": "", "b": "", "esperado": 1},
+    {"a": "a", "b": "b", "esperado": 0},
+    {"a": "ab", "b": "ba", "esperado": 0},
+    {"a": "dixon", "b": "dicksonx", "esperado": 0.8133333333333332},
+    {"a": "rosa", "b": "rosa elena", "esperado": 0.88}
+  ],
+  "llavesBloque": [
+    {"hoy": 2026, "paciente": {"nombre": "Ma. Lupe", "apellidoPaterno": "Hdz", "apellidoMaterno": "Velázquez", "nacimiento": "1979-03-02"}, "esperado": ["ap:erna", "am:bela", "ap-anio:ern:1979"]},
+    {"hoy": 2026, "paciente": {"nombre": "Leticia", "apellidoPaterno": "Ramírez"}, "esperado": ["ap:rami"]},
+    {"hoy": 2026, "paciente": {"nombre": "Leticia", "apellidoPaterno": "de la O", "apellidoMaterno": "Paz", "edad": 40}, "esperado": ["ap:o", "am:pas", "ap-anio:o:1986"]},
+    {"hoy": 2028, "paciente": {"nombre": "Leticia", "apellidoPaterno": "de la O", "apellidoMaterno": "Paz", "edad": 40}, "esperado": ["ap:o", "am:pas", "ap-anio:o:1988"]},
+    {"hoy": 2026, "paciente": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "nacimiento": "01/08/1986"}, "esperado": ["ap:rami"]}
+  ],
+  "comparar": [
+    {
+      "id": "misma-escrita-distinto", "hoy": 2026,
+      "a": {"nombre": "Ma. Lupe", "apellidoPaterno": "Hdz", "apellidoMaterno": "Velázquez", "edad": 47, "comunidad": "Tuxpan"},
+      "b": {"nombre": "María Guadalupe", "apellidoPaterno": "Hernández", "apellidoMaterno": "Belasquez", "nacimiento": "1979-03-02", "comunidad": "tuxpan"},
+      "puntaje": 1, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma edad (±1 año)", "misma comunidad"]
+    },
+    {
+      "id": "madre-e-hija", "hoy": 2026,
+      "a": {"nombre": "Rosa", "apellidoPaterno": "López", "apellidoMaterno": "Cruz", "nacimiento": "1958-01-10", "comunidad": "Tuxpan"},
+      "b": {"nombre": "Rosa", "apellidoPaterno": "López", "apellidoMaterno": "Cruz", "nacimiento": "1986-07-22", "comunidad": "Tuxpan"},
+      "puntaje": 0.75, "posible": false,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma comunidad"]
+    },
+    {
+      "id": "personas-distintas", "hoy": 2026,
+      "a": {"nombre": "Juana", "apellidoPaterno": "Pérez", "edad": 30},
+      "b": {"nombre": "Carmen", "apellidoPaterno": "Ramírez", "edad": 31},
+      "puntaje": 0.6329365079365079, "posible": false,
+      "razones": ["misma edad (±1 año)"]
+    },
+    {
+      "id": "mx-01-ma-del-carmen", "hoy": 2026,
+      "a": {"nombre": "Ma. del Carmen", "apellidoPaterno": "Ruiz", "apellidoMaterno": "Gómez", "nacimiento": "1970-11-05", "comunidad": "Zongolica"},
+      "b": {"nombre": "María del Carmen", "apellidoPaterno": "Ruiz", "apellidoMaterno": "Gómez", "nacimiento": "1970-11-05", "comunidad": "Zongolica"},
+      "puntaje": 1, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma fecha de nacimiento", "misma comunidad"]
+    },
+    {
+      "id": "mx-02-ma-sin-punto", "hoy": 2026,
+      "a": {"nombre": "Ma Lupita", "apellidoPaterno": "Flores", "apellidoMaterno": "Díaz", "edad": 35, "comunidad": "Tuxpan"},
+      "b": {"nombre": "María Guadalupe", "apellidoPaterno": "Flores", "apellidoMaterno": "Díaz", "nacimiento": "1991-06-18", "comunidad": "Tuxpan"},
+      "puntaje": 1, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma edad (±1 año)", "misma comunidad"]
+    },
+    {
+      "id": "mx-03-hdz", "hoy": 2026,
+      "a": {"nombre": "Josefina", "apellidoPaterno": "Hdz", "apellidoMaterno": "Torres", "edad": 52, "comunidad": "Papantla"},
+      "b": {"nombre": "Josefina", "apellidoPaterno": "Hernández", "apellidoMaterno": "Torres", "nacimiento": "1974-05-10", "comunidad": "Papantla"},
+      "puntaje": 1, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma edad (±1 año)", "misma comunidad"]
+    },
+    {
+      "id": "mx-04-mtz-glz", "hoy": 2026,
+      "a": {"nombre": "Ana", "apellidoPaterno": "Mtz", "apellidoMaterno": "Glz", "nacimiento": "1982-02-20"},
+      "b": {"nombre": "Ana", "apellidoPaterno": "Martínez", "apellidoMaterno": "González", "nacimiento": "1982-02-20"},
+      "puntaje": 1, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma fecha de nacimiento"]
+    },
+    {
+      "id": "mx-05-b-v-en-apellido", "hoy": 2026,
+      "a": {"nombre": "Silvia", "apellidoPaterno": "Bázquez", "apellidoMaterno": "Mora", "edad": 60, "comunidad": "Zongolica"},
+      "b": {"nombre": "Silvia", "apellidoPaterno": "Vázquez", "apellidoMaterno": "Mora", "edad": 61, "comunidad": "Zongolica"},
+      "puntaje": 1, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma edad (±1 año)", "misma comunidad"]
+    },
+    {
+      "id": "mx-06-b-v-en-nombre", "hoy": 2026,
+      "a": {"nombre": "Bibiana", "apellidoPaterno": "Ortega", "apellidoMaterno": "Salas", "nacimiento": "1988-09-09"},
+      "b": {"nombre": "Viviana", "apellidoPaterno": "Ortega", "apellidoMaterno": "Salas", "nacimiento": "1988-09-09"},
+      "puntaje": 1, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma fecha de nacimiento"]
+    },
+    {
+      "id": "mx-07-s-z", "hoy": 2026,
+      "a": {"nombre": "Beatris", "apellidoPaterno": "Sanches", "apellidoMaterno": "Ríos", "edad": 39, "comunidad": "Papantla"},
+      "b": {"nombre": "Beatriz", "apellidoPaterno": "Sánchez", "apellidoMaterno": "Ríos", "nacimiento": "1987-01-15", "comunidad": "Papantla"},
+      "puntaje": 1, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma edad (±1 año)", "misma comunidad"]
+    },
+    {
+      "id": "mx-08-s-z-c-sin-materno", "hoy": 2026,
+      "a": {"nombre": "Sesilia", "apellidoPaterno": "Gonsales", "edad": 44},
+      "b": {"nombre": "Cecilia", "apellidoPaterno": "González", "edad": 45},
+      "puntaje": 0.95, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma edad (±1 año)"]
+    },
+    {
+      "id": "mx-09-una-sin-materno", "hoy": 2026,
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "edad": 40, "comunidad": "Tuxpan"},
+      "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "nacimiento": "1986-08-01", "comunidad": "Tuxpan"},
+      "puntaje": 1, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma edad (±1 año)", "misma comunidad"]
+    },
+    {
+      "id": "mx-10-madre-e-hija-con-apodo", "hoy": 2026,
+      "a": {"nombre": "Guadalupe", "apellidoPaterno": "Martínez", "apellidoMaterno": "Soto", "nacimiento": "1960-04-12", "comunidad": "Zongolica"},
+      "b": {"nombre": "Lupita", "apellidoPaterno": "Mtz", "apellidoMaterno": "Soto", "nacimiento": "1985-09-30", "comunidad": "Zongolica"},
+      "puntaje": 0.75, "posible": false,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma comunidad"]
+    },
+    {
+      "id": "acentos-compuestos-y-sueltos", "hoy": 2026,
+      "a": {"nombre": "María José", "apellidoPaterno": "Núñez", "apellidoMaterno": "Peña", "nacimiento": "1980-05-05"},
+      "b": {"nombre": "Mari\u0301a Jose\u0301", "apellidoPaterno": "Nu\u0301n\u0303ez", "apellidoMaterno": "Pen\u0303a", "nacimiento": "1980-05-05"},
+      "puntaje": 1, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma fecha de nacimiento"]
+    },
+    {
+      "id": "mayusculas-sin-acentos", "hoy": 2026,
+      "a": {"nombre": "MARIA JOSE", "apellidoPaterno": "NUNEZ", "apellidoMaterno": "PENA", "nacimiento": "1980-05-05"},
+      "b": {"nombre": "María José", "apellidoPaterno": "Núñez", "apellidoMaterno": "Peña", "nacimiento": "1980-05-05"},
+      "puntaje": 1, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma fecha de nacimiento"]
+    },
+    {
+      "id": "ma-con-ordinal", "hoy": 2026,
+      "a": {"nombre": "Mª Carmen", "apellidoPaterno": "Ruiz", "apellidoMaterno": "Gómez", "nacimiento": "1970-11-05"},
+      "b": {"nombre": "María Carmen", "apellidoPaterno": "Ruiz", "apellidoMaterno": "Gómez", "nacimiento": "1970-11-05"},
+      "puntaje": 0.93875, "posible": true,
+      "razones": ["apellido paterno parecido", "misma fecha de nacimiento"]
+    },
+    {
+      "id": "espacios-de-mas", "hoy": 2026,
+      "a": {"nombre": "  Rosa\u00a0  Elena ", "apellidoPaterno": " De la  Cruz", "apellidoMaterno": "del Río", "nacimiento": "1975-03-03"},
+      "b": {"nombre": "Rosa Elena", "apellidoPaterno": "Cruz", "apellidoMaterno": "Río", "nacimiento": "1975-03-03"},
+      "puntaje": 1, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma fecha de nacimiento"]
+    },
+    {
+      "id": "segundo-nombre-omitido", "hoy": 2026,
+      "a": {"nombre": "Rosa Elena", "apellidoPaterno": "Ruiz", "apellidoMaterno": "Gómez", "nacimiento": "1975-03-03", "comunidad": "Tuxpan"},
+      "b": {"nombre": "Rosa", "apellidoPaterno": "Ruiz", "apellidoMaterno": "Gómez", "nacimiento": "1975-03-03", "comunidad": "Tuxpan"},
+      "puntaje": 1, "posible": true,
+      "razones": ["apellido paterno parecido", "misma fecha de nacimiento", "misma comunidad"]
+    },
+    {
+      "id": "apellidos-invertidos", "hoy": 2026,
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "nacimiento": "1986-08-01", "comunidad": "Tuxpan"},
+      "b": {"nombre": "Leticia", "apellidoPaterno": "Ortiz", "apellidoMaterno": "Ramírez", "nacimiento": "1986-08-01", "comunidad": "Tuxpan"},
+      "puntaje": 0.8880952380952382, "posible": true,
+      "razones": ["nombre parecido", "misma fecha de nacimiento", "misma comunidad"]
+    },
+    {
+      "id": "apellidos-invertidos-sin-fecha", "hoy": 2026,
+      "a": {"nombre": "Elena", "apellidoPaterno": "Cruz", "apellidoMaterno": "Hernández", "edad": 40},
+      "b": {"nombre": "Elena", "apellidoPaterno": "Hernández", "apellidoMaterno": "Cruz", "edad": 40},
+      "puntaje": 0.6791666666666666, "posible": false,
+      "razones": ["nombre parecido", "misma edad (±1 año)"],
+      "defecto": "Con los apellidos volteados y sin fecha de nacimiento no llega al umbral."
+    },
+    {
+      "id": "ninguna-con-materno", "hoy": 2026,
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "nacimiento": "1986-08-01", "comunidad": "Tuxpan"},
+      "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "nacimiento": "1986-08-01", "comunidad": "Tuxpan"},
+      "puntaje": 1, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma fecha de nacimiento", "misma comunidad"]
+    },
+    {
+      "id": "materno-vacio-es-como-no-tenerlo", "hoy": 2026,
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "", "edad": 40, "comunidad": "Tuxpan"},
+      "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 40, "comunidad": "Tuxpan"},
+      "puntaje": 1, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma edad (±1 año)", "misma comunidad"]
+    },
+    {
+      "id": "hermanas", "hoy": 2026,
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 40, "comunidad": "Tuxpan"},
+      "b": {"nombre": "Patricia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 43, "comunidad": "Tuxpan"},
+      "puntaje": 0.6729166666666666, "posible": false,
+      "razones": ["apellido paterno parecido", "misma comunidad"]
+    },
+    {
+      "id": "solo-el-nombre-sin-edad", "hoy": 2026,
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz"},
+      "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz"},
+      "puntaje": 0.85, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido"]
+    },
+    {
+      "id": "edad-a-un-anio-del-nacimiento", "hoy": 2026,
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 41},
+      "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "nacimiento": "1986-08-01"},
+      "puntaje": 0.95, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma edad (±1 año)"]
+    },
+    {
+      "id": "edad-a-dos-anios-del-nacimiento", "hoy": 2026,
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 42},
+      "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "nacimiento": "1986-08-01"},
+      "puntaje": 0.7, "posible": false,
+      "razones": ["nombre parecido", "apellido paterno parecido"]
+    },
+    {
+      "id": "nacimiento-manda-sobre-edad", "hoy": 2026,
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "nacimiento": "1986-08-01", "edad": 70},
+      "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 40},
+      "puntaje": 0.95, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma edad (±1 año)"]
+    },
+    {
+      "id": "recien-nacida-edad-cero", "hoy": 2026,
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 0},
+      "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "nacimiento": "2026-01-01"},
+      "puntaje": 0.95, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma edad (±1 año)"]
+    },
+    {
+      "id": "fecha-que-no-es-iso", "hoy": 2026,
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "nacimiento": "01/08/1986"},
+      "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 40},
+      "puntaje": 0.85, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido"]
+    },
+    {
+      "id": "nacimiento-en-ceros", "hoy": 2026,
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "nacimiento": "0000-00-00"},
+      "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 40},
+      "puntaje": 0.85, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido"]
+    },
+    {
+      "id": "comunidad-con-acento-y-particula", "hoy": 2026,
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 40, "comunidad": "Poza Rica de Hidalgo"},
+      "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 40, "comunidad": "POZA RÍCA HIDALGO"},
+      "puntaje": 1, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma edad (±1 año)", "misma comunidad"]
+    },
+    {
+      "id": "nombre-que-queda-vacio", "hoy": 2026,
+      "a": {"nombre": "Nena", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 40},
+      "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 40},
+      "puntaje": 0.6, "posible": false,
+      "razones": ["apellido paterno parecido", "misma edad (±1 año)"]
+    },
+    {
+      "id": "edad-el-dia-del-alta", "hoy": 2024,
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 47, "comunidad": "Tuxpan"},
+      "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "nacimiento": "1977-08-01", "comunidad": "Tuxpan"},
+      "puntaje": 1, "posible": true,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma edad (±1 año)", "misma comunidad"]
+    },
+    {
+      "id": "edad-dos-anios-despues-del-alta", "hoy": 2026,
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 47, "comunidad": "Tuxpan"},
+      "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "nacimiento": "1977-08-01", "comunidad": "Tuxpan"},
+      "puntaje": 0.75, "posible": false,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma comunidad"],
+      "defecto": "La edad se guarda sin la fecha en que se tomó: el año de nacimiento se recorre cada año y la paciente deja de coincidir consigo misma."
+    },
+    {
+      "id": "edad-contra-edad-dos-anios-despues", "hoy": 2026,
+      "a": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 47, "comunidad": "Tuxpan"},
+      "b": {"nombre": "Leticia", "apellidoPaterno": "Ramírez", "apellidoMaterno": "Ortiz", "edad": 49, "comunidad": "Tuxpan"},
+      "puntaje": 0.75, "posible": false,
+      "razones": ["nombre parecido", "apellido paterno parecido", "misma comunidad"],
+      "defecto": "El mismo defecto con dos edades: 47 dichos en 2024 y 49 dichos en 2026 son la misma señora."
+    }
+  ]
+}
