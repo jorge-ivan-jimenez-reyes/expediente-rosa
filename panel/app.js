@@ -1492,7 +1492,7 @@
   }
 
   // ---------- 6. Asistente ----------
-  // Las cifras las calcula la API; el modelo de Apple, en la Mac donde corre la API, solo redacta.
+  // Las cifras las calcula la API. El modelo de Apple viene apagado; encendido, solo redacta.
   const SUGERIDAS = [
     '¿Cuántas mujeres de San Martín Peras tienen un BI-RADS 4 sin atender?',
     'Resume la jornada de hoy',
@@ -1542,7 +1542,7 @@
 
     vista.append(
       h('div', { class: 'encabezado' },
-        h('div', {}, h('h1', {}, 'Asistente'), h('p', { class: 'meta' }, 'Las cifras salen de la base. El modelo de Apple las redacta en esta Mac, sin nube.')),
+        h('div', {}, h('h1', {}, 'Asistente'), h('p', { class: 'meta' }, 'Las cifras salen de la base y las calcula la API, sin nube.')),
         h('div', { class: 'derecha' }, h('label', { class: 'campo' }, h('span', {}, 'Comunidad'), sel))),
       h('section', { class: 'panel asistente' + (avatar ? ' con-avatar' : '') }, avatar, form),
       lista);

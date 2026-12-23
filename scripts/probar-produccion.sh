@@ -42,6 +42,16 @@ alta() { printf '{"dispositivo":"prueba","eventos":[{"llave":"%s","tipo":"alta",
 igual "guarda un alta" "$(codigo -X POST "${CON[@]}" -d "$(alta llave-de-prueba-1 "$PID")" "$URL/sync")" 200
 [[ "$(valkey HGET "paciente:$PID" consentimiento)" == enc:v1:* ]] && ok "el consentimiento queda cifrado" || falla "el consentimiento quedó en claro"
 
+# Unir corre con la cuenta de permisos recortados: aquí se ve si le falta alguno.
+PID2=7f1a1c52-3c0e-4a55-9d0b-0a6f5b1f0002
+igual "guarda otra alta" "$(codigo -X POST "${CON[@]}" -d "$(alta llave-de-prueba-2 "$PID2")" "$URL/sync")" 200
+JEFA=$(dc exec -T api node dist/usuario.js alta jefa coordinacion "Coordinación de prueba" | sed 's/.*vez: //' | tr -d '\r')
+TJ=$(curl -s -X POST -H 'content-type: application/json' -d "{\"usuario\":\"jefa\",\"contrasena\":\"$JEFA\"}" "$URL/sesion" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+unir() { codigo -X POST -H "authorization: Bearer $TJ" -H 'content-type: application/json' -d "{\"a\":\"$1\",\"b\":\"$2\",\"decision\":\"unir\"}" "$URL/duplicados/resolver"; }
+igual "enfermería no puede unir" "$(codigo -X POST "${CON[@]}" -d "{\"a\":\"$PID\",\"b\":\"$PID2\",\"decision\":\"unir\"}" "$URL/duplicados/resolver")" 403
+igual "coordinación une dos fichas" "$(unir "$PID" "$PID2")" 200
+igual "la unida apunta a la que quedó" "$(valkey HGET "paciente:$PID2" fusionadaEn | tr -d '\r')" "$PID"
+
 entra() { codigo -X POST -H 'content-type: application/json' -H "x-forwarded-for: $1" -d "{\"usuario\":\"prueba\",\"contrasena\":\"$2\"}" "$URL/sesion"; }
 for _ in $(seq 1 10); do entra 203.0.113.9 equivocada >/dev/null; done
 igual "tras 10 fallos, ese origen se frena" "$(entra 203.0.113.9 equivocada)" 429
