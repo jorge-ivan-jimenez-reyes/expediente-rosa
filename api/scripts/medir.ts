@@ -18,7 +18,7 @@ import { cpus, loadavg, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Valkey from 'iovalkey';
-import { contenedorDe, crearCuentas, docker, dormir, esperar, exigirDePrueba, opcion, Telefono, type Contenedor, type Credenciales, type Ev } from './banco';
+import { contenedorDe, crearCuentas, docker, dormir, esperar, exigirDePrueba, opcion, Telefono, vistoEnLista, type Contenedor, type Credenciales, type Ev } from './banco';
 import { fabrica } from './generar';
 
 const AQUI = dirname(fileURLToPath(import.meta.url)), API_DIR = resolve(AQUI, '..');
@@ -143,10 +143,10 @@ async function medir(db: Valkey, valkey: Contenedor, clave: string, carpeta: str
       fija('GET /seguimiento (enfermería)', 'enfermeria', 'GET', '/seguimiento'),
       fija('GET /seguimiento (médico)', 'medico', 'GET', '/seguimiento'),
       fija('GET /seguimiento/incompletos', 'medico', 'GET', '/seguimiento/incompletos'),
-      una('POST /seguimiento/:id/atendido', as, (x) => ['medico', 'POST', `/seguimiento/${x.estudioId}/atendido`, { pacienteId: x.paciente.id, fechaLimite: x.fechaLimite }]),
+      una('POST /seguimiento/:id/atendido', as, (x) => ['medico', 'POST', `/seguimiento/${x.estudioId}/atendido`, vistoEnLista(x)]),
       fija('GET /patologia', 'patologia', 'GET', '/patologia'),
       una('POST /estudios/:id/interpretacion', ls, (x) => ['patologia', 'POST', `/estudios/${x}/interpretacion`, { resultado: 'normal', clasificacion: 'Negativa' }]),
-      una('POST /estudios/:id/avisado', vs, (x) => ['enfermeria', 'POST', `/estudios/${x.estudioId}/avisado`, {}]),
+      una('POST /estudios/:id/avisado', vs, (x) => ['enfermeria', 'POST', `/estudios/${x.estudioId}/avisado`, { pacienteId: x.paciente.id }]),
       fija('GET /resumen', 'coordinacion', 'GET', '/resumen'),
       fija('GET /resumen?comunidad', 'coordinacion', 'GET', `/resumen?comunidad=${media}`),
       fija('GET /estadisticas', 'coordinacion', 'GET', '/estadisticas'),

@@ -218,7 +218,11 @@ El primer arranque con esa base contesta de inmediato y tardó 90 s en terminar 
 
 **El asistente** puede tumbar la API: lee a todas las pacientes y toda la bitácora del día. Se cayó con 256 MB para JavaScript y la bitácora de tres años fechada el mismo día, que es su peor caso y no el normal. El generador ahora reparte la bitácora en los tres años; el peor caso se reproduce con `pnpm carga:generar --bitacora-hoy`. La medición completa prueba los dos.
 
-@@DESASTRES@@
+**Lo que se pierde.** Todo esto se probó con 2,000 pacientes y con `everysec`, no con la base llena ni con el `always` de producción. Se comparó el contenido completo de cada ficha antes y después: resultado, clasificación, nota, visitas, firmas, seguimiento, índices, decisión y bitácora.
+
+- **Caídas.** Con tres muertes de la API y tres de Valkey, más respuestas cortadas a la mitad, una corrida terminó sin diferencias. Fue una sola y con una versión de la prueba anterior a la que está en el repo. En otra faltaron renglones de la bitácora de eventos ya confirmados. **Esa corrida no vale como medición:** era sobre una API descompuesta a propósito para ver si la prueba lo notaba. Pero lo descompuesto era la unión, no las altas, así que falta repetirla con la API buena y la misma semilla (21) antes de descartar una pérdida real. Una causa posible, sin comprobar: con `everysec`, Valkey puede contestar antes de escribir si el disco va lento. `always` escribe antes de contestar y es lo que usa producción: no lo cambies.
+- **Memoria agotada a mitad de un lote.** Lo que ya entró se queda. Con `protocolo: 1` la API contesta 200 y dice evento por evento cuáles se aplicaron y cuáles se rechazaron, y el teléfono conserva esos. Sin `protocolo` contesta 500 aunque una parte ya se haya guardado; al reenviar el lote cuenta como repetida. En los dos casos no quedó ningún evento a medias, se pudo seguir leyendo y al haber lugar todo entró una vez.
+- **Respaldo restaurado.** Un teléfono simulado notó solo el cambio de época y volvió a mandar lo de los últimos siete días. **No vuelve** lo que se confirmó hace más de siete días, ni lo que coordinación decidió en el panel después del respaldo, como una unión: esas decisiones no están en ningún teléfono.
 
 **Cuándo ya no basta:** la memoria pasa del 75% de `maxmemory`, un script pasa de 50 ms en `SLOWLOG`, o el resumen tarda más de lo que coordinación acepta esperar.
 
@@ -231,13 +235,15 @@ El primer arranque con esa base contesta de inmediato y tardó 90 s en terminar 
 - Las apps de iPhone y Android recuperándose de un respaldo: se probó con un teléfono simulado que cumple el contrato.
 - La máquina de AWS.
 
-Un solo comando, desde `api/`, mide los tres primeros puntos de esa lista: genera la base, la mide sola y con 20 teléfonos con la API en 512 MB y en 1 GB, la tumba, deja un resumen y borra sus contenedores. Usa un Valkey propio y no descarga imágenes:
+Un solo comando, desde `api/`, está hecho para medir los tres primeros puntos de esa lista: genera la base, la mide sola y con 20 teléfonos con la API en 512 MB y en 1 GB, la tumba, deja un resumen y borra sus contenedores. Usa un Valkey propio y no descarga imágenes:
 
 ```bash
 pnpm carga:completa
 ```
 
-@@PIDE@@ Con `--pacientes 2000 --memorias 512 --segundos 2 --caidas 4` es un ensayo de unos minutos. Sale con error si algo no cuadra, y `resumen.md` dice qué.
+**Todavía no se ha corrido completo, ni en chico.** Tampoco `carga:medir` ni `carga:memoria` en su versión nueva: Docker dejó de contestar antes de probarlos. Haz primero el ensayo chico.
+
+Antes de empezar revisa que haya disco (calcula 4 GB libres para 60,000 pacientes; es una estimación) y espera a que la máquina se desocupe. Calcula entre 45 y 90 minutos, también sin medir. Con `--pacientes 2000 --memorias 512 --segundos 2 --caidas 4` es el ensayo chico. Sale con error si algo no cuadra, y `resumen.md` dice qué.
 
 Por partes, en una base vacía. `carga:generar` se niega si la base tiene cualquier cosa, y los demás si no la creó él; las contraseñas y la llave son nuevas en cada corrida:
 

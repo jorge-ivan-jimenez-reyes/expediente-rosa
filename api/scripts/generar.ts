@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Valkey from 'iovalkey';
-import { apartarVacia, CUENTAS, crearCuentas, exigirDePrueba, MARCA, opcion, type Ev, type Marca } from './banco';
+import { apartarVacia, CUENTAS, crearCuentas, exigirDePrueba, MARCA, opcion, vistoEnLista, type Ev, type Marca } from './banco';
 
 /** mulberry32: la misma semilla da los mismos datos. */
 export function azar(semilla: number) {
@@ -235,11 +235,11 @@ export async function generar(o: { url: string; pacientes?: number; semilla?: nu
 
   // Lo de hace más de un mes ya se avisó o se atendió; de cada cien, dos se quedaron olvidados.
   const viejo = new Date(f.FIN - 30 * 864e5).toISOString().slice(0, 10);
-  const viejos = eventos.filter((e) => e.tipo === 'estudio' && e.estudio.fecha < viejo && f.r() < 0.98).map((e) => e.estudio.id as string);
-  await enParalelo(48, viejos, (id) => api.hacer('enfermeria', `/estudios/${id}/avisado`, {}));
-  // Se atiende como en el panel: con la paciente y el plazo que se vieron en la lista.
-  const enLista = new Map((await api.hacer('medico', '/seguimiento') as any[]).map((x) => [x.estudioId as string, { pacienteId: x.paciente.id, fechaLimite: x.fechaLimite }]));
-  const porAtender = viejos.filter((id) => enLista.has(id));
+  const viejos = eventos.filter((e) => e.tipo === 'estudio' && e.estudio.fecha < viejo && f.r() < 0.98).map((e) => ({ id: e.estudio.id as string, pacienteId: e.estudio.pacienteId as string }));
+  await enParalelo(48, viejos, ({ id, pacienteId }) => api.hacer('enfermeria', `/estudios/${id}/avisado`, { pacienteId }));
+  // Se atiende como en el panel: con lo que se vio en la lista.
+  const enLista = new Map((await api.hacer('medico', '/seguimiento') as any[]).map((x) => [x.estudioId as string, vistoEnLista(x)]));
+  const porAtender = viejos.map((e) => e.id).filter((id) => enLista.has(id));
   await enParalelo(48, porAtender, (id) => api.hacer('medico', `/seguimiento/${id}/atendido`, enLista.get(id)));
   paso(`${viejos.length} estudios avisados y ${porAtender.length} atendidos`);
 

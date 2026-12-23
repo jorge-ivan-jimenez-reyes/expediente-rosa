@@ -41,9 +41,10 @@ async function paso(nombre: string, archivo: string, script: string, args: strin
 const json = (archivo: string) => { try { const t = readFileSync(join(SALIDA, archivo), 'utf8'); return JSON.parse(t.slice(t.search(/^\{$/m), t.search(/^\}$/m) + 1)); } catch { return null; } };
 const leer = (archivo: string) => { try { return JSON.parse(readFileSync(join(SALIDA, archivo), 'utf8')); } catch { return null; } };
 
-let id = '', puertoApi = 0;
+let id = '', creado = false, puertoApi = 0;
 function limpiar() {
   actual?.kill('SIGTERM');
+  if (!creado) return; // no alcanzó a crear nada
   // Los que ayudan (la API y la copia restaurada) llevan el nombre de este. Un paso que se cortó pudo dejarlos.
   for (const x of docker('ps', '-aq', '--no-trunc', '--filter', `name=^/${NOMBRE}(-api|-restaurada-.*)?$`).split('\n').filter(Boolean)) docker('rm', '-f', '-v', x);
   id = '';
@@ -91,6 +92,7 @@ try {
   if (existsSync(join(SALIDA, 'resumen.md'))) throw new Error(`${SALIDA} ya tiene una medición: usa otra carpeta`);
   const puerto = await puertoLibre(), url = `redis://127.0.0.1:${puerto}`;
   puertoApi = await puertoLibre();
+  creado = true; // antes de crearlo: si Docker contesta tarde, el contenedor pudo quedar
   id = docker('run', '-d', '--pull', 'never', '--name', NOMBRE, '--memory', `${MEMORIA_VALKEY}m`, '--memory-swap', `${MEMORIA_VALKEY}m`, '-p', `127.0.0.1:${puerto}:6379`, imagenValkey,
     'valkey-server', '--appendonly', 'yes', '--appendfsync', opcion('appendfsync') ?? 'always', '--maxmemory', `${MAXMEMORY}mb`, '--maxmemory-policy', 'noeviction', '--repl-diskless-sync-delay', '0');
   await esperar('Valkey no arrancó', async () => { const db = new Valkey(url, { retryStrategy: () => null, lazyConnect: true }); db.on('error', () => {}); try { await db.connect(); return await db.ping() === 'PONG'; } finally { db.disconnect(); } });

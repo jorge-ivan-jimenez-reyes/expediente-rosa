@@ -49,7 +49,11 @@ export async function crearCuentas(db: Valkey): Promise<Credenciales> {
 }
 
 // --- Docker -------------------------------------------------------------------
-export const docker = (...a: string[]) => execFileSync('docker', a, { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+/** Lo que hay que mandar para atender: lo que enseñó la lista. Lo que ella no trae no se manda. */
+export const vistoEnLista = (x: any) => ({ pacienteId: x.paciente.id as string, fechaLimite: x.fechaLimite as string, resultado: x.resultado as string | undefined, interpretadoEn: x.interpretadoEn as string | undefined });
+
+/** Con tope: si Docker se congela (pasa cuando se llena el disco), la prueba falla en vez de quedarse colgada. */
+export const docker = (...a: string[]) => execFileSync('docker', a, { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'], timeout: 180_000, killSignal: 'SIGKILL' }).trim();
 export const dato = (info: string, campo: string) => new RegExp(`^${campo}:(.*?)\\r?$`, 'm').exec(info)?.[1];
 export type Contenedor = { id: string; nombre: string; imagen: string; red: string; ip: string; puerto: string };
 /**
