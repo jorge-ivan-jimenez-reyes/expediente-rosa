@@ -42,6 +42,15 @@ alta() { printf '{"dispositivo":"prueba","eventos":[{"llave":"%s","tipo":"alta",
 igual "guarda un alta" "$(codigo -X POST "${CON[@]}" -d "$(alta llave-de-prueba-1 "$PID")" "$URL/sync")" 200
 [[ "$(valkey HGET "paciente:$PID" consentimiento)" == enc:v1:* ]] && ok "el consentimiento queda cifrado" || falla "el consentimiento quedó en claro"
 
+entra() { codigo -X POST -H 'content-type: application/json' -H "x-forwarded-for: $1" -d "{\"usuario\":\"prueba\",\"contrasena\":\"$2\"}" "$URL/sesion"; }
+for _ in $(seq 1 10); do entra 203.0.113.9 equivocada >/dev/null; done
+igual "tras 10 fallos, ese origen se frena" "$(entra 203.0.113.9 equivocada)" 429
+igual "la titular entra desde otro origen" "$(entra 198.51.100.7 "$CLAVE")" 200
+dc exec -T api node dist/usuario.js cerrar-sesiones prueba >/dev/null
+igual "cerrar sesiones revoca el token" "$(codigo "${CON[@]}" "$URL/pacientes")" 401
+TOKEN=$(curl -s -X POST -H 'content-type: application/json' -H 'x-forwarded-for: 198.51.100.7' -d "{\"usuario\":\"prueba\",\"contrasena\":\"$CLAVE\"}" "$URL/sesion" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+CON=(-H "authorization: Bearer $TOKEN" -H 'content-type: application/json')
+
 echo "Caídas"
 docker kill "$(dc ps -q valkey)" >/dev/null; dc up -d --wait --wait-timeout 60 >/dev/null 2>&1; esperar
 igual "lo confirmado sigue tras matar Valkey" "$(codigo "${CON[@]}" "$URL/pacientes/$PID")" 200

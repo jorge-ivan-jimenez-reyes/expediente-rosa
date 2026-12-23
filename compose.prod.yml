@@ -37,6 +37,8 @@ services:
     environment:
       VALKEY_URL: redis://api:${VALKEY_CONTRASENA:?falta en .env}@valkey:6379
       CLAVE_DATOS: ${CLAVE_DATOS:?falta en .env}
+      # A la API solo se llega por el proxy: el límite de intentos cuenta la IP que él anota.
+      PROXY_CONFIANZA: "1"
     # Solo esta máquina: por aquí entra un proxy que ya exista en el servidor (nginx).
     ports: ["127.0.0.1:${PUERTO_API:-8787}:8787"]
     networks: [interna, salida]
