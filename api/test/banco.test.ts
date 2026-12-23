@@ -6,7 +6,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { apartarVacia, contenedorDe, crearCuentas, exigirDePrueba, Telefono, type Ev } from '../scripts/banco';
 import { alUnir, cambiosDeMas, diferencias, fotoBase, fotos } from '../scripts/clinico';
 
-const URL_PRUEBA = process.env.VALKEY_URL_TEST_BANCO ?? new URL('/8', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
+const URL_PRUEBA = process.env.VALKEY_URL_TEST_BANCO ?? new URL('/4', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
 const db = new Valkey(URL_PRUEBA);
 beforeEach(async () => { await db.flushdb(); });
 afterAll(async () => { await db.flushdb(); await db.quit(); });
