@@ -1,0 +1,125 @@
+{
+  "anioEstimado": [
+    {
+      "id": "nacimiento manda",
+      "paciente": {
+        "nacimiento": "1970-05-04",
+        "edad": 40,
+        "edadEn": "2026-01-01"
+      },
+      "hoy": "2026-12-20",
+      "esperado": 1970
+    },
+    {
+      "id": "edad fechada",
+      "paciente": {
+        "edad": 52,
+        "edadEn": "2026-12-20"
+      },
+      "hoy": "2026-12-20",
+      "esperado": 1974
+    },
+    {
+      "id": "la misma, comparada años después",
+      "paciente": {
+        "edad": 52,
+        "edadEn": "2026-12-20"
+      },
+      "hoy": "2029-03-01",
+      "esperado": 1974
+    },
+    {
+      "id": "sin datos",
+      "paciente": {},
+      "hoy": "2026-12-20",
+      "esperado": null
+    }
+  ],
+  "edadMostrada": [
+    {
+      "id": "un día antes de su cumpleaños",
+      "paciente": {
+        "nacimiento": "1970-05-04"
+      },
+      "hoy": "2026-05-03",
+      "esperado": 55
+    },
+    {
+      "id": "en su cumpleaños",
+      "paciente": {
+        "nacimiento": "1970-05-04"
+      },
+      "hoy": "2026-05-04",
+      "esperado": 56
+    },
+    {
+      "id": "el mismo día",
+      "paciente": {
+        "edad": 52,
+        "edadEn": "2026-12-20"
+      },
+      "hoy": "2026-12-20",
+      "esperado": 52
+    },
+    {
+      "id": "un día antes del año",
+      "paciente": {
+        "edad": 52,
+        "edadEn": "2026-12-20"
+      },
+      "hoy": "2027-12-19",
+      "esperado": 52
+    },
+    {
+      "id": "al año",
+      "paciente": {
+        "edad": 52,
+        "edadEn": "2026-12-20"
+      },
+      "hoy": "2027-12-20",
+      "esperado": 53
+    },
+    {
+      "id": "dos años y meses",
+      "paciente": {
+        "edad": 52,
+        "edadEn": "2026-12-20"
+      },
+      "hoy": "2029-03-01",
+      "esperado": 54
+    },
+    {
+      "id": "registrada un 29 de febrero",
+      "paciente": {
+        "edad": 40,
+        "edadEn": "2028-02-29"
+      },
+      "hoy": "2029-02-28",
+      "esperado": 40
+    },
+    {
+      "id": "registrada un 29 de febrero, el 1 de marzo",
+      "paciente": {
+        "edad": 40,
+        "edadEn": "2028-02-29"
+      },
+      "hoy": "2029-03-01",
+      "esperado": 41
+    },
+    {
+      "id": "reloj atrasado: nunca menos que la registrada",
+      "paciente": {
+        "edad": 52,
+        "edadEn": "2026-12-20"
+      },
+      "hoy": "2026-01-01",
+      "esperado": 52
+    },
+    {
+      "id": "sin datos",
+      "paciente": {},
+      "hoy": "2026-12-20",
+      "esperado": null
+    }
+  ]
+}

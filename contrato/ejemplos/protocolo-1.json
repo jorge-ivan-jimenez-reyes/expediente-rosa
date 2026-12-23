@@ -1,0 +1,307 @@
+{
+  "textoDeEjemplo": [
+    "Texto ficticio de prueba.",
+    "No es un consentimiento válido."
+  ],
+  "validos": [
+    {
+      "id": "alta-con-edad-fechada",
+      "evento": {
+        "tipo": "alta",
+        "llave": "l1",
+        "paciente": {
+          "id": "paciente-0001",
+          "folio": "F-0001",
+          "nombre": "Rosa",
+          "apellidoPaterno": "Ficticia",
+          "edad": 52,
+          "edadEn": "2026-12-20",
+          "comunidad": "Comunidad Ficticia",
+          "idExterno": "X-1",
+          "consentimiento": "2026-12-20T10:00:00Z",
+          "creadaPor": "Rocío",
+          "creada": "2026-12-20T10:00:00Z"
+        }
+      }
+    },
+    {
+      "id": "consentimiento",
+      "evento": {
+        "tipo": "consentimiento",
+        "llave": "l2",
+        "consentimiento": {
+          "id": "consentimiento-1",
+          "pacienteId": "paciente-0001",
+          "version": "demo-1",
+          "huellaTexto": "2627362354a9a4fd3d5032529f0aaaf122f073280f7483729bff3ffba745b749",
+          "aceptado": "2026-12-20T10:00:00Z",
+          "registradoPor": "Rocío",
+          "firma": {
+            "metodo": "dedo",
+            "trazos": [
+              [
+                [
+                  0.1,
+                  0.2
+                ],
+                [
+                  0.5,
+                  0.6
+                ]
+              ]
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "estudio",
+      "evento": {
+        "tipo": "estudio",
+        "llave": "l3",
+        "estudio": {
+          "id": "estudio-1",
+          "pacienteId": "paciente-0001",
+          "tipo": "mastografia",
+          "fecha": "2026-12-20",
+          "resultado": "normal",
+          "registradoPor": "Rocío"
+        }
+      }
+    },
+    {
+      "id": "correccion-de-edad",
+      "evento": {
+        "tipo": "actualizacion",
+        "llave": "l4",
+        "actualizacion": {
+          "pacienteId": "paciente-0001",
+          "campos": {
+            "edad": 53,
+            "edadEn": "2026-12-21"
+          },
+          "versionBase": 1,
+          "autor": "Rocío"
+        }
+      }
+    }
+  ],
+  "rechazados": [
+    {
+      "id": "idEira-ya-no",
+      "evento": {
+        "tipo": "alta",
+        "llave": "m1",
+        "paciente": {
+          "id": "paciente-0001",
+          "folio": "F-0001",
+          "nombre": "Rosa",
+          "apellidoPaterno": "Ficticia",
+          "edad": 52,
+          "edadEn": "2026-12-20",
+          "comunidad": "Comunidad Ficticia",
+          "consentimiento": "2026-12-20T10:00:00Z",
+          "creadaPor": "Rocío",
+          "creada": "2026-12-20T10:00:00Z",
+          "idEira": "X-1"
+        }
+      },
+      "motivo": "campo-desconocido:idEira"
+    },
+    {
+      "id": "firma-vacia",
+      "evento": {
+        "tipo": "consentimiento",
+        "llave": "m2",
+        "consentimiento": {
+          "id": "consentimiento-1",
+          "pacienteId": "paciente-0001",
+          "version": "demo-1",
+          "huellaTexto": "2627362354a9a4fd3d5032529f0aaaf122f073280f7483729bff3ffba745b749",
+          "aceptado": "2026-12-20T10:00:00Z",
+          "registradoPor": "Rocío",
+          "firma": {
+            "metodo": "dedo",
+            "trazos": []
+          }
+        }
+      },
+      "motivo": "dato-invalido:consentimiento.firma.trazos"
+    },
+    {
+      "id": "firma-de-un-punto",
+      "evento": {
+        "tipo": "consentimiento",
+        "llave": "m3",
+        "consentimiento": {
+          "id": "consentimiento-1",
+          "pacienteId": "paciente-0001",
+          "version": "demo-1",
+          "huellaTexto": "2627362354a9a4fd3d5032529f0aaaf122f073280f7483729bff3ffba745b749",
+          "aceptado": "2026-12-20T10:00:00Z",
+          "registradoPor": "Rocío",
+          "firma": {
+            "metodo": "dedo",
+            "trazos": [
+              [
+                [
+                  0.1,
+                  0.2
+                ]
+              ]
+            ]
+          }
+        }
+      },
+      "motivo": "dato-invalido:consentimiento.firma.trazos"
+    },
+    {
+      "id": "firma-fuera-del-cuadro",
+      "evento": {
+        "tipo": "consentimiento",
+        "llave": "m4",
+        "consentimiento": {
+          "id": "consentimiento-1",
+          "pacienteId": "paciente-0001",
+          "version": "demo-1",
+          "huellaTexto": "2627362354a9a4fd3d5032529f0aaaf122f073280f7483729bff3ffba745b749",
+          "aceptado": "2026-12-20T10:00:00Z",
+          "registradoPor": "Rocío",
+          "firma": {
+            "metodo": "dedo",
+            "trazos": [
+              [
+                [
+                  0.1,
+                  0.2
+                ],
+                [
+                  1.5,
+                  0.6
+                ]
+              ]
+            ]
+          }
+        }
+      },
+      "motivo": "dato-invalido:consentimiento.firma.trazos.0.1.0"
+    },
+    {
+      "id": "huella-que-no-es",
+      "evento": {
+        "tipo": "consentimiento",
+        "llave": "m5",
+        "consentimiento": {
+          "id": "consentimiento-1",
+          "pacienteId": "paciente-0001",
+          "version": "demo-1",
+          "huellaTexto": "abc",
+          "aceptado": "2026-12-20T10:00:00Z",
+          "registradoPor": "Rocío",
+          "firma": {
+            "metodo": "dedo",
+            "trazos": [
+              [
+                [
+                  0.1,
+                  0.2
+                ],
+                [
+                  0.5,
+                  0.6
+                ]
+              ]
+            ]
+          }
+        }
+      },
+      "motivo": "dato-invalido:consentimiento.huellaTexto"
+    },
+    {
+      "id": "edadEn-que-no-es-dia",
+      "evento": {
+        "tipo": "alta",
+        "llave": "m6",
+        "paciente": {
+          "id": "paciente-0001",
+          "folio": "F-0001",
+          "nombre": "Rosa",
+          "apellidoPaterno": "Ficticia",
+          "edad": 52,
+          "edadEn": "2026",
+          "comunidad": "Comunidad Ficticia",
+          "idExterno": "X-1",
+          "consentimiento": "2026-12-20T10:00:00Z",
+          "creadaPor": "Rocío",
+          "creada": "2026-12-20T10:00:00Z"
+        }
+      },
+      "motivo": "dato-invalido:paciente.edadEn"
+    },
+    {
+      "id": "campo-que-no-existe",
+      "evento": {
+        "tipo": "estudio",
+        "llave": "m7",
+        "estudio": {
+          "id": "estudio-1",
+          "pacienteId": "paciente-0001",
+          "tipo": "mastografia",
+          "fecha": "2026-12-20",
+          "resultado": "normal",
+          "registradoPor": "Rocío",
+          "lateralidad": "izquierda"
+        }
+      },
+      "motivo": "campo-desconocido:lateralidad"
+    }
+  ],
+  "respuestaSync": {
+    "protocolo": 1,
+    "epoca": "epoca-1",
+    "resultados": [
+      {
+        "llave": "l1",
+        "estado": "aplicado"
+      },
+      {
+        "llave": "l2",
+        "estado": "repetido",
+        "redirigidoA": "paciente-0002"
+      },
+      {
+        "llave": "l3",
+        "estado": "conflicto",
+        "conflictoId": "conflicto-1"
+      },
+      {
+        "llave": "l4",
+        "estado": "rechazado",
+        "motivo": "paciente-pendiente",
+        "reintentable": true
+      }
+    ],
+    "posiblesDuplicados": []
+  },
+  "decisiones": {
+    "epoca": "epoca-1",
+    "decisiones": [
+      {
+        "cursor": "1766500000000-0",
+        "tipo": "unir",
+        "a": "paciente-0001",
+        "b": "paciente-0002",
+        "cuando": "2025-12-23T14:26:40.000Z"
+      },
+      {
+        "cursor": "1766500001000-0",
+        "tipo": "separar",
+        "a": "paciente-0001",
+        "b": "paciente-0003",
+        "cuando": "2025-12-23T14:26:41.000Z"
+      }
+    ],
+    "cursor": "1766500001000-0",
+    "hayMas": false
+  }
+}

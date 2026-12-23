@@ -69,6 +69,85 @@ WhatsApp, entrega de resultados en PDF (reto 4), panel web y despliegue en la nu
 
 Orden: el 0 primero (15 min). Después 1, 2, 3 y 5 en paralelo. El 4 arranca con los modelos del 0 y conecta lo de los otros al final.
 
+## Contrato común de las plataformas
+
+Lo que servidor, iPhone, Android, PWA y panel tienen que cumplir igual. Completa el protocolo 1; donde contradiga a otra sección, vale esta. Ejemplos ejecutables: `contrato/ejemplos/protocolo-1.json` y `contrato/casos-edad.json`.
+
+### Reglas que no dependen de la plataforma
+
+- Nada capturado se pierde ni se pisa en silencio. Lo que choca se guarda completo y lo decide una persona.
+- Un evento sale de la cola solo con `aplicado`, `repetido` o `conflicto`. Con `rechazado` se queda y se ve en pantalla.
+- Lo que un rol no puede ver tampoco se guarda en su teléfono.
+- Si el servidor no manda `resultado`, la pantalla lo dice. No es «normal», ni «pendiente», ni «no hay».
+
+### Mismo id, otro contenido
+
+Un alta, estudio, visita o consentimiento con un `id` que ya existe y otro contenido, o una corrección con una `llave` ya usada y otro contenido, contesta `{ estado: 'conflicto', conflictoId }`. No contesta `repetido`. El reenvío de ese mismo contenido da el mismo `conflictoId`. Lo propuesto se guarda completo, con las notas y la firma cifradas.
+
+`GET /conflictos` agrega `tipo: 'correccion' | 'alta' | 'estudio' | 'visita' | 'consentimiento'` y los motivos `contenido-distinto` y `ficha-unida`. En `estudio`, `visita` y `consentimiento` vienen `propuesto` y `actual` completos, sin los trazos de la firma, y `campos: []`.
+
+| `tipo` | Aceptar | Rechazar |
+|---|---|---|
+| `correccion`, `alta` | Aplica los campos propuestos que se pueden corregir | No cambia nada |
+| `estudio`, `visita`, `consentimiento` | Lo agrega como otro registro, con id nuevo. Nunca reemplaza al que estaba | No cambia nada |
+
+Las dos dejan bitácora y conservan lo propuesto.
+
+### Correcciones sobre una ficha que se unió
+
+Si la ficha nombrada ya se unió, un campo se aplica en la viva solo si la viva tiene hoy el mismo valor que tenía la nombrada. Si alguno difiere, toda la corrección queda en conflicto con motivo `ficha-unida`.
+
+### Uniones y separaciones
+
+`GET /decisiones?desde=<cursor>&limite=500` (enfermería, médico y coordinación) → `{ epoca, decisiones: [{ cursor, tipo: 'unir' | 'separar', a, b, cuando }], cursor, hayMas }`, de la más vieja a la más nueva. Sin `desde`, desde el principio. En `unir` queda `a`. Solo trae ids. La decisión y su renglón en esta lista se escriben juntos o no se escriben. `cursor` es opaco; si la lista viene vacía, es el mismo `desde`.
+
+El cliente, en cada sincronización, pide desde su último cursor y aplica las que tocan fichas que tiene:
+
+- `unir`: `b` apunta a `a`; sus estudios, visitas y lo que siga en la cola se ven en `a`. Lo que está en la cola viaja con su id original: el servidor redirige. Si no tiene `a`, la pide con `GET /pacientes/:id`.
+- `separar`: el par deja de proponerse.
+- El cursor se guarda en la misma transacción que las decisiones aplicadas. Aplicar dos veces la misma no cambia nada.
+- Si una decisión tomada en el teléfono choca con la del servidor, vale la del servidor y se avisa a quien la tomó.
+
+Al unir, cada estudio, visita y consentimiento que se mueve guarda `fichaOriginal`, para que una unión equivocada se pueda deshacer.
+
+### Época
+
+`epoca` identifica a la base. Nace al azar y cambia al restaurar un respaldo. Viene en `POST /sync` con `protocolo: 1` y en `GET /decisiones`. Un respaldo restaurado no tiene lo que llegó después de hacerse, así que:
+
+- El teléfono conserva 7 días los eventos ya confirmados.
+- Si `epoca` cambia, vuelve a poner esos eventos en la cola, olvida su cursor y sus `ETag`, y baja todo de nuevo. El servidor contesta `repetido` a lo que sí tenía.
+- Mientras quede algo en la cola no borra ninguna ficha porque el servidor no la conozca.
+- Al salir de la cuenta los confirmados se borran con lo demás.
+
+### Consentimiento
+
+`GET /organizacion` trae `consentimiento: { version, titulo, parrafos: string[], ficticio }`, que es el vigente. El cliente lo guarda para usarlo sin señal y muestra ese texto, nunca uno propio. Con `ficticio: true` tiene que decir que es un texto de prueba.
+
+Evento nuevo, que va en la cola después de su alta:
+
+```json
+{"tipo":"consentimiento","llave":"<uuid>","consentimiento":{"id":"<uuid>","pacienteId":"<uuid>","version":"2026-12-a","huellaTexto":"<sha256 hex de los párrafos unidos con un salto de línea>","aceptado":"2026-12-23T10:05:00-06:00","registradoPor":"Rocío Hernández","firma":{"metodo":"dedo","trazos":[[[0.1,0.2],[0.5,0.6]]]}}}
+```
+
+- `metodo`: `dedo` | `lapiz` | `mouse`. `trazos`: hasta 200 trazos y 5,000 puntos en total; cada punto es `[x, y]` entre 0 y 1. Al menos un trazo tiene dos puntos.
+- El servidor cifra firma y versión. Si la versión o la huella no son de la organización, lo guarda igual con `textoDesconocido: true`.
+- `GET /pacientes` agrega `consentimientoVersion?` y `firmaGuardada: boolean`. `GET /pacientes/:id/consentimientos` (coordinación) trae todo y deja bitácora `consentimiento-consultado`.
+- El teléfono puede borrar su copia de la firma cuando el evento se confirma y pasan los 7 días.
+
+### Edad
+
+`edad` es la que tenía en `edadEn` (`AAAA-MM-DD`), y `edadEn` siempre acompaña a `edad`. El teléfono manda las dos. Si falta `edadEn`, el servidor pone el día de `creada` en un alta y el de hoy en una corrección.
+
+- Año estimado de nacimiento: el de `nacimiento` si lo hay; si no, `año(edadEn) − edad`. Con esto se comparan pacientes y se arman las llaves de bloque: no depende del día en que se compara.
+- Edad que se muestra: la cumplida hoy según `nacimiento`; si no lo hay, `edad` más los años completos desde `edadEn`.
+- En una búsqueda, `edad` es la de hoy.
+
+### Otros cambios
+
+- `idEira` se llama `idExterno`. `GET /organizacion` trae cómo le dice cada organización en `etiquetas.idExterno`. Sin `protocolo` todavía se acepta `idEira`; con `protocolo: 1`, no.
+- `GET /duplicados?limite=50&cursor=` → `{ pares, total, siguiente: string | null }`. Sin `limite`, 50. La cola puede cambiar entre páginas: un par no se repite, y uno nuevo puede no salir hasta volver a empezar.
+- `GET /organizacion` → `{ nombre, nombreLegal?, logo?, colores?: { primario, sobrePrimario }, estados[], etiquetas: { idExterno }, consentimiento, formulario: { municipio, entidadNacimiento, idExterno }, estudios[], reglas: { version, validadas } }`. Cada campo del formulario es `oculto`, `opcional` u `obligatorio`. `estudios` son los tipos que esa organización captura. `reglas.validadas` es `false` mientras un médico de la organización no las firme.
+
 ## Endpoints
 
 Todos bajo `/api`. Los nuevos (Carril C) solo agregan; los contratos de `sync`, `pacientes` y `duplicados` no cambiaron.
