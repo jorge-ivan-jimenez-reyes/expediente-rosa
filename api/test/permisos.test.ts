@@ -264,6 +264,16 @@ describe('lo que afirma un teléfono', () => {
     expect((await get(coord, '/api/seguimiento')).map((f: any) => f.estudioId)).toEqual([papel.id]);
   });
 
+  it('un papanicolaou anormal que subió enfermería no se queda callado: coordinación lo ve por confirmar hasta que patología lo lee', async () => {
+    const p = paciente(), hsil = estudio(p.id, { resultado: 'anormal', clasificacion: 'Bethesda: HSIL', registradoPor: 'Dr. Firmante' }), sano = estudio(p.id, { resultado: 'normal' });
+    await sync(enfermera, alta(p), est(hsil), est(sano));
+    const incompletos = async (como: Cliente) => (await get(como, '/api/seguimiento/incompletos')).map((f: any) => [f.estudioId, f.motivo]);
+    for (const como of [medico, coord]) expect(await incompletos(como)).toEqual([[hsil.id, 'por-confirmar']]);
+    expect((await patologa.request(`/api/estudios/${hsil.id}/interpretacion`, json({ resultado: 'anormal', clasificacion: 'HSIL' }))).status).toBe(200);
+    expect(await incompletos(coord)).toEqual([]);
+    expect((await get(coord, '/api/seguimiento')).map((f: any) => f.estudioId)).toEqual([hsil.id]);
+  });
+
   it('lo que un médico mandó como interpretado sin resultado no se pierde cuando patología lo interpreta', async () => {
     const p = paciente(), e = estudio(p.id, { etapa: 'interpretado', clasificacion: 'Bethesda: HSIL', conducta: 'referencia', nota: 'nota del teléfono' });
     await sync(medico, alta(p), est(e));

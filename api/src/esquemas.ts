@@ -69,3 +69,21 @@ export const Evento = z.discriminatedUnion('tipo', [
   z.object({ llave: z.string(), tipo: z.literal('actualizacion'), actualizacion: Actualizacion }),
 ]);
 export const Sync = z.object({ dispositivo: z.string(), eventos: z.array(Evento).max(500) });
+
+// Protocolo 1: cada evento se valida aparte, y un campo que no se conoce se rechaza en vez de perderse.
+export const PROTOCOLO = 1;
+export const SyncV1 = z.object({ protocolo: z.literal(PROTOCOLO), dispositivo: z.string(), eventos: z.array(z.unknown()).max(500) });
+export const EventoV1 = z.discriminatedUnion('tipo', [
+  z.strictObject({ llave: z.string().min(1), tipo: z.literal('alta'), paciente: Paciente.strict() }),
+  z.strictObject({ llave: z.string().min(1), tipo: z.literal('estudio'), estudio: Estudio.strict() }),
+  z.strictObject({ llave: z.string().min(1), tipo: z.literal('visita'), visita: Visita.strict() }),
+  z.strictObject({
+    llave: z.string().min(1), tipo: z.literal('actualizacion'),
+    actualizacion: Actualizacion.extend({ campos: Editables.strict().refine((o) => Object.values(o).some((v) => v !== undefined), 'campos vacío') }).strict(),
+  }),
+]);
+/** Qué estuvo mal, sin el valor: puede ser un dato de la paciente. */
+export function motivoDe(error: z.ZodError): string {
+  const [i] = error.issues;
+  return i?.code === 'unrecognized_keys' ? `campo-desconocido:${i.keys[0]}` : `dato-invalido:${i?.path.join('.') || 'evento'}`;
+}

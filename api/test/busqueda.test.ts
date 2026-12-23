@@ -51,4 +51,21 @@ describe.skipIf(!disponible)('buscar con valkey-search (KNN)', async () => {
     expect(r.resultados[0].distancia).toBeLessThan(0.05);
     expect(r.resultados[0].posible).toBe(true);
   });
+
+  it('si el índice se pierde o se rehace con la API viva, la sigue encontrando', async () => {
+    const p = alta({ nombre: 'Eulalia', apellidoPaterno: 'Zepeda', apellidoMaterno: 'Cano', edad: 52, comunidad: 'Naupan' });
+    await app.request('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dispositivo: 't', eventos: [p] }) });
+    const buscar = async () => {
+      const r = await app.request('/api/buscar?nombre=Eulalia&apellidoPaterno=Zepeda&edad=52');
+      expect(r.status).toBe(200);
+      return (await r.json() as any);
+    };
+    const encontrada = async () => (await buscar()).resultados.map((x: any) => x.paciente.id);
+    await vi.waitFor(async () => expect((await buscar()).motor).toBe('valkey-search'), { timeout: 10_000, interval: 100 });
+    await valkey.call('FT.DROPINDEX', 'idx:pacientes');
+    expect(await encontrada()).toContain(p.paciente.id); // sin índice
+    expect(await encontrada()).toContain(p.paciente.id); // rehaciéndose
+    await vi.waitFor(async () => expect((await buscar()).motor).toBe('valkey-search'), { timeout: 10_000, interval: 100 });
+    expect(await encontrada()).toContain(p.paciente.id);
+  });
 });

@@ -1,7 +1,7 @@
 // Pruebas de la API contra un Valkey real, en la DB 15 para no tocar los datos
 // de la demo (DB 0). Requiere `docker compose up valkey`.
 import ejemplo from '../../contrato/ejemplos/sync-respuesta.json';
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { comoRol } from './ayuda';
 
@@ -180,5 +180,115 @@ describe('contrato', () => {
   it('responde lo que dice el contrato', async () => {
     const { peticion, respuesta } = ejemplo;
     expect(await sync(peticion.eventos)).toEqual(respuesta);
+  });
+});
+
+// Protocolo 1: un resultado por evento. Un evento malo no detiene a los demás y el teléfono sabe
+// cuál fue y por qué. Sin `protocolo` se contesta como siempre.
+describe('protocolo 1', () => {
+  const paciente = (o: object = {}) => ({ id: randomUUID(), folio: 'P-1', nombre: 'Zoila', apellidoPaterno: 'Prueba' + randomUUID().slice(0, 4), edad: 50, comunidad: 'Atlixco', consentimiento: '2026-12-23', creadaPor: 'e', creada: '2026-12-23', ...o });
+  const alta = (p: object, o: object = {}) => ({ llave: randomUUID(), tipo: 'alta', paciente: p, ...o });
+  const est = (pacienteId: string, o: object = {}) => ({ llave: randomUUID(), tipo: 'estudio', estudio: { id: randomUUID(), pacienteId, tipo: 'mastografia', fecha: '2026-12-23', resultado: 'normal', registradoPor: 'm', ...o } });
+  const vis = (pacienteId: string) => ({ llave: randomUUID(), tipo: 'visita', visita: { id: randomUUID(), pacienteId, fecha: '2026-12-23', comunidad: 'Atlixco', registradaPor: 'e' } });
+  const act = (pacienteId: string, campos: object, versionBase = 1) => ({ llave: randomUUID(), tipo: 'actualizacion', actualizacion: { pacienteId, campos, versionBase, autor: 'e' } });
+  const mandar = (eventos: unknown[], protocolo: unknown = 1) => post('/api/sync', { protocolo, dispositivo: 'tel', eventos });
+  async function sync(...eventos: unknown[]) {
+    const r = await mandar(eventos);
+    expect(r.status).toBe(200);
+    return (await r.json()) as { protocolo: number; resultados: Record<string, any>[]; posiblesDuplicados: unknown[] };
+  }
+
+  it('contesta uno por evento, en orden, y reenviar dice repetido', async () => {
+    const p = paciente(), eventos = [alta(p), est(p.id), vis(p.id), act(p.id, { edad: 51 })];
+    const r = await sync(...eventos);
+    expect(r.protocolo).toBe(1);
+    expect(r.resultados).toEqual(eventos.map((e) => ({ llave: e.llave, estado: 'aplicado' })));
+    expect((await sync(...eventos)).resultados).toEqual(eventos.map((e) => ({ llave: e.llave, estado: 'repetido' })));
+  });
+
+  it('uno inválido se rechaza con su motivo, sin el dato, y los demás entran', async () => {
+    const p = paciente(), malo = alta(paciente({ edad: 470 }));
+    const r = await sync(malo, alta(p), { llave: 'x1', tipo: 'receta' }, est(p.id));
+    expect(r.resultados[0]).toEqual({ llave: malo.llave, estado: 'rechazado', motivo: 'dato-invalido:paciente.edad', reintentable: false });
+    expect(r.resultados.map((x) => x.estado)).toEqual(['rechazado', 'aplicado', 'rechazado', 'aplicado']);
+    expect(r.resultados[2]).toMatchObject({ llave: 'x1', motivo: 'dato-invalido:tipo' });
+    expect((await app.request(`/api/pacientes/${(malo.paciente as { id: string }).id}`)).status).toBe(404);
+  });
+
+  it.each([
+    ['en el estudio', (id: string) => est(id, { lateralidad: 'izquierda' }), 'lateralidad'],
+    ['en el evento', (id: string) => ({ ...est(id), urgente: true }), 'urgente'],
+    ['en una corrección', (id: string) => act(id, { edad: 51, telefono: '555' }), 'telefono'],
+  ])('un campo que el servidor no conoce %s se rechaza en vez de perderse', async (_, evento, campo) => {
+    const p = paciente(); await sync(alta(p));
+    expect((await sync(evento(p.id))).resultados).toMatchObject([{ estado: 'rechazado', motivo: `campo-desconocido:${campo}`, reintentable: false }]);
+    expect(await (await app.request(`/api/pacientes/${p.id}`)).json()).toMatchObject({ edad: 50, estudios: [] });
+  });
+
+  it('un evento sin llave o que no es un objeto no tumba el lote', async () => {
+    const p = paciente(), { llave: _, ...sinLlave } = est(p.id);
+    const r = await sync(alta(p), sinLlave, null);
+    expect(r.resultados.map((x) => [x.llave, x.estado])).toEqual([[expect.any(String), 'aplicado'], [null, 'rechazado'], [null, 'rechazado']]);
+  });
+
+  it('lo de una paciente que no ha llegado espera, y entra cuando llega su alta', async () => {
+    const p = paciente(), sueltos = [est(p.id), vis(p.id), act(p.id, { edad: 51 })];
+    expect((await sync(...sueltos)).resultados).toEqual(sueltos.map((e) => ({ llave: e.llave, estado: 'rechazado', motivo: 'paciente-pendiente', reintentable: true })));
+    expect((await get('/api/conflictos')).filter((x: any) => x.pacienteId === p.id)).toEqual([]);
+    expect((await sync(alta(p), ...sueltos)).resultados.map((x) => x.estado)).toEqual(['aplicado', 'aplicado', 'aplicado', 'aplicado']);
+  });
+
+  it('un choque trae su conflicto, y el mismo al reenviar', async () => {
+    const p = paciente(); await sync(alta(p), act(p.id, { edad: 51 }));
+    const choca = act(p.id, { edad: 60 });
+    const [r] = (await sync(choca)).resultados;
+    expect(r).toEqual({ llave: choca.llave, estado: 'conflicto', conflictoId: expect.any(String) });
+    expect((await sync(choca)).resultados).toEqual([r]);
+    expect((await get('/api/conflictos')).filter((x: any) => x.pacienteId === p.id).map((x: any) => x.id)).toEqual([r!.conflictoId]);
+  });
+
+  it('lo que va a una ficha unida dice a cuál llegó', async () => {
+    const a = paciente(), b = paciente(); await sync(alta(a), alta(b));
+    expect((await post('/api/duplicados/resolver', { a: a.id, b: b.id, decision: 'unir' })).status).toBe(200);
+    const e = est(b.id);
+    expect((await sync(e)).resultados).toEqual([{ llave: e.llave, estado: 'aplicado', redirigidoA: a.id }]);
+    expect((await sync(e)).resultados).toEqual([{ llave: e.llave, estado: 'repetido', redirigidoA: a.id }]);
+    const otraVez = alta(b);
+    expect((await sync(otraVez)).resultados).toEqual([{ llave: otraVez.llave, estado: 'repetido', redirigidoA: a.id }]);
+  });
+
+  it('si uno falla por dentro, los demás entran y ese se puede reintentar', async () => {
+    const errores = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const p = paciente(), q = paciente(), falla = est(p.id); await sync(alta(p));
+    // Una llave de otro tipo: el script comprueba antes de escribir y no deja nada a medias.
+    await valkey.set(`paciente:${p.id}:estudios`, 'no es una lista');
+    expect((await sync(falla, alta(q))).resultados).toEqual([
+      { llave: falla.llave, estado: 'rechazado', motivo: 'error-interno', reintentable: true }, { llave: expect.any(String), estado: 'aplicado' },
+    ]);
+    errores.mockRestore();
+    await valkey.del(`paciente:${p.id}:estudios`);
+    expect((await sync(falla)).resultados).toMatchObject([{ estado: 'aplicado' }]);
+  });
+
+  it('otro protocolo contesta 426 con lo que entiende, y no guarda nada', async () => {
+    const nadie = paciente();
+    for (const p of [2, 0, '1', null]) {
+      const r = await mandar([alta(nadie)], p);
+      expect(r.status).toBe(426);
+      expect(await r.json()).toMatchObject({ minimo: 1, maximo: 1 });
+    }
+    expect((await app.request(`/api/pacientes/${nadie.id}`)).status).toBe(404);
+  });
+
+  it('más de 500 eventos, o un cuerpo que no es un lote, sigue siendo 400', async () => {
+    expect((await mandar(Array.from({ length: 501 }, () => ({})))).status).toBe(400);
+    expect((await post('/api/sync', { protocolo: 1 })).status).toBe(400);
+  });
+
+  it('sin protocolo nada cambia para la app instalada', async () => {
+    const p = paciente(), lote = [alta(p), est(p.id, { lateralidad: 'izquierda' })];
+    const r = await post('/api/sync', { dispositivo: 'tel', eventos: lote });
+    expect(await r.json()).toEqual({ aplicados: 2, repetidos: 0, posiblesDuplicados: expect.any(Array), conflictos: [] });
+    expect((await post('/api/sync', { dispositivo: 'tel', eventos: [alta(paciente({ edad: 470 }))] })).status).toBe(400);
   });
 });

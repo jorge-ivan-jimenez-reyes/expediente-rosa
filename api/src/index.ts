@@ -13,7 +13,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { etag } from 'hono/etag';
 import { secureHeaders } from 'hono/secure-headers';
 import { problemasDeConfig } from './config';
-import { Sync, type Actualizacion, type CamposEditables, type Evento, type Paciente, type Visita } from './esquemas';
+import { EventoV1, motivoDe, PROTOCOLO, Sync, SyncV1, type Actualizacion, type CamposEditables, type Evento, type Paciente, type Visita } from './esquemas';
 import { ajustarEstudio, conEtapa, etapaDe, type TEstudio, type TEstudioGuardado, type TEtapa } from './estudio';
 import { estaPendiente, vista } from './vista';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
@@ -571,6 +571,8 @@ local llaveDistintas, llaveSeguimiento = ARGV[4], ARGV[5]
 if version(KEYS[1]) == 0 or version(KEYS[2]) == 0 then return 'no-existe' end
 if fusionada(KEYS[2]) == a then return 'repetida' end
 if fusionada(KEYS[1]) ~= '' or fusionada(KEYS[2]) ~= '' then return 'ya-unida' end
+-- Alguien ya dijo que son distintas y el par no volvió a la cola: es una decisión que llega tarde.
+if redis.call('SISMEMBER', KEYS[6], a) == 1 and not redis.call('ZSCORE', KEYS[5], ARGV[6]) then return 'distintas' end
 local function iguales(x, y)
   if #x ~= #y then return false end
   for i, v in ipairs(x) do if v ~= y[i] then return false end end
@@ -596,7 +598,7 @@ for _, x in ipairs(redis.call('SMEMBERS', KEYS[6])) do
 end
 esperar(KEYS[8], 'zset')
 for _, id in ipairs(leido.ids) do esperar(llaveSeguimiento .. id, 'hash') end
-revisar(6, #ARGV)
+revisar(7, #ARGV)
 
 -- De aquí en adelante solo se escribe.
 for _, par in ipairs(pares) do
@@ -611,7 +613,7 @@ for _, id in ipairs(leido.ids) do
   -- Solo si sigue pendiente: si ya se atendió, no se revive.
   if redis.call('ZSCORE', KEYS[8], id) then redis.call('HSET', llaveSeguimiento .. id, 'pacienteId', a) end
 end
-correr(6, #ARGV)
+correr(7, #ARGV)
 return 'unida'`;
 async function unir(a: string, b: string, autor: CamposBitacora) {
   const { estado } = await hastaQueQuede(async () => {
@@ -635,8 +637,8 @@ async function unir(a: string, b: string, autor: CamposBitacora) {
     return {
       estado: (await valkey.eval(
         SCRIPT_UNIR, 8, K.paciente(a), K.paciente(b), K.estudios(b), K.visitas(b), K.duplicados, K.distintas(b), K.distintas(a), K.seguimiento,
-        a, b, JSON.stringify(leido), K.distintas(''), K.segEstudio(''), ...aplanar(comandos),
-      )) as 'unida' | 'repetida' | 'no-existe' | 'ya-unida' | 'releer',
+        a, b, JSON.stringify(leido), K.distintas(''), K.segEstudio(''), K.par(a, b), ...aplanar(comandos),
+      )) as 'unida' | 'repetida' | 'no-existe' | 'ya-unida' | 'distintas' | 'releer',
     };
   });
   // Si la API cae antes de esto, lo completa repetir la unión o preparar() al arrancar.
@@ -648,17 +650,18 @@ async function unir(a: string, b: string, autor: CamposBitacora) {
 // de fichas que ya no están. Si ya estaba hecho, no deja otra entrada en la bitácora.
 const SCRIPT_SEPARAR = `${LUA_COMANDOS}
 if redis.call('SISMEMBER', KEYS[1], ARGV[2]) == 1 and redis.call('SISMEMBER', KEYS[2], ARGV[1]) == 1
-  and not redis.call('ZSCORE', KEYS[3], ARGV[3]) then return 0 end
+  and not redis.call('ZSCORE', KEYS[3], ARGV[3]) then return 'repetida' end
+if (fusionada(KEYS[4]) ~= '' or fusionada(KEYS[5]) ~= '') and not redis.call('ZSCORE', KEYS[3], ARGV[3]) then return 'ya-unida' end
 revisar(4, #ARGV)
 correr(4, #ARGV)
-return 1`;
+return 'separadas'`;
 async function separar(a: string, b: string, autor: CamposBitacora) {
   const par = K.par(a, b);
-  await valkey.eval(SCRIPT_SEPARAR, 3, K.distintas(a), K.distintas(b), K.duplicados, a, b, par, ...aplanar([
+  return (await valkey.eval(SCRIPT_SEPARAR, 5, K.distintas(a), K.distintas(b), K.duplicados, K.paciente(a), K.paciente(b), a, b, par, ...aplanar([
     ['sadd', K.distintas(a), b], ['sadd', K.distintas(b), a],
     ['zrem', K.duplicados, par], ['del', par],
     comandoBitacora({ tipo: 'duplicado-separar', pacienteId: a, otraPacienteId: b, ...autor }),
-  ]));
+  ]))) as 'separadas' | 'repetida' | 'ya-unida';
 }
 
 // --- Rutas ------------------------------------------------------------------
@@ -743,29 +746,69 @@ app.delete('/sesion', async (c) => {
 // El teléfono manda todo lo que juntó sin señal. Cada evento trae una llave
 // única: si el envío se corta y se repite, Valkey lo detecta y no duplica. Cada evento
 // queda entero o no queda (ver aplicarUnidad), así que ante un error se reenvía el lote.
+type Parecida = { pacienteId: string; con: string; puntaje: number; razones: string[] };
+type Aplicado = { estado: 'aplicado' | 'repetido'; marca: Marca; parecidas: Parecida[] };
+async function aplicarEvento(ev: TEvento, base: Origen, rol: Rol): Promise<Aplicado> {
+  if (ev.tipo === 'alta') {
+    const r = await aplicarAlta(ev.paciente, base);
+    return { estado: r.estado as Aplicado['estado'], marca: {}, parecidas: r.candidatas.map((d) => ({ pacienteId: ev.paciente.id, con: d.id, puntaje: d.puntaje, razones: d.razones })) };
+  }
+  if (ev.tipo === 'estudio') return { ...(await aplicarEstudio(ev.estudio, base, rol)), marca: {}, parecidas: [] };
+  if (ev.tipo === 'visita') return { estado: (await aplicarVisita(ev.visita, base)).estado, marca: {}, parecidas: [] };
+  const { estado, marca } = await aplicarActualizacion(ev.actualizacion, base);
+  return { estado, marca, parecidas: [] };
+}
+const pacienteDe = (ev: TEvento) => (ev.tipo === 'estudio' ? ev.estudio : ev.tipo === 'visita' ? ev.visita : ev.tipo === 'actualizacion' ? ev.actualizacion : null)?.pacienteId;
+
+type Resultado = { llave: string | null } & (
+  | { estado: 'aplicado' | 'repetido'; redirigidoA?: string }
+  | { estado: 'conflicto'; conflictoId: string; redirigidoA?: string }
+  | { estado: 'rechazado'; motivo: string; reintentable: boolean });
+async function aplicarV1(crudo: unknown, base: Omit<Origen, 'llave'>, rol: Rol, parecidas: Parecida[]): Promise<Resultado> {
+  const leido = EventoV1.safeParse(crudo);
+  if (!leido.success) {
+    const llave = (crudo as { llave?: unknown } | null)?.llave;
+    return { llave: typeof llave === 'string' ? llave : null, estado: 'rechazado', motivo: motivoDe(leido.error), reintentable: false };
+  }
+  const ev = leido.data, { llave } = ev, pacienteId = pacienteDe(ev);
+  try {
+    // Una paciente nunca se borra: si ya está aquí, seguirá estando al escribir.
+    if (pacienteId && !(await valkey.hexists(K.paciente(pacienteId), 'id'))) return { llave, estado: 'rechazado', motivo: 'paciente-pendiente', reintentable: true };
+    const r = await aplicarEvento(ev, { ...base, llave }, rol);
+    parecidas.push(...r.parecidas);
+    const nombrada = ev.tipo === 'alta' ? ev.paciente.id : pacienteId!;
+    const viva = (await fichaViva(nombrada)).id;
+    const destino = viva !== nombrada ? { redirigidoA: viva } : {};
+    // También en un reintento: si la primera respuesta se perdió, el teléfono se entera aquí.
+    return r.marca.conflictoId ? { llave, estado: 'conflicto', conflictoId: r.marca.conflictoId, ...destino } : { llave, estado: r.estado, ...destino };
+  } catch (e) {
+    await valkey.ping(); // sin Valkey fallan todos: se contesta 500 y el teléfono reintenta el lote
+    console.error('[sync] un evento no se pudo guardar:', ev.tipo, (e as Error).name);
+    return { llave, estado: 'rechazado', motivo: 'error-interno', reintentable: true };
+  }
+}
+
 app.post('/sync', solo(...BRIGADA), async (c) => {
-  const body = Sync.safeParse(await c.req.json());
+  const cuerpo = await c.req.json();
+  // El autor de cada evento es el que capturó (sin señal, en el teléfono); quien lo subió sale de la cuenta.
+  const { login: sincronizo, rol } = c.get('cuenta');
+  const posiblesDuplicados: Parecida[] = [];
+  if (cuerpo?.protocolo !== undefined) {
+    if (cuerpo.protocolo !== PROTOCOLO) return c.json({ error: 'Actualiza la app para poder sincronizar.', minimo: PROTOCOLO, maximo: PROTOCOLO }, 426);
+    const lote = SyncV1.safeParse(cuerpo);
+    if (!lote.success) return c.json({ error: lote.error.issues }, 400);
+    const { dispositivo, eventos } = lote.data, resultados: Resultado[] = [];
+    for (const ev of eventos) resultados.push(await aplicarV1(ev, { dispositivo, sincronizo }, rol, posiblesDuplicados));
+    return c.json({ protocolo: PROTOCOLO, resultados, posiblesDuplicados });
+  }
+  const body = Sync.safeParse(cuerpo);
   if (!body.success) return c.json({ error: body.error.issues }, 400);
   let aplicados = 0, repetidos = 0;
-  const posiblesDuplicados: { pacienteId: string; con: string; puntaje: number; razones: string[] }[] = [];
   const conflictos: { pacienteId: string; campos: string[] }[] = [];
-  const dispositivo = body.data.dispositivo;
   for (const ev of body.data.eventos) {
-    // El autor de cada evento es el que capturó (sin señal, en el teléfono); quien lo subió sale de la cuenta.
-    const base = { dispositivo, llave: ev.llave, sincronizo: c.get('cuenta').login };
-    let estado: string;
-    if (ev.tipo === 'alta') {
-      const r = await aplicarAlta(ev.paciente, base);
-      estado = r.estado;
-      for (const d of r.candidatas) posiblesDuplicados.push({ pacienteId: ev.paciente.id, con: d.id, puntaje: d.puntaje, razones: d.razones });
-    } else if (ev.tipo === 'estudio') ({ estado } = await aplicarEstudio(ev.estudio, base, c.get('cuenta').rol));
-    else if (ev.tipo === 'visita') ({ estado } = await aplicarVisita(ev.visita, base));
-    else {
-      const r = await aplicarActualizacion(ev.actualizacion, base);
-      estado = r.estado;
-      // También en un reintento: si la primera respuesta se perdió, el teléfono se entera aquí.
-      if (r.marca.conflictoId) conflictos.push({ pacienteId: ev.actualizacion.pacienteId, campos: r.marca.campos ?? [] });
-    }
+    const { estado, marca, parecidas } = await aplicarEvento(ev, { dispositivo: body.data.dispositivo, llave: ev.llave, sincronizo }, rol);
+    posiblesDuplicados.push(...parecidas);
+    if (marca.conflictoId) conflictos.push({ pacienteId: pacienteDe(ev)!, campos: marca.campos ?? [] });
     if (estado === 'aplicado') aplicados++; else repetidos++;
   }
   return c.json({ aplicados, repetidos, posiblesDuplicados, conflictos });
@@ -811,12 +854,10 @@ app.post('/duplicados/resolver', solo(...COORD), async (c) => {
   if (!body.success) return c.json({ error: body.error.issues }, 400);
   const { a, b, decision } = body.data;
   if (a === b) return c.json({ error: 'Elige dos fichas distintas.' }, 400);
-  if (decision === 'separar') await separar(a, b, firma(c));
-  else {
-    const estado = await unir(a, b, firma(c));
-    if (estado === 'no-existe') return c.json({ error: 'No encontramos una de las dos fichas.' }, 404);
-    if (estado === 'ya-unida') return c.json({ error: 'Una de las dos fichas ya se había unido con otra.' }, 409);
-  }
+  const estado = decision === 'separar' ? await separar(a, b, firma(c)) : await unir(a, b, firma(c));
+  if (estado === 'no-existe') return c.json({ error: 'No encontramos una de las dos fichas.' }, 404);
+  if (estado === 'ya-unida') return c.json({ error: 'Una de las dos fichas ya se había unido.' }, 409);
+  if (estado === 'distintas') return c.json({ error: 'Alguien ya marcó estas dos fichas como distintas.' }, 409);
   return c.json({ ok: true });
 });
 
@@ -856,6 +897,9 @@ app.get('/seguimiento', solo(...BRIGADA), async (c) => {
 });
 
 // Imagen incompleta (BI-RADS 0) sin otra imagen después. No lleva fecha límite: ver reglas.ts.
+/** Un teléfono lo marcó anormal, pero patología todavía no lo lee: no tiene plazo, y tampoco se queda callado. */
+const porConfirmar = (e: TEstudioGuardado) => e.etapa === 'en-laboratorio' && !!e.declarado
+  && !!decidirSeguimiento({ tipo: e.tipo, resultado: 'pendiente', ...e.declarado });
 app.get('/seguimiento/incompletos', solo('medico', 'coordinacion'), async (c) => {
   const comunidad = c.req.query('comunidad');
   const esImagen = (e: TEstudio) => e.tipo === 'mastografia' || e.tipo === 'ultrasonido';
@@ -864,10 +908,12 @@ app.get('/seguimiento/incompletos', solo('medico', 'coordinacion'), async (c) =>
   for (const { p, estudios } of await cargarExpedientes(await valkey.smembers(K.todas))) {
     if (comunidad && claveComunidad(p.comunidad) !== claveComunidad(comunidad)) continue;
     for (const e of estudios) {
-      if (!estaIncompleto(e) || conPlazo.has(e.id)) continue;
-      if (estudios.some((o) => esImagen(o) && !estaIncompleto(o) && Date.parse(o.fecha) > Date.parse(e.fecha))) continue;
+      if (conPlazo.has(e.id)) continue;
+      const motivo = porConfirmar(e) ? 'por-confirmar' : estaIncompleto(e) ? 'birads-0' : null;
+      if (!motivo) continue;
+      if (motivo === 'birads-0' && estudios.some((o) => esImagen(o) && !estaIncompleto(o) && Date.parse(o.fecha) > Date.parse(e.fecha))) continue;
       out.push({
-        estudioId: e.id, tipo: e.tipo, fecha: e.fecha,
+        estudioId: e.id, tipo: e.tipo, fecha: e.fecha, motivo,
         paciente: { id: p.id, folio: p.folio, nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno, comunidad: p.comunidad },
       });
     }
@@ -923,13 +969,13 @@ const obtenerMotor = () => (motor ??= (async () => {
   if (!(await hayModuloSearch(valkey))) return 'bloques' as const;
   await crearIndice(valkey);
   return 'valkey-search' as const;
-})());
+})().catch((e) => { motor = null; throw e; }));
 // Mientras el índice se llena se busca por bloques: un «no hay nadie» falso termina en otra alta de la misma señora.
-let indiceLleno = false;
+// Se pregunta cada vez: el índice también se puede perder o rehacer con la API encendida.
 async function motorParaBuscar() {
-  const m = await obtenerMotor();
-  if (m === 'valkey-search' && !indiceLleno) indiceLleno = await indiceListo(valkey);
-  return m === 'valkey-search' && !indiceLleno ? 'bloques' as const : m;
+  if ((await obtenerMotor()) === 'bloques') return 'bloques' as const;
+  const listo = await indiceListo(valkey).catch(() => { motor = null; return false; }); // sin índice: la siguiente búsqueda lo crea
+  return listo ? 'valkey-search' as const : 'bloques' as const;
 }
 
 const Buscar = z.object({

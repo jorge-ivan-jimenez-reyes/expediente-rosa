@@ -77,9 +77,9 @@ Sesión: `POST /sesion` con `{ usuario, contrasena }` → `{ token, cuenta: { lo
 
 | Método y ruta | Devuelve |
 |---|---|
-| `POST /sync` | `{ aplicados, repetidos, posiblesDuplicados[] }` |
+| `POST /sync` | Con `protocolo: 1`, `{ protocolo, resultados[], posiblesDuplicados[] }`: ver «Protocolo 1». Sin él, `{ aplicados, repetidos, posiblesDuplicados[], conflictos[] }`, para la app ya instalada |
 | `GET /pacientes?comunidad=` · `GET /pacientes/:id` | Paciente(s) con `estudios[]` (nota y consentimiento ya descifrados), según el rol. La lista sin `comunidad`, o con puros espacios, responde 400 `{ error }` a enfermería y médico; coordinación recibe todas |
-| `GET /duplicados` · `POST /duplicados/resolver` | Cola de pares `{ llave, puntaje, razones, a, b }` · `{ ok }`. Body `{ a, b, decision: 'unir' \| 'separar' }`; al unir queda `a`. 400 si son la misma, 404 si alguna no existe, 409 si `a` ya se unió a otra o `b` a una distinta; repetir la misma unión responde 200 y no cambia nada. Detalle en «Unir dos fichas» |
+| `GET /duplicados` · `POST /duplicados/resolver` | Cola de pares `{ llave, puntaje, razones, a, b }` · `{ ok }`. Body `{ a, b, decision: 'unir' \| 'separar' }`; al unir queda `a`. 400 si son la misma, 404 si alguna no existe, 409 si `a` ya se unió a otra o `b` a una distinta, si se quiere unir un par que alguien ya marcó como distinto y no volvió a la cola, o separar uno que ya se unió; repetir la misma decisión responde 200 y no cambia nada. Detalle en «Unir dos fichas» |
 | `GET /seguimiento?comunidad=` | Estudios `anormal` sin atender, vencidos primero: `[{ estudioId, tipo, fecha, fechaLimite, vencido, diasRestantes, paciente{id, folio, nombre, apellidos, comunidad} }]`. Límite = fecha del estudio + 15 días. Valkey: sorted set `seguimiento`. Enfermería recibe otra lista: todos los estudios `interpretado` sin avisar, normales y anormales, por fecha de toma: `[{ estudioId, tipo, fecha, etapa, paciente }]` |
 | `POST /seguimiento/:estudioId/atendido` | `{ ok }` y lo saca de la lista; 404 si no estaba |
 | `GET /jornada/:comunidad?dia=AAAA-MM-DD` | Conteo del día (CDMX): `{ comunidad, dia, altas, estudios, porTipo{…}, anormales, duplicados }`. Enfermería no recibe `anormales`. Valkey: hash `jornada:<comunidad>:<día>` |
@@ -119,6 +119,16 @@ Enfermería puede marcar el aviso con `POST /estudios/:id/avisado`; la respuesta
 
 Cola, seguimiento, contadores y tablero salen del estudio ya ajustado. Un reenvío se reconoce por lo que se recibió, así que cuenta como repetido aunque lo suba otra cuenta.
 
+### Protocolo 1
+
+`POST /sync` con `{ protocolo: 1, dispositivo, eventos }` valida cada evento aparte y responde uno por uno, en el mismo orden:
+
+- `{ llave, estado: 'aplicado' | 'repetido' }`: el teléfono lo quita de su cola.
+- `{ llave, estado: 'conflicto', conflictoId }`: también lo quita; decide coordinación. Un reenvío trae el mismo `conflictoId`.
+- `{ llave, estado: 'rechazado', motivo, reintentable }`: se queda en la cola. Si no es reintentable, alguien tiene que corregirlo. Motivos: `campo-desconocido:<campo>`, `dato-invalido:<ruta>`, `paciente-pendiente` (su alta no ha llegado) y `error-interno`. El motivo nunca trae el valor. `llave` es `null` si el evento no la traía.
+
+Todos menos el rechazado llevan `redirigidoA` si la ficha se había unido a otra. Un campo que el servidor no conoce se rechaza; sin `protocolo` se descarta. Otro número de protocolo responde 426 `{ error, minimo, maximo }` sin guardar nada. Si Valkey no responde, 500 y se reenvía el lote.
+
 ### Unir dos fichas
 
 Unir `b` en `a` es un solo script: pasan a `a` los estudios, las visitas, el seguimiento y las pacientes ya marcadas como distintas; `b` sale de los índices y de la cola de duplicados, y queda guardada con `fusionadaEn`. Entra todo o no entra nada. Después se buscan parecidas de `a`; si la API cae antes, lo completa repetir la unión o el siguiente arranque. Los pares de `a` que ya estaban pendientes se quedan. `separar` quita solo ese par y marca distintas a las dos.
@@ -142,7 +152,7 @@ Todo es opcional y se agregó sin cambiar los contratos anteriores.
 - `GET /pacientes` y `GET /pacientes/:id` devuelven también `visitas[]` (ordenadas por fecha). Valkey: hash `visita:<id>` + sorted set `paciente:<id>:visitas` (score = fecha). Unir mueve también las visitas.
 - `POST /sync` responde además `conflictos: [{ pacienteId, campos[] }]`.
 - `GET /seguimiento` agrega `motivo` a cada fila. La regla vive en `api/src/reglas.ts` y sus casos en `contrato/casos-seguimiento.json`: resultado `anormal`, BI-RADS 4 o 5, Bethesda que no sea negativa o conducta `referencia` → 15 días; BI-RADS 3 o conducta `evaluacion-6-meses` → 6 meses.
-- `GET /seguimiento/incompletos?comunidad=` (médico y coordinación): BI-RADS 0 sin otra mastografía o ultrasonido después. No lleva `fechaLimite`: el plazo está pendiente de que lo defina el equipo médico.
+- `GET /seguimiento/incompletos?comunidad=` (médico y coordinación): estudios que nadie debe perder de vista y que todavía no tienen plazo. `motivo: 'birads-0'`, sin otra mastografía o ultrasonido después; `motivo: 'por-confirmar'`, un papanicolaou que el teléfono de enfermería mandó como anormal y patología no ha leído. No lleva `fechaLimite`: el plazo está pendiente de que lo defina el equipo médico.
 - `GET /estadisticas` agrega `conflictosPendientes`. `POST /duplicados/resolver` y `POST /seguimiento/:id/atendido` aceptan `autor?` para la bitácora.
 - `GET /organizacion` (sin sesión) → `{ nombre, nombreLegal?, logo?, estados[] }`. Sale de un archivo como `panel/organizaciones/eira.json`; `ORGANIZACION=/ruta.json` usa otro. Si el archivo está mal, la API no arranca.
 - `GET /pacientes` manda `ETag`; con `If-None-Match` responde **304** sin cuerpo si nada cambió. Toda respuesta de `/api` lleva `Cache-Control: no-store`: el cliente guarda el `ETag`, no la caché.
