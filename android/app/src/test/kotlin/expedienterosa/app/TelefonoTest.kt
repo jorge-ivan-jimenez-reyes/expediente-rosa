@@ -16,6 +16,7 @@ import expedienterosa.app.pantallas.AltaModelo
 import expedienterosa.app.pantallas.EditarModelo
 import expedienterosa.app.pantallas.RutaAlta
 import expedienterosa.nucleo.Ajuste
+import expedienterosa.nucleo.CamposEditables
 import expedienterosa.nucleo.ClienteApi
 import expedienterosa.nucleo.Conducta
 import expedienterosa.nucleo.Cuenta
@@ -279,6 +280,22 @@ class TelefonoTest {
         val r = runBlocking { telefono.ponerAlDia() }
         assertEquals(0 to 1, r.cola.aplicados to r.cola.conflictos)
         assertEquals("Hernández", servidor.pacientes[f.id]!!["apellidoPaterno"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `corregir mientras otra corrección va en camino no la pierde ni la espera`() = runBlocking {
+        telefono.entrar("enfermeria-1", "x")
+        val f = telefono.alta()
+        telefono.ponerAlDia()
+        suspend fun corregir(c: CamposEditables) = telefono.capturar { corregir(telefono.almacen.ficha(f.id)!!, c) }
+        corregir(CamposEditables(nombre = "Rosita"))
+        val primera = cola().single().llave
+        var veces = 0
+        // Se captura con el envío a medias: el servidor todavía no contesta.
+        servidor.enVezDe = { if (it.ruta == "/sync" && veces++ == 0) runBlocking { corregir(CamposEditables(apellidoPaterno = "Segunda")) }; null }
+        val r = telefono.ponerAlDia()
+        assertEquals(2 to 0, r.cola.aplicados to r.cola.conflictos)
+        enFondo { assertTrue(telefono.almacen.eventos(EstadoEvento.CONFIRMADO).any { it.llave == primera }) }
+        assertEquals("\"Rosita\"" to "\"Segunda\"", servidor.pacientes[f.id]!!.let { it["nombre"].toString() to it["apellidoPaterno"].toString() })
     }
 
     private val organizacion = expedienterosa.nucleo.ServidorFalso.ORGANIZACION
