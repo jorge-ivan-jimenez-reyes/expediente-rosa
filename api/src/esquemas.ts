@@ -104,9 +104,11 @@ export const PROTOCOLO = 1;
 export const SyncV1 = z.object({ protocolo: z.literal(PROTOCOLO), dispositivo: z.string(), eventos: z.array(z.unknown()).max(500) });
 // La app instalada los manda como texto libre. Aquí no hay expediente sin fecha en que aceptó ni sin quién lo capturó.
 const PacienteV1 = Paciente.extend({ consentimiento: fechaISO, creada: fechaISO, creadaPor: z.string().min(1) }).strict();
+// El plazo de un resultado anormal se cuenta desde esta fecha.
+const EstudioV1 = Estudio.extend({ fecha: fechaISO }).strict();
 export const EventoV1 = z.discriminatedUnion('tipo', [
   z.strictObject({ llave: z.string().min(1), tipo: z.literal('alta'), paciente: PacienteV1 }),
-  z.strictObject({ llave: z.string().min(1), tipo: z.literal('estudio'), estudio: Estudio.strict() }),
+  z.strictObject({ llave: z.string().min(1), tipo: z.literal('estudio'), estudio: EstudioV1 }),
   z.strictObject({ llave: z.string().min(1), tipo: z.literal('visita'), visita: Visita.strict() }),
   z.strictObject({ llave: z.string().min(1), tipo: z.literal('consentimiento'), consentimiento: Consentimiento }),
   z.strictObject({

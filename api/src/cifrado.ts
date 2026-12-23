@@ -53,6 +53,9 @@ function abrir(valor: string): string | null {
   }
 }
 
+/** El primer valor cifrado que haya dentro de un texto, también si es parte de un JSON. */
+export const algoCifrado = (texto: string) => texto.match(new RegExp(`${PREFIJO}[A-Za-z0-9+/=:]+`))?.[0];
+
 export const sePuedeDescifrar = (valor: string) => abrir(valor) !== null;
 
 // Para mostrar, nunca para volver a guardar: con una llave equivocada devuelve un aviso en vez de

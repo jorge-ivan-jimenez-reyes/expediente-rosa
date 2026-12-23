@@ -305,6 +305,7 @@ tr.elegida .enlace-fila { color: var(--rosa); }
 .conflictos, .lista-consentimientos { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--e4); }
 .conflicto { display: grid; gap: var(--e4); min-width: 0; }
 .conflicto:focus, .lista-consentimientos:focus { outline: none; }
+.conflicto-cabeza .otra-paciente { font-weight: 600; }
 .conflicto-cabeza { display: grid; gap: var(--e1); }
 .conflicto-cabeza h2 { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--e1) var(--e3); font-size: var(--t-seccion); }
 .conflicto-cabeza h2 .mono { font-size: var(--t-nota); font-weight: 400; color: var(--tinta-2); }
