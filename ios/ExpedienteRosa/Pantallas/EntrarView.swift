@@ -165,7 +165,8 @@ struct MenuCuenta: View {
             .frame(minHeight: Tema.toque)
         }
         .accessibilityLabel("Cuenta: \(nombre), \(rol.nombre)")
-        .confirmationDialog("¿Salir?", isPresented: $confirmar, titleVisibility: .visible) {
+        .alert("¿Salir?", isPresented: $confirmar) {
+            Button("Cancelar", role: .cancel) {}
             Button("Salir", role: .destructive, action: salir)
         } message: {
             Text(advertencia)

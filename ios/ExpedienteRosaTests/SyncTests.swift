@@ -101,6 +101,31 @@ final class SyncTests: XCTestCase {
         let despues = try await real.pacientes(comunidad: comunidad).filter { ids.contains($0.id) }
         XCTAssertEqual(despues.count, 3)
     }
+
+    /// SYNC-02 contra el servidor: B corrige primero; las dos de A, hechas sin señal, chocan y lo de B se queda.
+    func testDosCorreccionesSinSenalNoPisanLaDeOtroTelefono() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["API_PRUEBAS"] == nil, "sin API_PRUEBAS")
+        try await entrarAlReal()
+        let comunidad = "Prueba-XCTest-\(UUID().uuidString.prefix(6))"
+        let a = Sincronizador(contexto: try nuevoContexto(), api: real, autor: "tel-a", vigilarRed: false)
+        let b = Sincronizador(contexto: try nuevoContexto(), api: real, autor: "tel-b", vigilarRed: false)
+        let enA = try a.repositorio.alta(NuevaPaciente(nombre: "Herminia", apellidoPaterno: "Zacarías", edad: 47, comunidad: comunidad), firma: firma)
+        try await a.sincronizar()
+        try await b.prepararJornada(comunidad: comunidad)
+        let enB = try XCTUnwrap(b.repositorio.pacientes().first)
+
+        try b.repositorio.actualizar(enB, campos: ["nombre": "DeB"])
+        try await b.sincronizar()
+        try a.repositorio.actualizar(enA, campos: ["nombre": "DeA-1"])
+        try a.repositorio.actualizar(enA, campos: ["nombre": "DeA-2"])
+        let r = try await a.sincronizar()
+
+        XCTAssertEqual(r.conflictos?.count, 1)
+        let enServidor = try await real.pacientes(comunidad: comunidad)
+        XCTAssertEqual(enServidor.map(\.nombre), ["DeB"])
+        let suyos = try await real.conflictos().filter { $0.pacienteId == enA.id }
+        XCTAssertEqual(suyos.map { $0.campos.map(\.propuesto) }, [["DeA-2"]])
+    }
 }
 
 

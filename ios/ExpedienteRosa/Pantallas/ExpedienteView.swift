@@ -308,9 +308,9 @@ struct AgregarEstudioView: View {
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
                 } header: {
-                    Text("Desde la hoja")
+                    Text("Desde la hoja").foregroundStyle(Tema.secundario)
                 } footer: {
-                    Text("Foto de la hoja de diagnóstico. Se lee en el teléfono; revisa antes de guardar.")
+                    Text("Foto de la hoja de diagnóstico. Se lee en el teléfono; revisa antes de guardar.").foregroundStyle(Tema.secundario)
                 }
                 Section {
                         TextField("mastografía normal, regresa en un año", text: $dictado, axis: .vertical)
@@ -324,11 +324,11 @@ struct AgregarEstudioView: View {
                         }
                         .disabled(dictado.limpio.isEmpty || interpretando)
                     } header: {
-                        Text("Dictar")
+                        Text("Dictar").foregroundStyle(Tema.secundario)
                     } footer: {
-                        Text("Usa el micrófono del teclado. No necesita internet.")
+                        Text("Usa el micrófono del teclado. No necesita internet.").foregroundStyle(Tema.secundario)
                     }
-                Section("Estudio") {
+                Section {
                     Picker("Tipo", selection: $tipo) {
                         ForEach(TipoEstudio.allCases, id: \.self) { Text($0.nombre).tag($0) }
                     }
@@ -347,6 +347,8 @@ struct AgregarEstudioView: View {
                         ForEach(Conducta.allCases, id: \.self) { Text($0.nombre).tag(Conducta?.some($0)) }
                     }
                     TextField("Nota", text: $nota, axis: .vertical)
+                } header: {
+                    Text("Estudio").foregroundStyle(Tema.secundario)
                 }
             }
             .onChange(of: tipo) { if !Clasificacion.opciones(tipo).contains(clasificacion) { clasificacion = "" } }

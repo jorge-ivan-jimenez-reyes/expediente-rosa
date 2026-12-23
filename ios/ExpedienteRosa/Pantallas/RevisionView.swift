@@ -205,8 +205,8 @@ struct TarjetaConflicto: View {
                 .buttonStyle(.glassProminent)
                 .tint(Tema.rosaRelleno)
                 .disabled(conflicto.paciente == nil)
-                .confirmationDialog("¿Cambiar los datos de \(conflicto.paciente?.nombreCompleto ?? "la paciente")?",
-                                    isPresented: $confirmar, titleVisibility: .visible) {
+                .alert("¿Cambiar los datos de \(conflicto.paciente?.nombreCompleto ?? "la paciente")?", isPresented: $confirmar) {
+                    Button("Cancelar", role: .cancel) {}
                     Button("Aceptar el cambio") { decidir(true) }
                 } message: {
                     Text(cambios + "\nNo se puede deshacer desde aquí.")
@@ -293,7 +293,8 @@ struct TarjetaPar: View {
                 }
                 .buttonStyle(.glassProminent)
                 .tint(Tema.rosaRelleno)
-                .confirmationDialog("¿Unir estos dos expedientes?", isPresented: $confirmar, titleVisibility: .visible) {
+                .alert("¿Unir estos dos expedientes?", isPresented: $confirmar) {
+                    Button("Cancelar", role: .cancel) {}
                     Button("Unir", role: .destructive) { decidir(true) }
                 } message: {
                     Text("\(Self.quien(par.b)) pasa al expediente de \(Self.quien(par.a)). No se puede deshacer.")
