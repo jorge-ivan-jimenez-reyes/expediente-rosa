@@ -37,10 +37,13 @@ services:
     environment:
       VALKEY_URL: redis://api:${VALKEY_CONTRASENA:?falta en .env}@valkey:6379
       CLAVE_DATOS: ${CLAVE_DATOS:?falta en .env}
+      # El nombre de un archivo del repo o /organizaciones/<archivo>.json. Vacía usa la de ejemplo.
+      ORGANIZACION: ${ORGANIZACION:-}
       # A la API solo se llega por el proxy: el límite de intentos cuenta la IP que él anota.
       PROXY_CONFIANZA: "1"
     # Solo esta máquina: por aquí entra un proxy que ya exista en el servidor (nginx).
     ports: ["127.0.0.1:${PUERTO_API:-8787}:8787"]
+    volumes: ["${ORGANIZACION_DIR:-./panel/organizaciones}:/organizaciones:ro"]
     networks: [interna, salida]
     depends_on:
       valkey: { condition: service_healthy }

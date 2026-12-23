@@ -6,6 +6,7 @@
   --rosa-relleno: #C4006A;
   --rosa-relleno-hover: #A3005A;
   --rosa-suave: #FCE4EF;
+  --sobre-rosa: #fff;
   --barra-dato: #C4006A;
   --barra-neutra: #D1D1D6;
   --verde: #1B7A43;
@@ -60,6 +61,22 @@
     --tinta-2: #B4B4BA;
     --tinta-3: #9C9CA2;
   }
+}
+
+/* Colores de la organización (colores.primario y sobrePrimario). El servidor ya revisó el contraste en
+   claro; en oscuro el texto se aclara. El logo, la mascota y el arranque son del producto y no cambian. */
+:root[data-colores] {
+  --rosa: var(--org-primario);
+  --rosa-relleno: var(--org-primario);
+  --rosa-relleno-hover: color-mix(in srgb, var(--org-primario) 85%, var(--org-sobre) 15%);
+  --rosa-suave: color-mix(in srgb, var(--org-primario) 12%, #fff);
+  --barra-dato: var(--org-primario);
+  --sobre-rosa: var(--org-sobre);
+}
+:root[data-colores][data-tema="oscuro"] {
+  --rosa: color-mix(in srgb, var(--org-primario) 45%, #fff);
+  --rosa-suave: color-mix(in srgb, var(--org-primario) 30%, #1C1C1E);
+  --barra-dato: color-mix(in srgb, var(--org-primario) 70%, #fff);
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -171,7 +188,7 @@ main { display: block; max-width: 1280px; margin: 0 auto; padding: var(--e5) var
   transition: background-color 150ms var(--curva), border-color 150ms var(--curva), color 150ms var(--curva), transform 100ms var(--curva);
 }
 .boton:active:not(:disabled) { transform: scale(0.98); }
-.boton.principal { background: var(--rosa-relleno); color: #fff; }
+.boton.principal { background: var(--rosa-relleno); color: var(--sobre-rosa); }
 .boton.principal:hover:not(:disabled) { background: var(--rosa-relleno-hover); }
 .boton.secundario { background: transparent; color: var(--rosa); border-color: var(--linea-fuerte); }
 .boton.secundario:hover:not(:disabled) { border-color: var(--rosa); background: var(--rosa-suave); }
@@ -279,8 +296,41 @@ tr.elegida .enlace-fila { color: var(--rosa); }
   font-weight: 600; color: var(--tinta); min-height: 32px;
 }
 .enlace-fila:hover { color: var(--rosa); text-decoration: underline; text-underline-offset: 3px; }
+.enlace-persona { font-weight: 600; color: var(--tinta); text-decoration: underline; text-decoration-color: var(--linea-fuerte); text-underline-offset: 3px; }
+.enlace-persona:hover { color: var(--rosa); text-decoration-color: currentColor; }
 .con-icono { display: inline-flex; align-items: center; gap: 6px; }
 .cero { color: var(--tinta-3); font-weight: 400; }
+
+/* ---------- Conflictos y expediente ---------- */
+.conflictos, .lista-consentimientos { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--e4); }
+.conflicto { display: grid; gap: var(--e4); min-width: 0; }
+.conflicto:focus, .lista-consentimientos:focus { outline: none; }
+.conflicto-cabeza { display: grid; gap: var(--e1); }
+.conflicto-cabeza h2 { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--e1) var(--e3); font-size: var(--t-seccion); }
+.conflicto-cabeza h2 .mono { font-size: var(--t-nota); font-weight: 400; color: var(--tinta-2); }
+.comparar { table-layout: fixed; min-width: 480px; }
+.comparar td, .comparar tbody th { padding-top: var(--e2); padding-bottom: var(--e2); vertical-align: top; overflow-wrap: anywhere; color: var(--tinta-2); }
+.comparar tbody th { font-size: var(--t-nota); }
+.comparar small { display: block; font-size: var(--t-nota); color: var(--tinta-2); }
+.comparar .distinto td { color: var(--tinta); font-weight: 600; }
+.comparar .distinto td small, .comparar .distinto td .tenue { font-weight: 400; }
+.marca-distinto { display: inline-block; margin-left: var(--e2); padding: 0 var(--e2); border-radius: 999px; background: var(--campo); color: var(--tinta); font-weight: 600; }
+.decidir { display: flex; align-items: center; flex-wrap: wrap; gap: var(--e3); }
+.decidir p { flex: 1 1 100%; font-weight: 500; }
+.expediente { display: grid; gap: var(--e4); }
+.expediente .encabezado { margin-bottom: 0; }
+.expediente .ficha { grid-template-columns: repeat(auto-fit, minmax(140px, max-content)); }
+.lista-consentimientos li { display: grid; grid-template-columns: minmax(0, 380px) minmax(0, 1fr); gap: var(--e5); }
+.lista-consentimientos li + li { border-top: 1px solid var(--linea); padding-top: var(--e4); }
+.lista-consentimientos figure { margin: 0; display: grid; gap: var(--e2); }
+.lista-consentimientos figcaption { font-size: var(--t-nota); color: var(--tinta-2); }
+.firma-trazos { width: 100%; height: auto; display: block; background: var(--campo); border-radius: var(--radio-campo); }
+.firma-trazos path { fill: none; stroke: var(--tinta); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.firma-trazos circle { fill: var(--tinta); }
+.texto-firmado { display: grid; gap: var(--e2); align-content: start; max-width: 65ch; }
+.texto-firmado summary { cursor: pointer; min-height: var(--toque); display: flex; align-items: center; color: var(--rosa); font-weight: 600; }
+.texto-firmado h3 { font-size: var(--t-cuerpo); margin-bottom: var(--e2); }
+.texto-firmado details p + p { margin-top: var(--e2); }
 
 /* Filas que salen de una lista: se cierran y se desvanecen. */
 .saliendo { animation: salir 240ms var(--curva) forwards; }
@@ -507,7 +557,7 @@ tr.elegida .enlace-fila { color: var(--rosa); }
 }
 .fecha-bloque .semana, .fecha-bloque .mes { font-size: var(--t-nota); color: var(--tinta-2); font-weight: 500; }
 .fecha-bloque b { font-size: var(--t-cifra); font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
-.jornada.siguiente .fecha-bloque { background: var(--rosa-relleno); border-color: var(--rosa-relleno); color: #fff; }
+.jornada.siguiente .fecha-bloque { background: var(--rosa-relleno); border-color: var(--rosa-relleno); color: var(--sobre-rosa); }
 .jornada.siguiente .fecha-bloque .semana, .jornada.siguiente .fecha-bloque .mes { color: rgb(255 255 255 / 0.88); }
 
 .jornada .que { display: grid; gap: 2px; min-width: 0; }
@@ -757,6 +807,8 @@ main:has(> .flotante) { padding-bottom: 112px; }
 .guino.ve { opacity: 1; transform: none; }
 
 /* ---------- Tablet ---------- */
+/* Con seis secciones, el nombre legal ya no cabe junto al menú: sigue en el arranque. */
+@media (max-width: 1360px) { .cliente span { display: none; } }
 @media (max-width: 1080px) {
   .cifras { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .cifra:nth-child(4)::before { display: none; }
@@ -772,6 +824,15 @@ main:has(> .flotante) { padding-bottom: 112px; }
   .detalle { padding: var(--e5); }
   .ficha { grid-template-columns: repeat(2, auto); }
   .panel { padding: var(--e4); }
+  .lista-consentimientos li { grid-template-columns: minmax(0, 1fr); gap: var(--e4); }
+  /* Las dos versiones siempre a la vista: nadie acepta algo que quedó fuera de la pantalla. */
+  .comparar { min-width: 0; }
+  .comparar, .comparar tbody { display: block; }
+  .comparar thead { display: none; }
+  .comparar tr { display: grid; grid-template-columns: 1fr 1fr; gap: var(--e1) var(--e3); padding: var(--e3) 0; border-bottom: 1px solid var(--linea); }
+  .comparar tbody th { grid-column: 1 / -1; }
+  .comparar tbody th, .comparar tbody td { padding: 0; border: 0; }
+  .comparar td::before { content: attr(data-lado); display: block; font-size: var(--t-nota); font-weight: 400; color: var(--tinta-2); }
   .tabla-caja { margin: 0 calc(-1 * var(--e4)); padding: 0 var(--e4); }
   .campos-jornada { grid-template-columns: 1fr 1fr; }
   .campos-jornada .campo.ancho, .campos-jornada .campo:nth-child(4), .campos-jornada .campo:nth-child(5) { grid-column: span 2; }

@@ -16,7 +16,7 @@ export const Paciente = z.object({
   consentimiento: z.string(), // fecha ISO en que la paciente aceptó
   creadaPor: z.string(),
   creada: z.string(),
-  // Reto 1 (formato oficial de EIRA): opcionales.
+  // Reto 1: opcionales.
   entidadNacimiento: z.string().min(1).optional(),
   idEira: z.string().min(1).optional(),
 });

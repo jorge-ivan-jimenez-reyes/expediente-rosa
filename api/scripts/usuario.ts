@@ -19,7 +19,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import Valkey from 'iovalkey';
 import { cerrarSesiones, crearUsuario, darDeBaja, listarCuentas, reactivar, ROLES, type CuentaGuardada, type Rol } from '../src/sesion';
 
-export const DEMO_CONTRASENA = 'demo-eira-2026';
+export const DEMO_CONTRASENA = 'demo-rosa-2026';
 export const CUENTAS_DEMO: { login: string; rol: Rol; nombre: string; cedula?: string }[] = [
   { login: 'enfermera', rol: 'enfermeria', nombre: 'Rocío Hernández' },
   { login: 'medico', rol: 'medico', nombre: 'Dr. Martín Cruz' },

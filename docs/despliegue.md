@@ -22,10 +22,14 @@ VERSION=$(git rev-parse --short HEAD)
 VALKEY_CONTRASENA=$(openssl rand -hex 24)
 CLAVE_DATOS=$(openssl rand -base64 32)
 DOMINIO=expediente.ejemplo.org
+ORGANIZACION=/organizaciones/mia.json
+ORGANIZACION_DIR=/etc/expediente-rosa
 RESPALDO_LLAVE_PUBLICA=age1...
 FIN
 docker compose -f compose.prod.yml --profile tls up -d --build --wait
 ```
+
+Antes del último comando, copia `panel/organizaciones/ejemplo.json` a `/etc/expediente-rosa/mia.json` y llénalo (ver «La organización»).
 
 Guarda `CLAVE_DATOS` también fuera del servidor, y no junto a los respaldos. Sin ella no se pueden leer las notas ni los consentimientos, tampoco los de un respaldo.
 
@@ -47,7 +51,8 @@ aws cloudformation deploy --stack-name expediente-rosa --template-file despliegu
 1. Apunta el registro A del dominio a la salida `Ip` y acepta el correo de confirmación de las alarmas.
 2. Entra con `aws ssm start-session --target <Instancia>` y luego `sudo -i`. El primer arranque terminó cuando `cloud-init status --wait` dice `done`.
 3. Copia `CLAVE_DATOS` de `/opt/expediente-rosa/.env` al gestor de contraseñas. La máquina la inventó y no hay otra copia.
-4. Crea las cuentas y haz el primer respaldo con `systemctl start respaldo`. Hasta entonces, la alarma `SinRespaldo` está encendida.
+4. Pon el archivo de la organización, agrega `ORGANIZACION` y `ORGANIZACION_DIR` a ese `.env` (ver «La organización») y levanta otra vez con `docker compose -f compose.prod.yml --profile tls up -d --wait`.
+5. Crea las cuentas y haz el primer respaldo con `systemctl start respaldo`. Hasta entonces, la alarma `SinRespaldo` está encendida.
 
 `Imagen` y `DiscoGB` no se cambian en un stack con datos, porque CloudFormation reemplazaría la máquina. El sistema se actualiza desde adentro, una vez al mes: `dnf upgrade -y --releasever=latest && reboot`.
 
@@ -61,6 +66,21 @@ aws cloudformation deploy --stack-name expediente-rosa --template-file despliegu
 | **Total**, sin impuestos ni tráfico de salida | **19.04** |
 
 Precios bajo demanda de la [lista pública de AWS](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEC2/current/mx-central-1/index.csv), consultada el 23-dic-2026.
+
+## La organización
+
+Un archivo JSON trae todo lo que cambia de una organización a otra; el código no se toca. `ORGANIZACION` dice cuál se usa y `ORGANIZACION_DIR` es la carpeta del servidor que la API ve en `/organizaciones`. El contenedor no corre como root, así que la carpeta va con `chmod 755` y el archivo con `chmod 644`; no llevan secretos. Si algo está mal, la API no arranca y el log dice qué campo. Sin `ORGANIZACION` se usa una de ejemplo, ficticia.
+
+| Campo | |
+|---|---|
+| `nombre`, `nombreLegal`, `logo`, `colores` | El logo es una ruta del panel o `data:image/…`. Los colores necesitan contraste de 4.5. |
+| `estados`, `etiquetas`, `formulario`, `estudios` | Cada campo del formulario es `oculto`, `opcional` u `obligatorio`. |
+| `consentimiento` | El texto vigente. **No edites uno que alguien ya firmó:** pásalo a `consentimientosAnteriores` y publica otro con otra `version`. |
+| `reglas` | Los plazos de seguimiento. `validadas` solo puede ser `true` con `validacion: { medico, cedula, fecha }`. La decide un médico de la organización. |
+
+Los archivos del repo traen consentimientos ficticios y reglas sin validar. Mientras sea así, la API escribe `NO USAR CON PACIENTES REALES` al arrancar. Después de cambiar el archivo: `docker compose -f compose.prod.yml restart api`.
+
+Un despliegue anterior a este cambio tomaba una organización por omisión: agrega `ORGANIZACION` a su `.env` antes de actualizar.
 
 ## Cuentas
 
