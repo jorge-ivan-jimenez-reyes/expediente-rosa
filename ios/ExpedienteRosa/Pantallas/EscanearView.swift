@@ -12,6 +12,8 @@ struct EscanearView: View {
     @State private var leyendo = false
     @State private var hoja: HojaLeida?
     @State private var error: String?
+    @State private var camara = false
+    @State private var yaAbrio = false
 
     var body: some View {
         NavigationStack {
@@ -22,7 +24,7 @@ struct EscanearView: View {
                         VStack(spacing: Tema.Espacio.s) {
                             Mascota(estado: .saluda, tamano: 96)
                             Text("Hoja completa, con buena luz y sin sombras.\nLa app la lee aquí mismo, sin señal.")
-                                .font(.footnote).foregroundStyle(.secondary)
+                                .font(.footnote).foregroundStyle(Tema.secundario)
                                 .multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: .infinity)
@@ -32,7 +34,7 @@ struct EscanearView: View {
                     if leyendo {
                         HStack(spacing: Tema.Espacio.s) {
                             Mascota(estado: .buscando, tamano: 44)
-                            Text("Leyendo la hoja…").font(.cuerpo).foregroundStyle(.secondary)
+                            Text("Leyendo la hoja…").font(.cuerpo).foregroundStyle(Tema.secundario)
                         }
                         .transition(.opacity)
                     }
@@ -67,8 +69,11 @@ struct EscanearView: View {
                 }
             }
             .onChange(of: foto) { _, nueva in Task { await cargar(nueva) } }
+            .camaraHoja(abierta: $camara) { error = $0 } alLeer: { img in Task { await leer(img) } }
             .onAppear {
                 Inteligencia.precalentar()
+                // Tocar «Escanear hoja» abre la cámara; al cerrarla sin tomar nada queda la foto como alternativa.
+                if CamaraHoja.disponible && !yaAbrio { yaAbrio = true; camara = true }
                 #if DEBUG
                 if let (img, h) = ModoCaptura.hojaDemo {
                     imagen = img
@@ -82,10 +87,17 @@ struct EscanearView: View {
     private var selector: some View {
         VStack(alignment: .leading, spacing: Tema.Espacio.s) {
             Renglon {
+                if CamaraHoja.disponible {
+                    Button { error = nil; camara = true } label: {
+                        Label("Abrir cámara", systemImage: "camera").frame(maxWidth: .infinity, minHeight: Tema.toque)
+                    }
+                    .buttonStyle(.glass)
+                }
                 PhotosPicker(selection: $foto, matching: .images) {
                     Label("Elegir foto", systemImage: "photo").frame(maxWidth: .infinity, minHeight: Tema.toque)
                 }
                 .buttonStyle(.glass)
+                #if DEBUG
                 Menu {
                     // Primero las hojas reales de EIRA, llenadas con datos ficticios.
                     Button("Eulalia, marzo 2025 (EIRA)") { usarEjemplo("eulalia-p1", "jpg") }
@@ -98,12 +110,13 @@ struct EscanearView: View {
                     Label("Usar ejemplo", systemImage: "doc.text").frame(maxWidth: .infinity, minHeight: Tema.toque)
                 }
                 .buttonStyle(.glass)
+                #endif
             }
             .tint(Tema.rosa)
             .font(.seccion)
             if !Inteligencia.disponible {
                 Text("Este teléfono no tiene IA: llena los datos a mano con el texto leído.")
-                    .font(.nota).foregroundStyle(.secondary)
+                    .font(.nota).foregroundStyle(Tema.secundario)
             }
         }
     }
@@ -154,29 +167,37 @@ struct EscanearView: View {
     private func fila(_ etiqueta: String, _ valor: String) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: Tema.Espacio.m) {
-                Text(etiqueta).font(.nota).foregroundStyle(.secondary).frame(width: 96, alignment: .leading)
+                Text(etiqueta).font(.nota).foregroundStyle(Tema.secundario).frame(width: 96, alignment: .leading)
                 Text(valor).font(.cuerpo)
             }
             VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
-                Text(etiqueta).font(.nota).foregroundStyle(.secondary)
+                Text(etiqueta).font(.nota).foregroundStyle(Tema.secundario)
                 Text(valor).font(.cuerpo)
             }
         }
     }
 
+    #if DEBUG
     private func usarEjemplo(_ nombre: String, _ formato: String) {
         guard let url = Bundle.main.url(forResource: nombre, withExtension: formato),
               let img = UIImage(contentsOfFile: url.path) else { error = "No se encontró la hoja de ejemplo."; return }
+        error = nil
         Task { await leer(img) }
     }
+    #endif
 
     private func cargar(_ item: PhotosPickerItem?) async {
-        guard let item, let data = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: data) else { return }
+        error = nil
+        guard let item else { return }
+        guard let data = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: data) else {
+            error = "No se pudo abrir esa foto."
+            return
+        }
         await leer(img)
     }
 
     private func leer(_ img: UIImage) async {
-        error = nil; hoja = nil
+        hoja = nil
         withAnimation(Tema.resorte) { imagen = img }
         leyendo = true
         do { hoja = try await Inteligencia.leerHoja(img) } catch { self.error = error.localizedDescription }

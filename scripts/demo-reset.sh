@@ -9,12 +9,13 @@ API=${API_URL:-http://localhost:8787/api}
 SIM=${SIM:-F7DE1147-312D-4C65-9299-567C648FB7A9}
 
 echo "1/5 Valkey: borrando datos del ensayo"
-docker exec eira-expediente-valkey-1 valkey-cli FLUSHDB >/dev/null
+docker compose exec -T valkey valkey-cli FLUSHDB >/dev/null
 
 echo "2/5 API: reiniciando"
-if docker ps --format '{{.Names}}' | grep -q '^eira-expediente-api-1$'; then
-  docker restart eira-expediente-api-1 >/dev/null
+if [[ -n "$(docker compose ps -q --status running api)" ]]; then
+  docker compose restart api >/dev/null
 else
+  # Fuera de Docker la API necesita Valkey en localhost: docker-compose.dev.yml.
   pkill -f "tsx src/index.ts" 2>/dev/null || true
   sleep 1
   # Sin heredar stdin/stdout del script: si no, el script se queda esperando a la API.
@@ -23,7 +24,12 @@ fi
 for _ in $(seq 1 40); do curl -sf "$API/salud" >/dev/null && break; sleep 0.5; done
 curl -sf "$API/salud" >/dev/null || { echo "La API no respondió; revisa /tmp/eira-api.log"; exit 1; }
 
-echo "3/5 Cargando las pacientes ficticias"
+echo "3/5 Cuentas de la demo (contraseña demo-eira-2026) y pacientes ficticias"
+if [[ -n "$(docker compose ps -q --status running api)" ]]; then
+  docker compose exec -T api pnpm -s usuario demo >/dev/null # Valkey solo se ve desde el contenedor
+else
+  (cd api && npx tsx scripts/usuario.ts demo >/dev/null)
+fi
 # Por defecto, el ejemplo mínimo de la demo (Eulalia 2025 + Petra 2026). Con SEED=completo, las 40 pacientes.
 if [[ "${SEED:-minimo}" == "completo" ]]; then
   (cd api && API_URL="$API" npx tsx scripts/seed.ts >/dev/null)
@@ -44,5 +50,6 @@ else
   echo "5/5 (app sin tocar; usa --app para reinstalarla)"
 fi
 
-curl -s "$API/resumen" | python3 -c "import json,sys;d=json.load(sys.stdin);print('Listo:',d['personasUnicas'],'personas,',d['estudios']['total'],'estudios,',d['pendientesPatologia'],'papanicolaous en laboratorio')"
-curl -s "$API/jornadas" | python3 -c "import json,sys;[print('  jornada',j['fecha'],j['comunidad'],'·',j['pacientesPrevias'],'pacientes') for j in json.load(sys.stdin)]"
+TOKEN=$(curl -sf -X POST -H 'content-type: application/json' -d '{"usuario":"coordinacion","contrasena":"demo-eira-2026"}' "$API/sesion" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
+curl -s -H "authorization: Bearer $TOKEN" "$API/resumen" | python3 -c "import json,sys;d=json.load(sys.stdin);print('Listo:',d['personasUnicas'],'personas,',d['estudios']['total'],'estudios,',d['pendientesPatologia'],'papanicolaous en laboratorio')"
+curl -s -H "authorization: Bearer $TOKEN" "$API/jornadas" | python3 -c "import json,sys;[print('  jornada',j['fecha'],j['comunidad'],'·',j['pacientesPrevias'],'pacientes') for j in json.load(sys.stdin)]"

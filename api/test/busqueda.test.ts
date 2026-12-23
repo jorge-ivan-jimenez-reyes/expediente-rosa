@@ -4,6 +4,7 @@
 import { describe, it, expect, afterAll, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import Valkey from 'iovalkey';
+import { comoRol } from './ayuda';
 
 const URL_BUNDLE = process.env.VALKEY_BUNDLE_URL ?? 'redis://localhost:6380/15';
 async function hayBundle() {
@@ -20,7 +21,8 @@ if (!disponible && process.env.VALKEY_BUNDLE_URL) throw new Error('VALKEY_BUNDLE
 
 describe.skipIf(!disponible)('buscar con valkey-search (KNN)', async () => {
   process.env.VALKEY_URL = URL_BUNDLE;
-  const { default: app, valkey, cerrar, preparar } = await import('../src/index');
+  const { default: raiz, valkey, cerrar, preparar } = await import('../src/index');
+  const app = comoRol(raiz, valkey, 'coordinacion');
   vi.setSystemTime(new Date('2026-11-21T19:00:00Z')); // edad 47 = nacida en 1979 solo en 2026
   afterAll(async () => { vi.useRealTimers(); await valkey.flushdb(); await cerrar(); });
 
@@ -38,8 +40,12 @@ describe.skipIf(!disponible)('buscar con valkey-search (KNN)', async () => {
     ];
     await app.request('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dispositivo: 't', eventos }) });
     expect(await preparar()).toBe('valkey-search');
-    await new Promise((r) => setTimeout(r, 200)); // el índice HNSW se llena en segundo plano
-    const r = await (await app.request('/api/buscar?nombre=Ma.%20Lupe&apellidoPaterno=Hdz&apellidoMaterno=Belasquez&edad=47')).json() as any;
+    const buscar = async () => (await app.request('/api/buscar?nombre=Ma.%20Lupe&apellidoPaterno=Hdz&apellidoMaterno=Belasquez&edad=47')).json() as any;
+    // El índice se llena en segundo plano. Mientras tanto tiene que encontrarla igual: contestar
+    // «no hay nadie» haría que la registren otra vez.
+    let r = await buscar();
+    expect(r.resultados.map((x: any) => x.paciente.id)).toContain(eventos[0].paciente.id);
+    await vi.waitFor(async () => { r = await buscar(); expect(r.motor).toBe('valkey-search'); }, { timeout: 10_000, interval: 100 });
     expect(r.motor).toBe('valkey-search');
     expect(r.resultados[0].paciente.id).toBe(eventos[0].paciente.id);
     expect(r.resultados[0].distancia).toBeLessThan(0.05);

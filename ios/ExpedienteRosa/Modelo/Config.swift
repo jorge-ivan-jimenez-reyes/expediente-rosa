@@ -1,9 +1,12 @@
 import Foundation
 
 enum Config {
-    /// URL de la API. Se cambia en Info.plist (API_URL) o en Ajustes con la llave "api_url".
+    /// URL de la API, de Info.plist. Solo en Debug se puede cambiar desde la app (llave "api_url"): en la que se
+    /// entrega, mandaría los expedientes y la sesión a donde alguien escriba.
     static var apiURL: URL {
+        #if DEBUG
         if let s = UserDefaults.standard.string(forKey: "api_url"), !s.isEmpty, let u = URL(string: s) { return u }
+        #endif
         #if targetEnvironment(simulator)
         let llave = "API_URL"               // el simulador llega a la Mac por localhost
         #else

@@ -53,10 +53,12 @@ struct EditarDatosView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Nombre") {
+                Section {
                     campo("Nombre", $nombre)
                     campo("Apellido paterno", $paterno)
                     campo("Apellido materno", $materno)
+                } header: {
+                    Text("Nombre").foregroundStyle(Tema.secundario)
                 }
                 Section {
                     campo("Nacimiento", $nacimiento, ayuda: "AAAA-MM-DD", teclado: .numbersAndPunctuation)
@@ -66,7 +68,7 @@ struct EditarDatosView: View {
                     campo("Municipio", $municipio)
                     campo("ID EIRA", $idEira, mayusculas: true)
                 } footer: {
-                    Text("Solo se mandan los campos que cambies.")
+                    Text("Solo se mandan los campos que cambies.").foregroundStyle(Tema.secundario)
                 }
                 if let error {
                     Section { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Tema.rojo) }

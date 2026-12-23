@@ -1,0 +1,5 @@
+{$DOMINIO} {
+	header Strict-Transport-Security "max-age=31536000"
+	# Sin `log`: la búsqueda lleva nombres en la URL y no deben quedar en un archivo.
+	reverse_proxy api:8787
+}

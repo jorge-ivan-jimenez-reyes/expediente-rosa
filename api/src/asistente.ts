@@ -1,6 +1,7 @@
 // Asistente de coordinación. Regla de oro: las cifras las calcula la API; el modelo
-// de Apple (en la Mac, binario `asistente/`) solo redacta. Aquí todo es puro y se
+// de Apple (en la Mac, binario `asistente/`) es opcional y solo redacta. Aquí todo es puro y se
 // prueba sin Valkey: index.ts junta los datos y llama a armar().
+import { clave, claveComunidad } from './texto';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
@@ -29,7 +30,6 @@ export type Fuente = {
 const DIA_MS = 24 * 60 * 60 * 1000;
 const TZ = 'America/Mexico_City';
 export const LIMITE_CONTEXTO = 6000;
-export const clave = (s: string) => (s ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().trim();
 const aFecha = (iso: string) => new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T12:00:00-06:00` : iso);
 export const diaDe = (iso: string | number) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(typeof iso === 'number' ? new Date(iso) : aFecha(iso));
 const fechaTxt = (iso: string) => new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'short', year: 'numeric', timeZone: TZ }).format(aFecha(iso)).replace(/\./g, '').replace(/ de /g, ' ');
@@ -87,10 +87,10 @@ export function interpretar(pregunta: string, f: Fuente, comunidadElegida?: stri
   const filtros: Filtros = {};
   // Comunidad: la elegida en el panel, o la que se nombre (la más larga gana).
   const comunidades = new Map<string, string>();
-  for (const p of f.pacientes) if (!comunidades.has(clave(p.comunidad)) || /^\p{Lu}/u.test(p.comunidad)) comunidades.set(clave(p.comunidad), p.comunidad);
-  for (const j of f.jornadas) if (!comunidades.has(clave(j.comunidad))) comunidades.set(clave(j.comunidad), j.comunidad);
+  for (const p of f.pacientes) if (!comunidades.has(claveComunidad(p.comunidad)) || /^\p{Lu}/u.test(p.comunidad)) comunidades.set(claveComunidad(p.comunidad), p.comunidad);
+  for (const j of f.jornadas) if (!comunidades.has(claveComunidad(j.comunidad))) comunidades.set(claveComunidad(j.comunidad), j.comunidad);
   const nombrada = [...comunidades.keys()].filter((c) => c.length >= 4 && new RegExp(`\\b${c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(q)).sort((a, b) => b.length - a.length)[0];
-  if (comunidadElegida?.trim()) filtros.comunidad = comunidades.get(clave(comunidadElegida)) ?? comunidadElegida.trim();
+  if (comunidadElegida?.trim()) filtros.comunidad = comunidades.get(claveComunidad(comunidadElegida)) ?? comunidadElegida.trim();
   else if (nombrada) filtros.comunidad = comunidades.get(nombrada);
   const estados = [...new Set(f.pacientes.map((p) => p.estado).concat(f.jornadas.map((j) => j.estado)))].filter((e) => e && e !== 'Sin estado');
   const estado = estados.find((e) => new RegExp(`\\b${clave(e)}\\b`).test(q));
@@ -107,7 +107,7 @@ export function interpretar(pregunta: string, f: Fuente, comunidadElegida?: stri
   if (/vencid/.test(q)) filtros.soloVencidos = true;
 
   // Paciente: por folio o por nombre. Las palabras de la comunidad no cuentan como nombre.
-  const ignorar = new Set([...(filtros.comunidad ? clave(filtros.comunidad).split(/\s+/) : []), ...(estado ? [clave(estado)] : [])]);
+  const ignorar = new Set([...(filtros.comunidad ? claveComunidad(filtros.comunidad).split(/\s+/) : []), ...(estado ? [clave(estado)] : [])]);
   const folios = new Set((q.match(/\b[a-z]{2,4}-[a-z0-9]{3,8}\b/g) ?? []).filter((x) => !/^(bi-rads|asc-us|asc-h)$/.test(x)));
   const palabras = q.split(/[^a-z0-9ñ]+/).filter((w) => w.length >= 4 && !PALABRAS_COMUNES.has(w) && !ignorar.has(w));
   let mencionadas = f.pacientes.filter((p) => folios.has(clave(p.folio)));
@@ -132,7 +132,7 @@ export function interpretar(pregunta: string, f: Fuente, comunidadElegida?: stri
 
 // --- Calcular -------------------------------------------------------------------
 function coincide(fl: Filtros, l: { comunidad: string; estado: string }) {
-  return (!fl.comunidad || clave(fl.comunidad) === clave(l.comunidad)) && (!fl.estado || clave(fl.estado) === clave(l.estado));
+  return (!fl.comunidad || claveComunidad(fl.comunidad) === claveComunidad(l.comunidad)) && (!fl.estado || clave(fl.estado) === clave(l.estado));
 }
 
 export function calcular(f: Fuente, fl: Filtros) {
@@ -170,7 +170,7 @@ export function calcular(f: Fuente, fl: Filtros) {
   };
   const enSeg = new Set(f.seguimiento.map((s) => s.estudioId));
   const jornadas: FilaJornada[] = f.jornadas.filter((j) => coincide(lugar, j)).map((j) => {
-    const ps = f.pacientes.filter((p) => clave(p.comunidad) === clave(j.comunidad));
+    const ps = f.pacientes.filter((p) => claveComunidad(p.comunidad) === claveComunidad(j.comunidad));
     return {
       fecha: j.fecha, comunidad: j.comunidad, estado: j.estado, pacientesPrevias: ps.length,
       estudiosPendientes: ps.reduce((a, p) => a + p.estudios.filter((e) => e.etapa === 'en-laboratorio' || enSeg.has(e.id)).length, 0),
@@ -178,7 +178,7 @@ export function calcular(f: Fuente, fl: Filtros) {
   });
   const bitacora: FilaBitacora[] = f.bitacora
     .filter((b) => b.tipo !== 'consulta-asistente')
-    .filter((b) => !fl.comunidad || (b.pacienteId ? (porId.get(b.pacienteId) && coincide(lugar, porId.get(b.pacienteId)!)) : (!b.comunidad || clave(b.comunidad) === clave(fl.comunidad))))
+    .filter((b) => !fl.comunidad || (b.pacienteId ? (porId.get(b.pacienteId) && coincide(lugar, porId.get(b.pacienteId)!)) : (!b.comunidad || claveComunidad(b.comunidad) === claveComunidad(fl.comunidad))))
     .slice(0, 40)
     .map((b) => ({ cuando: b.cuando, tipo: b.tipo, autor: b.autor || 'sin registro', folio: b.folio ?? null }));
   return { seguimiento, patologia, resumen, jornadas, bitacora };
@@ -257,7 +257,7 @@ function textoHoy(f: Fuente, c: ReturnType<typeof calcular>, fl: Filtros) {
   const hoy = diaDe(f.ahora);
   const porId = new Map(f.pacientes.map((p) => [p.id, p]));
   const deHoy = f.bitacora.filter((b) => b.tipo !== 'consulta-asistente' && diaDe(b.cuando) === hoy)
-    .filter((b) => !fl.comunidad || (b.pacienteId && porId.get(b.pacienteId) && clave(porId.get(b.pacienteId)!.comunidad) === clave(fl.comunidad)) || (b.comunidad && clave(b.comunidad) === clave(fl.comunidad)));
+    .filter((b) => !fl.comunidad || (b.pacienteId && porId.get(b.pacienteId) && claveComunidad(porId.get(b.pacienteId)!.comunidad) === claveComunidad(fl.comunidad)) || (b.comunidad && claveComunidad(b.comunidad) === claveComunidad(fl.comunidad)));
   const pend = c.resumen.pendientesPatologia;
   const cola = `Quedan ${plural(pend, 'papanicolaou', 'papanicolaous')} esperando al patólogo.`;
   if (!deHoy.length) return `Hoy no hay movimientos en la bitácora${fl.comunidad ? ` de ${fl.comunidad}` : ''}. ${cola}`;
@@ -279,7 +279,7 @@ function textoHoy(f: Fuente, c: ReturnType<typeof calcular>, fl: Filtros) {
   }).filter(Boolean);
   // Estudios registrados o interpretados hoy que quedaron en seguimiento.
   const idsHoy = new Set(f.bitacora.filter((b) => diaDe(b.cuando) === hoy && (b.tipo === 'estudio' || b.tipo === 'interpretacion')).map((b) => b.estudioId).filter(Boolean));
-  const nuevos = f.seguimiento.filter((s) => idsHoy.has(s.estudioId) && (!fl.comunidad || clave(porId.get(s.pacienteId)?.comunidad ?? '') === clave(fl.comunidad))).length;
+  const nuevos = f.seguimiento.filter((s) => idsHoy.has(s.estudioId) && (!fl.comunidad || claveComunidad(porId.get(s.pacienteId)?.comunidad ?? '') === claveComunidad(fl.comunidad))).length;
   const seg = nuevos ? `${plural(nuevos, 'estudio anormal entró', 'estudios anormales entraron')} a seguimiento.` : '';
   return [frases.length ? `Hoy: ${frases.join('; ')}.` : '', seg, cola].filter(Boolean).join(' ');
 }
@@ -368,27 +368,153 @@ export function armar(pregunta: string, f: Fuente, comunidad?: string): Armado {
 }
 
 // --- Revisar lo que redactó el modelo ------------------------------------------
-// Si escribe un folio o un número que no está en el contexto, no se usa.
-const NO_FOLIO = /^(BI-RADS|ASC-US|ASC-H)$/i;
-export function revisar(respuesta: string, contexto: string): { ok: boolean; motivo?: string } {
+// Se compara con la respuesta calculada (sinModelo), nunca con el contexto: ahí hay fechas,
+// horas y bitácora donde cualquier número aparece. La calculada se corta en trozos (en la
+// puntuación y en «y») y la redacción tiene que ser esos mismos trozos, completos y en orden,
+// unidos solo por puntuación y unas pocas palabras de enlace. Así cada cifra sigue pegada a lo
+// que cuenta y a su folio, y lo que no se reconoce se rechaza. Todo es obligatorio salvo tres
+// detalles: los días que quedan entre paréntesis, la comunidad junto al folio de la paciente
+// y el encabezado de una lista de folios. Si falta algún plazo, los demás van entre paréntesis:
+// en «SMP-014 y JUX-007, quedan 15 días» el plazo parecería de las dos.
+type Trozo = {
+  t: string[];
+  grupo: boolean;       // iba entre paréntesis: dato del trozo anterior
+  oracion: number;
+  union: string;        // lo que había entre el trozo anterior y este
+  opcional: boolean;    // la redacción lo puede omitir
+  plazo: boolean;       // días de la paciente cuyo folio va justo antes
+  lista: boolean;       // encabezado con conteo de una lista de folios: «2 pacientes de X con BI-RADS 4…:»
+};
+const FOLIO = /^[A-Z]{1,4}-[A-Z0-9]{3,8}$/;
+const NO_FOLIO = /^(BI-RADS|ASC-US|ASC-H)$/;
+const esFolio = (x: string) => FOLIO.test(x) && !NO_FOLIO.test(x);
+const CLASIFICACION = /^(bi-rads \w+|asc-us|asc-h|lsil|hsil|agc|carcinoma)$/;
+const CORTE = /^[.,;:()y]$/;
+
+const UNIDADES = ('cero uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciseis diecisiete dieciocho ' +
+  'diecinueve veinte veintiuno veintidos veintitres veinticuatro veinticinco veintiseis veintisiete veintiocho veintinueve').split(' ');
+const DECENAS = 'treinta cuarenta cincuenta sesenta setenta ochenta noventa cien'.split(' ');
+const NUMERO = new Map<string, number>([
+  ...UNIDADES.map((w, i) => [w, i] as const), ...DECENAS.map((w, i) => [w, 30 + i * 10] as const), ['un', 1], ['una', 1], ['veintiun', 21], ['veintiuna', 21],
+]);
+
+// Palabras sin acentos, con los números en cifra. Los folios se quedan en mayúsculas.
+// Cualquier otro signo (¿, %, comillas) es una palabra más: si no está en la calculada, no pasa.
+function palabras(texto: string): string[] {
+  const crudas = texto.match(/BI-RADS \d\w*|\d+(?:[.,]\d+)+|[\p{L}\p{M}\d]+(?:-[\p{L}\p{M}\d]+)*|[^\s]/giu) ?? [];
+  const xs = crudas.map((x) => (esFolio(x) ? x : clave(x)));
+  const salida: string[] = [];
+  for (let i = 0; i < xs.length; i++) {
+    let n = NUMERO.get(xs[i]);
+    if (n === undefined) { salida.push(xs[i]); continue; }
+    const u = NUMERO.get(xs[i + 2]);
+    if (n >= 30 && n < 100 && xs[i + 1] === 'y' && u !== undefined && u >= 1 && u <= 9) { n += u; i += 2; }
+    salida.push(String(n));
+  }
+  return salida;
+}
+
+function trozos(calculada: string[]): Trozo[] {
+  const salida: Trozo[] = [];
+  let dentro = false, oracion = 0, union: string[] = [], actual: Trozo | null = null;
+  for (const x of calculada) {
+    if (!CORTE.test(x)) {
+      if (!actual) { actual = { t: [], grupo: dentro, oracion, union: union.join(' '), opcional: false, plazo: false, lista: false }; salida.push(actual); union = []; }
+      actual.t.push(x);
+      continue;
+    }
+    actual = null;
+    union.push(x);
+    if (x === '(') dentro = true;
+    else if (x === ')') dentro = false;
+    else if (!dentro && /[.;:]/.test(x)) oracion++;
+  }
+  salida.forEach((z, k) => {
+    const lista = salida.slice(k + 1).find((s) => !s.grupo);
+    z.lista = !z.grupo && /^\d+$/.test(z.t[0]) && !!lista && lista.oracion === z.oracion + 1 && lista.union.endsWith(':') && esFolio(lista.t[0]);
+    const anterior = salida[k - 1];
+    z.plazo = z.grupo && !!anterior && !anterior.grupo && esFolio(anterior.t[0]);
+    const comunidad = z.union === ',' && !!anterior?.grupo && esFolio(anterior.t[0]);
+    z.opcional = z.lista || (z.grupo && (z.t[0] === 'quedan' || comunidad));
+  });
+  return salida;
+}
+
+// ¿Se puede usar el trozo j después del último usado (k - 1)?
+function alcanza(zs: Trozo[], k: number, j: number) {
+  // Un paréntesis no cambia de dueño: solo se llega a él saltando otros paréntesis.
+  return zs.slice(k, j).every((z) => z.opcional && (z.grupo || !zs[j]?.grupo));
+}
+
+// ¿Son un enlace válido las palabras que quedaron entre dos trozos?
+function enlaza(zs: Trozo[], k: number, j: number, entre: string) {
+  const z = zs[j];
+  if (j === k && entre === z.union) return true;
+  if (z.grupo) return /^[,(]? ?(le|con|esta|tiene)?$/.test(entre);
+  const abre = '(es|son|hay|tiene|tienen|a)?';
+  if (k === 0) return new RegExp(`^${abre}$`).test(entre);
+  const nueva = z.oracion !== zs[k - 1].oracion;
+  const y = nueva || /[y.;]$/.test(z.union);
+  const separa = y ? '([.,;:]? ?y|[.,;:])' : '[.,;:]';
+  // Antes de un folio hace falta un corte: si no, la cifra anterior parecería suya.
+  return new RegExp(`^\\)? ?${separa}${esFolio(z.t[0]) ? '' : '?'} ?${abre}$`).test(entre);
+}
+
+function mismaInformacion(r: string[], zs: Trozo[]): boolean {
+  const en = (i: number, t: string[]) => t.length > 0 && t.every((x, n) => r[i + n] === x);
+  // i: palabra de la redacción; k: siguiente trozo. La clasificación por la que se filtró la
+  // lista vale para todos sus folios, así que puede ir después de cualquiera.
+  // falta: hay pacientes sin su plazo (omitido, o contadas en «y 8 más»); suelto: hay un plazo
+  // sin paréntesis. Las dos cosas juntas se rechazan.
+  const seguir = (i: number, k: number, falta: boolean, suelto: boolean): boolean => {
+    const omite = (j: number) => falta || zs.slice(k, j).some((z) => z.plazo) || /^\d+ mas$/.test(zs[j]?.t.join(' ') ?? '');
+    if (k > 0 && alcanza(zs, k, zs.length) && !(suelto && omite(zs.length)) && /^[).]*$/.test(r.slice(i).join(''))) return true;
+    const ultimo = zs[k - 1];
+    const encabezado = ultimo && zs.find((z) => z.lista && (z.oracion === ultimo.oracion || z.oracion + 1 === ultimo.oracion));
+    for (let n = 0; n <= 4 && i + n < r.length; n++) {
+      const entre = r.slice(i, i + n).join(' ');
+      if (encabezado?.t.includes(r[i + n]) && CLASIFICACION.test(r[i + n]) && /^\)? ?,? ?(con|tiene|tienen)$/.test(entre) && seguir(i + n + 1, k, falta, suelto)) return true;
+      for (let j = k; j < zs.length; j++) {
+        if (!alcanza(zs, k, j) || !enlaza(zs, k, j, entre)) continue;
+        const { t, lista, plazo } = zs[j];
+        const f = omite(j), s = suelto || (plazo && !entre.startsWith('('));
+        if (f && s) continue;
+        // De una lista basta el conteo («Son 2: …»): los folios que siguen son obligatorios.
+        for (const forma of lista ? [t, t.slice(0, 2), t.slice(0, 1)] : [t]) if (en(i + n, forma) && seguir(i + n + forma.length, j + 1, f, s)) return true;
+      }
+    }
+    return false;
+  };
+  return seguir(0, 0, false, false);
+}
+
+export function revisar(respuesta: string, calculada: string): { ok: boolean; motivo?: string } {
   // Copió un renglón de tabla en vez de redactar.
   if (respuesta.includes('|')) return { ok: false, motivo: 'copió una tabla' };
-  // Folio = mayúsculas y números con guion (JUX-007, ER-9NLRAS). Los autores («enf-hue») no cuentan.
-  const ctx = contexto.toUpperCase();
-  const foliosResp = (respuesta.match(/\b[A-Z]{2,4}-[A-Z0-9]{3,8}\b/g) ?? []).filter((x) => !NO_FOLIO.test(x));
-  for (const fo of foliosResp) if (!new RegExp(`\\b${fo}\\b`).test(ctx)) return { ok: false, motivo: `folio ${fo}` };
-  const sinFolios = (t: string) => t.replace(/\b[A-Za-z]{2,4}-[A-Za-z0-9]{3,8}\b/g, ' ');
-  const numsCtx = new Set(sinFolios(contexto).match(/\d+/g) ?? []);
-  for (const n of sinFolios(respuesta).match(/\d+/g) ?? []) if (!numsCtx.has(n)) return { ok: false, motivo: `número ${n}` };
-  return { ok: true };
+  const r = palabras(respuesta), c = palabras(calculada);
+  const nuevas = r.filter((x) => !c.includes(x));
+  // Primero lo que se puede nombrar; el motivo nunca lleva el texto del modelo.
+  const folio = nuevas.find(esFolio);
+  if (folio) return { ok: false, motivo: `folio ${folio}` };
+  const clasificacion = nuevas.find((x) => CLASIFICACION.test(x));
+  if (clasificacion) return { ok: false, motivo: `clasificación ${clasificacion.toUpperCase()}` };
+  const numero = nuevas.find((x) => /^\d+$/.test(x));
+  if (numero) return { ok: false, motivo: `número ${numero}` };
+  return mismaInformacion(r, trozos(c)) ? { ok: true } : { ok: false, motivo: 'agregó, cambió o quitó algo' };
 }
 
 // --- Binario de Apple -------------------------------------------------------------
 export type ResultadoModelo = { ok: true; respuesta: string; ms: number } | { ok: false; codigo: number | null; error: string; ms: number };
 let cola: Promise<unknown> = Promise.resolve();
 
+// Única puerta al modelo, para responder y para precalentar. Está apagado salvo que
+// ASISTENTE_MODELO valga exactamente «1»; apagado devuelve null y no ejecuta nada.
+export async function usarModelo(bin: string, entrada: object, timeoutMs?: number): Promise<ResultadoModelo | null> {
+  return process.env.ASISTENTE_MODELO === '1' ? llamarModelo(bin, entrada, timeoutMs) : null;
+}
+
 // Una llamada a la vez: el modelo del sistema rechaza peticiones simultáneas.
-export function llamarModelo(bin: string, entrada: object, timeoutMs = 45_000): Promise<ResultadoModelo> {
+function llamarModelo(bin: string, entrada: object, timeoutMs = 45_000): Promise<ResultadoModelo> {
   const tarea = cola.then(() => correr(bin, entrada, timeoutMs));
   cola = tarea.catch(() => undefined);
   return tarea;

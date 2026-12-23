@@ -16,13 +16,14 @@ Queremos que una paciente que regresa sea reconocida aunque su nombre esté escr
 3. Segunda visita con su historial.
 4. Simulación verificable sin señal → sincroniza al volver.
 
-## Usuarios (sin login: selector de rol arriba)
+## Usuarios (cada quien entra con su cuenta; el rol sale de la cuenta)
 
 | Rol | Qué hace |
 |---|---|
 | Enfermería | Busca, da de alta, toma consentimiento firmado, escanea hojas viejas |
 | Médico | Ve el expediente y el resumen, agrega estudios y resultados |
 | Coordinadora | Revisa posibles duplicados del servidor: une o separa |
+| Patología | Interpreta los papanicolaous en el panel |
 
 ## Pantallas (app iOS, SwiftUI + SwiftData, iOS 26)
 
@@ -40,7 +41,7 @@ Si Foundation Models no está disponible (simulador o iPhone sin Apple Intellige
 - Datos mínimos: no se piden dirección, teléfono ni CURP.
 - Consentimiento expreso y firmado: la LFPDPPP 2025 lo pide así para datos de salud.
 - La IA corre en el teléfono: los datos de salud no salen a la nube para usar el modelo.
-- Cada rol ve solo lo que necesita: enfermería no ve resultados.
+- Cada rol ve solo lo que necesita: enfermería no ve resultados. Lo decide el servidor: a su teléfono no le llegan (ver «Qué recibe cada rol»).
 - Solo datos ficticios.
 
 ## Arquitectura
@@ -49,11 +50,11 @@ Si Foundation Models no está disponible (simulador o iPhone sin Apple Intellige
 - **API** (`api/`, ya hecha y probada): Hono + Valkey.
   - Endpoints: `POST /api/sync`, `GET /api/pacientes?comunidad=`, `GET /api/pacientes/:id`, `GET /api/duplicados`, `POST /api/duplicados/resolver`, `GET /api/estadisticas`.
   - Valkey guarda pacientes (hash), estudios (lista), índice de coincidencias (sets por apellido fonético + año), envíos ya aplicados (`SET NX`), cola de duplicados (sorted set) y bitácora (stream).
-- **Coincidencias:** `api/src/coincidencias.ts`. La versión Swift debe dar el mismo resultado; los casos de `api/test/coincidencias.test.ts` son la referencia.
+- **Coincidencias:** `api/src/coincidencias.ts`. Las versiones en Swift y Kotlin deben dar el mismo resultado; los casos de `contrato/casos-coincidencias.json` son la referencia.
 
 ## Fuera de alcance hoy
 
-Login, WhatsApp, entrega de resultados en PDF (reto 4), panel web y despliegue en la nube (si sobra tiempo, la API va en un EC2).
+WhatsApp, entrega de resultados en PDF (reto 4), panel web y despliegue en la nube (si sobra tiempo, la API va en un EC2).
 
 ## Reparto por agente (carpetas separadas, nadie pisa a otro)
 
@@ -72,23 +73,65 @@ Orden: el 0 primero (15 min). Después 1, 2, 3 y 5 en paralelo. El 4 arranca con
 
 Todos bajo `/api`. Los nuevos (Carril C) solo agregan; los contratos de `sync`, `pacientes` y `duplicados` no cambiaron.
 
+Sesión: `POST /sesion` con `{ usuario, contrasena }` → `{ token, cuenta: { login, rol, nombre, cedula? }, venceEnDias }` y una cookie para el panel; pide `Content-Type: application/json` (415 si no). También deja una cookie `dispositivo-…` de 180 días: ese aparato tiene su propio límite de intentos, y un ataque desde otro lado no lo bloquea. Se invalida con un cambio de contraseña, una baja o `cerrar-sesiones`. `GET /sesion` → la cuenta; `DELETE /sesion` la cierra. Todo lo demás, salvo `/salud`, pide `Authorization: Bearer <token>` o la cookie. 401 sin sesión, 403 si el rol no puede, 429 tras demasiados fallos, 413 si el cuerpo pasa de 16 KB (2 MB en `/sync`). Los roles de cada ruta están en `api/src/index.ts`, en `solo(...)`. Donde una ruta de abajo acepta `autor`, `patologo` o `cedula`, la API los ignora y usa los de la cuenta. La excepción es `/sync`: ahí el autor es quien capturó sin señal, y la cuenta que lo subió queda aparte en `sincronizo`.
+
 | Método y ruta | Devuelve |
 |---|---|
 | `POST /sync` | `{ aplicados, repetidos, posiblesDuplicados[] }` |
-| `GET /pacientes?comunidad=` · `GET /pacientes/:id` | Paciente(s) con `estudios[]` (nota y consentimiento ya descifrados) |
-| `GET /duplicados` · `POST /duplicados/resolver` | Cola de pares `{ llave, puntaje, razones, a, b }` · `{ ok }` (unir también mueve el seguimiento) |
-| `GET /seguimiento?comunidad=` | Estudios `anormal` sin atender, vencidos primero: `[{ estudioId, tipo, fecha, fechaLimite, vencido, diasRestantes, paciente{id, folio, nombre, apellidos, comunidad} }]`. Límite = fecha del estudio + 15 días. Valkey: sorted set `seguimiento` |
+| `GET /pacientes?comunidad=` · `GET /pacientes/:id` | Paciente(s) con `estudios[]` (nota y consentimiento ya descifrados), según el rol. La lista sin `comunidad`, o con puros espacios, responde 400 `{ error }` a enfermería y médico; coordinación recibe todas |
+| `GET /duplicados` · `POST /duplicados/resolver` | Cola de pares `{ llave, puntaje, razones, a, b }` · `{ ok }`. Body `{ a, b, decision: 'unir' \| 'separar' }`; al unir queda `a`. 400 si son la misma, 404 si alguna no existe, 409 si `a` ya se unió a otra o `b` a una distinta; repetir la misma unión responde 200 y no cambia nada. Detalle en «Unir dos fichas» |
+| `GET /seguimiento?comunidad=` | Estudios `anormal` sin atender, vencidos primero: `[{ estudioId, tipo, fecha, fechaLimite, vencido, diasRestantes, paciente{id, folio, nombre, apellidos, comunidad} }]`. Límite = fecha del estudio + 15 días. Valkey: sorted set `seguimiento`. Enfermería recibe otra lista: todos los estudios `interpretado` sin avisar, normales y anormales, por fecha de toma: `[{ estudioId, tipo, fecha, etapa, paciente }]` |
 | `POST /seguimiento/:estudioId/atendido` | `{ ok }` y lo saca de la lista; 404 si no estaba |
-| `GET /jornada/:comunidad?dia=AAAA-MM-DD` | Conteo del día (CDMX): `{ comunidad, dia, altas, estudios, porTipo{…}, anormales, duplicados }`. Valkey: hash `jornada:<comunidad>:<día>` |
-| `GET /jornada/:comunidad/en-vivo` | SSE: `estado` al conectar; luego `alta`, `estudio` con el conteo nuevo; `latido` cada 15 s. Valkey: PUBLISH/SUBSCRIBE `canal:jornada:<comunidad>` |
-| `GET /buscar?nombre=&apellidoPaterno=&apellidoMaterno=&edad=&nacimiento=&comunidad=&k=10` | `{ motor: 'valkey-search' \| 'bloques', resultados: [{ paciente, puntaje, razones, posible, distancia? }] }`. Con `valkey-bundle` usa KNN de valkey-search (`docker-compose.bundle.yml`); si no, los sets de bloque |
+| `GET /jornada/:comunidad?dia=AAAA-MM-DD` | Conteo del día (CDMX): `{ comunidad, dia, altas, estudios, porTipo{…}, anormales, duplicados }`. Enfermería no recibe `anormales`. Valkey: hash `jornada:<comunidad>:<día>` |
+| `GET /jornada/:comunidad/en-vivo` | SSE: `estado` al conectar; luego `alta`, `estudio` con el conteo nuevo; `latido` cada 15 s. A enfermería le llegan sin `resultado` ni `anormales`. Valkey: PUBLISH/SUBSCRIBE `canal:jornada:<comunidad>` |
+| `GET /buscar?nombre=&apellidoPaterno=&apellidoMaterno=&edad=&nacimiento=&comunidad=&k=10` | `{ motor: 'valkey-search' \| 'bloques', resultados: [{ paciente, puntaje, razones, posible, distancia? }] }`. Con `valkey-bundle` (demo) usa KNN de valkey-search; si no (producción), los sets de bloque |
 | `GET /estadisticas` | `{ pacientes, duplicadosPendientes, eventos, seguimientoPendiente, seguimientoVencido }` |
 | `GET /salud` | `{ ok, valkey, cifrado }` |
 | `GET /conflictos` | (Reto 1) Actualizaciones que no se aplicaron, más viejas primero: `[{ id, pacienteId, autor, dispositivo, creado, motivo: 'version-distinta' \| 'paciente-no-existe', versionBase, versionActual, campos: [{ campo, propuesto, actual, alRecibir }], paciente{id, folio, nombre, apellidoPaterno, apellidoMaterno, comunidad} }]`. Valkey: hash `conflicto:<id>` + sorted set `conflictos` (score = fecha) |
 | `POST /conflictos/:id/resolver` | (Reto 1) Body `{ decision: 'aceptar' \| 'rechazar', autor? }` → `{ ok, version? }`. Aceptar aplica lo propuesto encima de lo actual y sube `version`; 404 si ya no está pendiente; 409 si la paciente no existe |
-| `GET /bitacora?limite=50&pacienteId=` | (Reto 1) Stream `eventos` con XREVRANGE, más nuevo primero (limite 1–500): `[{ id, cuando, tipo, autor, dispositivo, pacienteId, otraPacienteId?, estudioId?, visitaId?, conflictoId?, campos?, version? }]`. `tipo`: alta, estudio, visita, actualizacion, conflicto, conflicto-aceptar, conflicto-rechazar, duplicado-unir, duplicado-separar, seguimiento-atendido. Sin datos clínicos: ni resultados, ni clasificación, ni notas, ni valores de campos (solo sus nombres) |
+| `GET /bitacora?limite=50&pacienteId=` | (Reto 1) Stream `eventos` con XREVRANGE, más nuevo primero (limite 1–500): `[{ id, cuando, tipo, autor, dispositivo, pacienteId, otraPacienteId?, estudioId?, visitaId?, conflictoId?, campos?, version?, sincronizo? }]`. En lo que llegó por `/sync`, `autor` es quien capturó según el teléfono y `sincronizo` el login de la cuenta que lo subió. `tipo`: alta, estudio, visita, actualizacion, conflicto, conflicto-aceptar, conflicto-rechazar, duplicado-unir, duplicado-separar, seguimiento-atendido. Sin datos clínicos: ni resultados, ni clasificación, ni notas, ni valores de campos (solo sus nombres) |
 
-Cifrado en reposo: `consentimiento` y `nota` van con AES-256-GCM si hay `CLAVE_DATOS` (32 bytes base64); sin ella se guardan en claro y la API lo avisa en el log.
+Cifrado en reposo: `consentimiento` y `nota` van con AES-256-GCM si hay `CLAVE_DATOS` (32 bytes base64); sin ella se guardan en claro y la API lo avisa en el log. La nota que queda en `declarado` se cifra igual.
+
+### Qué recibe cada rol
+
+Lo decide `vista` en `api/src/vista.ts`, con listas de campos permitidos: un campo nuevo no les llega a enfermería ni a patología hasta que se agregue ahí.
+
+| Dato | Enfermería | Médico y coordinación | Patología |
+|---|---|---|---|
+| Ficha de la paciente | Completa | Completa | `id`, `folio`, nombre, apellidos, `edad` y `comunidad`. Si falta la edad, se calcula de la fecha de nacimiento |
+| Visitas | Sí | Sí | No |
+| Estudios | De todos los tipos, solo `id`, `pacienteId`, `tipo`, `fecha`, `registradoPor`, `visitaId`, `etapa`, `avisadoPor` y `avisadoEn` | Completos, con `declarado` si existe | Solo papanicolaous, completos salvo `declarado` |
+| `GET /seguimiento` | Todo lo interpretado sin avisar, normal o anormal, sin motivo ni plazos | Lo que pide seguimiento, con motivo y plazos | 403 |
+| Conteo de la jornada y tablero en vivo | Sin `anormales` ni `resultado` | Completo | 403 |
+| `estudiosPendientes` de `GET /jornadas` | En laboratorio más interpretados sin avisar | En laboratorio más los de seguimiento | Igual que coordinación |
+
+Enfermería puede marcar el aviso con `POST /estudios/:id/avisado`; la respuesta trae el estudio recortado.
+
+### Qué se acepta de un teléfono
+
+`POST /sync` no rechaza nada por permisos: responde 200 y `aplicados + repetidos` es igual a los eventos enviados. Lo que la cuenta no puede afirmar no se toma por bueno y queda en `declarado`, dentro del estudio: `{ resultado?, clasificacion?, conducta?, etapa?, nota? }`. No cambia al interpretar, avisar ni unir. La regla es `ajustarEstudio` en `api/src/estudio.ts` y usa el rol de la cuenta que sube:
+
+- **Papanicolaou subido por enfermería:** siempre entra como `pendiente` y `en-laboratorio`. Si traía resultado, clasificación, conducta o etapa `interpretado` o `avisado`, todo eso y la nota pasan a `declarado`. Una nota sola se queda en `nota`.
+- **Etapa `avisado`, de cualquier cuenta y tipo de estudio:** no se guarda; la etapa se deduce del resultado. Avisar solo se hace en `POST /estudios/:id/avisado`.
+- **Papanicolaou de médico o coordinación:** con resultado, por ejemplo de una hoja anterior, se acepta. `interpretado` o `avisado` sin resultado va a la cola de patología.
+- **Los demás estudios subidos por enfermería** conservan su resultado: el teléfono puede ser compartido con el médico.
+
+Cola, seguimiento, contadores y tablero salen del estudio ya ajustado. Un reenvío se reconoce por lo que se recibió, así que cuenta como repetido aunque lo suba otra cuenta.
+
+### Unir dos fichas
+
+Unir `b` en `a` es un solo script: pasan a `a` los estudios, las visitas, el seguimiento y las pacientes ya marcadas como distintas; `b` sale de los índices y de la cola de duplicados, y queda guardada con `fusionadaEn`. Entra todo o no entra nada. Después se buscan parecidas de `a`; si la API cae antes, lo completa repetir la unión o el siguiente arranque. Los pares de `a` que ya estaban pendientes se quedan. `separar` quita solo ese par y marca distintas a las dos.
+
+Los teléfonos pueden seguir mandando cosas con el id de `b`. Todo va a la ficha viva, siguiendo `fusionadaEn` hasta la última:
+
+- **Estudios y visitas** se guardan con el `pacienteId` de la ficha viva y cuentan en su comunidad.
+- **Correcciones:** `versionBase` se compara con la versión de `b`, que es la que el teléfono conoce. Si coincide, los campos se aplican en la viva y sube la versión de las dos. Si no, queda un conflicto sobre la viva. `conflictos` en la respuesta de `/sync` conserva el `pacienteId` que mandó el teléfono.
+- **Conflictos de `b` que ya estaban pendientes** se muestran y se aceptan sobre la viva.
+- **Bitácora:** `pacienteId` es la ficha viva y `otraPacienteId`, la que nombró el teléfono.
+- **Reenvíos** de lo que `b` recibió antes de unirse cuentan como repetidos.
+
+Los estudios que quedaron escondidos en fichas unidas antes de este cambio no se mueven solos. Si datos viejos forman un círculo de `fusionadaEn`, lo que llega se queda en la ficha recibida.
 
 ### Reto 1 (definición oficial de EIRA): campos y eventos nuevos
 
@@ -98,8 +141,12 @@ Todo es opcional y se agregó sin cambiar los contratos anteriores.
 - `Estudio`: `visitaId?`, `clasificacion?` (texto, p. ej. «BI-RADS 4», «Bethesda: LSIL»), `conducta?`: `rutina-1-anio` \| `mastografia-tamizaje` \| `imagen-complementaria` \| `evaluacion-6-meses` \| `referencia`.
 - `GET /pacientes` y `GET /pacientes/:id` devuelven también `visitas[]` (ordenadas por fecha). Valkey: hash `visita:<id>` + sorted set `paciente:<id>:visitas` (score = fecha). Unir mueve también las visitas.
 - `POST /sync` responde además `conflictos: [{ pacienteId, campos[] }]`.
-- `GET /seguimiento` agrega `motivo` a cada fila. Regla: resultado `anormal`, BI-RADS 4 o 5, Bethesda anormal (ASC-US, ASC-H, LSIL, HSIL, AGC, carcinoma) o conducta `referencia` → 15 días; BI-RADS 3 o conducta `evaluacion-6-meses` → 6 meses.
+- `GET /seguimiento` agrega `motivo` a cada fila. La regla vive en `api/src/reglas.ts` y sus casos en `contrato/casos-seguimiento.json`: resultado `anormal`, BI-RADS 4 o 5, Bethesda que no sea negativa o conducta `referencia` → 15 días; BI-RADS 3 o conducta `evaluacion-6-meses` → 6 meses.
+- `GET /seguimiento/incompletos?comunidad=` (médico y coordinación): BI-RADS 0 sin otra mastografía o ultrasonido después. No lleva `fechaLimite`: el plazo está pendiente de que lo defina el equipo médico.
 - `GET /estadisticas` agrega `conflictosPendientes`. `POST /duplicados/resolver` y `POST /seguimiento/:id/atendido` aceptan `autor?` para la bitácora.
+- `GET /organizacion` (sin sesión) → `{ nombre, nombreLegal?, logo?, estados[] }`. Sale de un archivo como `panel/organizaciones/eira.json`; `ORGANIZACION=/ruta.json` usa otro. Si el archivo está mal, la API no arranca.
+- `GET /pacientes` manda `ETag`; con `If-None-Match` responde **304** sin cuerpo si nada cambió. Toda respuesta de `/api` lleva `Cache-Control: no-store`: el cliente guarda el `ETag`, no la caché.
+- Comunidad: se compara sin acentos, mayúsculas ni espacios de más (`claveComunidad` en `api/src/texto.ts`), en los índices, los filtros y los canales. Las llaves `<comunidad>` de este documento van con esa forma.
 - Coincidencias: si las dos pacientes traen `entidadNacimiento` y es distinta, el par igual entra a la cola de duplicados, con 0.1 menos de puntaje y la razón «distinta entidad de nacimiento». **Es un ajuste solo del servidor** (`ajusteEntidad` en `api/src/index.ts`); `coincidencias.ts` y su gemelo Swift no cambiaron.
 
 Eventos nuevos de `POST /sync`:
@@ -123,7 +170,7 @@ Lo pidió EIRA: al volver una brigada quieren ver cuántas personas atendieron p
 | Método y ruta | Devuelve |
 |---|---|
 | `GET /patologia?estado=&comunidad=` | Estudios en `en-laboratorio`, el que más espera primero: `[{ estudio{id, tipo, fecha, etapa}, paciente{id, folio, nombre, apellidoPaterno, apellidoMaterno, edad, comunidad}, estado, diasEsperando }]` |
-| `POST /estudios/:id/interpretacion` | Body `{ resultado: 'normal' \| 'anormal', clasificacion?: string (Bethesda: «Negativa», «ASC-US», «LSIL», «HSIL», «ASC-H», «AGC», «Carcinoma»), nota?: string ≤500, patologo: string, cedula?: string }` → `{ ok, seguimiento, estudio }`. Guarda resultado, clasificación, nota (cifrada), `etapa: 'interpretado'`, `interpretadoPor`, `interpretadoEn`; lo saca de `patologia:pendientes`. Si es anormal o la Bethesda no es «Negativa» (ni NILM), entra a `/seguimiento` con límite = hoy + 15 días y motivo «Bethesda X» o «resultado anormal». Bitácora `interpretacion` con autor = patólogo, pacienteId y estudioId, sin datos clínicos. 400 cuerpo inválido, 404 no existe, 409 ya interpretado o avisado |
+| `POST /estudios/:id/interpretacion` | Body `{ resultado: 'normal' \| 'anormal', clasificacion?: string (Bethesda: «Negativa», «ASC-US», «LSIL», «HSIL», «ASC-H», «AGC», «Carcinoma»), nota?: string ≤500, patologo: string, cedula?: string }` → `{ ok, seguimiento, estudio }`. Guarda resultado, clasificación, nota (cifrada), `etapa: 'interpretado'`, `interpretadoPor`, `interpretadoEn`; lo saca de `patologia:pendientes`. Si es anormal o la Bethesda no es «Negativa» (ni NILM), entra a `/seguimiento` con límite = hoy + 15 días y motivo «Bethesda X» o «resultado anormal». Bitácora `interpretacion` con autor = patólogo, pacienteId y estudioId, sin datos clínicos. 400 cuerpo inválido, 404 no existe, 409 ya interpretado o avisado, 503 si trae nota y la que ya había no se puede abrir con la `CLAVE_DATOS` actual (no se guarda nada) |
 | `POST /estudios/:id/avisado` | Body `{ autor? }` (por omisión «brigada») → `{ ok, estudio }` con `etapa: 'avisado'`, `avisadoPor`, `avisadoEn`; bitácora `avisado`. 404 no existe, 409 si aún no está interpretado o ya estaba avisado |
 | `GET /resumen?estado=&comunidad=` | `{ corte, filtros{estado?, comunidad?}, personasUnicas, visitas, estudios{ total, porTipo{mastografia, ultrasonido, papanicolaou, exploracion}, porResultado{normal, anormal, pendiente}, porEtapa{tomado, 'en-laboratorio', interpretado, avisado} }, anormales, pendientesPatologia, seguimientoVencido, duplicadosPendientes, porEstado[{estado, personas, estudios, anormales, pendientesPatologia}], porComunidad[{comunidad, estado, personas, estudios, anormales, pendientesPatologia}] }`. Personas = pacientes sin `fusionadaEn` (un par pendiente cuenta 2; `duplicadosPendientes` lo dice). Personas por estado/comunidad de la paciente; estudios por los de su visita. Con filtro, seguimiento vencido y duplicados cuentan solo los de las pacientes que entran. Grupos ordenados por personas |
 | `GET /panel`, `GET /panel/*` | Panel web estático de la carpeta `panel/` (raíz del repo; `PANEL_DIR` lo cambia). `/panel` redirige a `/panel/` (`index.html`). En docker, `docker-compose.yml` monta `./panel:/panel` |
@@ -137,22 +184,23 @@ Coordinación programa en el panel a qué comunidad va la brigada y qué día; l
 | Método y ruta | Devuelve |
 |---|---|
 | `POST /jornadas` | Body `{ comunidad, estado, municipio?, fecha: 'AAAA-MM-DD', equipo?: string[] (≤20), nota?: string ≤300, autor }` → **201** `{ id, comunidad, estado, municipio, fecha, equipo, nota, autor, creada }` (`municipio` y `nota` en `null` si no vienen, `equipo` `[]`). Valkey: hash `jornada:<id>` (id = UUID, no choca con los contadores `jornada:<comunidad>:<día>`) + sorted set `jornadas` (score = medianoche CDMX de `fecha`, epoch ms). Bitácora `jornada-programada` con `autor`, `jornadaId` y `comunidad`, sin pacientes ni datos clínicos. 400 cuerpo inválido (fecha que no existe, como `2026-02-30`, también) |
-| `GET /jornadas?desde=AAAA-MM-DD&dias=N` | Por omisión desde hoy (CDMX) y 30 días (`dias` 1–366; el rango es `[desde, desde + dias)`). `[{ id, comunidad, estado, municipio, fecha, equipo, nota, autor, creada, pacientesPrevias, estudiosPendientes }]` por fecha. `pacientesPrevias` = pacientes sin `fusionadaEn` con esa comunidad; `estudiosPendientes` = estudios de esas pacientes en `seguimiento` o con `etapa: 'en-laboratorio'` (cada estudio cuenta una vez). La comunidad se compara sin mayúsculas ni acentos |
+| `GET /jornadas?desde=AAAA-MM-DD&dias=N` | Por omisión desde hoy (CDMX) y 30 días (`dias` 1–366; el rango es `[desde, desde + dias)`). `[{ id, comunidad, estado, municipio, fecha, equipo, nota, autor, creada, pacientesPrevias, estudiosPendientes }]` por fecha. `pacientesPrevias` = pacientes sin `fusionadaEn` con esa comunidad; `estudiosPendientes` = estudios de esas pacientes en `seguimiento` o con `etapa: 'en-laboratorio'` (cada estudio cuenta una vez); para enfermería, los `en-laboratorio` y los `interpretado` sin avisar. La comunidad se compara sin mayúsculas ni acentos |
 | `DELETE /jornadas/:id` | `autor` en query (`?autor=`) o en el body (por omisión «coordinadora») → `{ ok }`; borra el hash y la saca de `jornadas`. Bitácora `jornada-cancelada` con `autor`, `jornadaId` y `comunidad`. 404 si no existe |
 
-`GET /bitacora` suma `jornadaId?` y `comunidad?` a cada fila, y `tipo` suma `jornada-programada`, `jornada-cancelada` y `consulta-asistente`. Panel: vista **Jornadas** (Coordinación) con la lista, «Programar jornada» y cancelar con confirmación.
+`GET /bitacora` suma a cada fila `login?` (la cuenta que firma; el panel lo muestra si dos personas se llaman igual), `jornadaId?` y `comunidad?`. `cuenta-bloqueada` trae `cuenta`: aparece la primera vez en 15 minutos que una cuenta llega a su tope de contraseñas malas. `tipo` suma `jornada-programada`, `jornada-cancelada` y `consulta-asistente`. Panel: vista **Jornadas** (Coordinación) con la lista, «Programar jornada» y cancelar con confirmación.
 
 ### Asistente de coordinación
 
-Coordinación pregunta en español en el panel y recibe 1 a 3 frases con cifras y folios. Regla: **las cifras las calcula la API; el modelo solo redacta.** El modelo es el de Apple (Foundation Models) y corre en la misma Mac que la API, con el binario `asistente/`; nada sale a la nube.
+Coordinación pregunta en español en el panel y recibe 1 a 3 frases con cifras y folios. Regla: **las cifras las calcula la API.** Por defecto también responde la API, con una redacción fija. El modelo es opcional y solo redacta: es el de Apple (Foundation Models) y corre en la misma Mac que la API, con el binario `asistente/`; nada sale a la nube.
 
 | Método y ruta | Devuelve |
 |---|---|
 | `POST /asistente` | Body `{ pregunta: string 1–500, comunidad?: string, autor?: string }` → `{ respuesta, motor: 'apple' \| 'sin-modelo', motivo?, ms, datosUsados }`. 400 si falta la pregunta |
 
-- `api/src/asistente.ts` lee la pregunta con reglas (comunidad, estado, tipo de estudio, BI-RADS o Bethesda, «vencid», nombre o folio de una paciente) y elige una intención: `seguimiento`, `patologia`, `hoy`, `paciente`, `jornadas` o `general`. Con eso calcula una **respuesta calculada** y arma el contexto (< 6 000 caracteres): resumen filtrado, seguimiento sin atender (folio, estudio, clasificación, días vencido o restantes, comunidad), papanicolaous esperando (folio, días), jornadas programadas a 30 días, las últimas 40 entradas de bitácora (sin `consulta-asistente`) y, si la pregunta nombra a una paciente que existe, su línea de tiempo (visitas, estudios con tipo, fecha, resultado, clasificación y etapa, seguimiento y bitácora). La respuesta calculada va al final del contexto.
+- `api/src/asistente.ts` lee la pregunta con reglas (comunidad, estado, tipo de estudio, BI-RADS o Bethesda, «vencid», nombre o folio de una paciente) y elige una intención: `seguimiento`, `patologia`, `hoy`, `paciente`, `jornadas` o `general`. Con eso calcula una **respuesta calculada** y arma el contexto (< 6 000 caracteres): resumen filtrado, seguimiento sin atender (folio, estudio, clasificación, días vencido o restantes, comunidad), papanicolaous esperando (folio, días), jornadas programadas a 30 días, las últimas 40 entradas de bitácora (sin `consulta-asistente`) y, si la pregunta nombra a una paciente que existe, su línea de tiempo (visitas, estudios con tipo, fecha, resultado, clasificación y etapa, seguimiento y bitácora). La respuesta calculada va al final del contexto, salvo en `general`, donde es el resumen en una frase y no se incluye.
+- **Apagado por defecto.** Solo `ASISTENTE_MODELO=1` activa el modelo; ausente, vacía o con otro valor, la API no ejecuta el binario ni al responder ni al arrancar, aunque exista o se defina `ASISTENTE_BIN`. Sale la respuesta calculada con `motor: 'sin-modelo'`, `ms: 0` y sin `motivo`. Lo que sigue aplica solo con el modelo activado.
 - El binario (`ASISTENTE_BIN`, por omisión `asistente/.build/release/asistente` en la raíz del repo) recibe `{pregunta, contexto}` por stdin y devuelve `{respuesta}`. Timeout 45 s, una llamada a la vez. Al arrancar, la API lo precalienta con `{calentar: true}` si existe.
-- La API revisa lo que redactó el modelo: si trae un folio o un número que no está en el contexto, o copia un renglón de tabla, se descarta y sale la respuesta calculada con `motor: 'sin-modelo'` y `motivo`. Sin binario, sin Apple Intelligence (código 3), guardrail (4) o tiempo agotado: lo mismo.
+- La API compara lo que redactó el modelo con la respuesta calculada, no con el contexto. Corta la calculada en trozos (en la puntuación y en «y») y acepta solo esos mismos trozos, completos y en orden, unidos por puntuación y unas pocas palabras («son», «hay», «tiene», «le»…). Los números con letra cuentan como cifra. Solo pueden faltar los días que quedan entre paréntesis (si falta alguno, los demás conservan el paréntesis para que no parezcan de dos pacientes), la comunidad junto al folio de la paciente y el encabezado de una lista de folios, del que también basta el conteo («Son 2: …»); la clasificación por la que se preguntó puede ir después. Todo lo demás se descarta (un resultado, un seguimiento o una jornada que falte, otra cifra, plazos intercambiados, una negación, una afirmación clínica, un renglón de tabla) y sale la respuesta calculada con `motor: 'sin-modelo'` y `motivo`. Sin binario, sin Apple Intelligence (código 3), guardrail (4) o tiempo agotado: lo mismo.
 - `datosUsados`: `{ intencion, filtros, calculada, resumen, seguimiento[], patologia[], jornadas[], bitacora[], pacientes[], folios{folio: 'seguimiento' \| 'patologia' \| null}, caracteres }`. `folios` dice a qué vista del panel lleva cada folio.
 - Bitácora `consulta-asistente` con `autor`, **sin la pregunta ni la respuesta**. `ASISTENTE_BITACORA=0` la apaga (para probar contra la base de la demo).
 - Panel: vista **Asistente** (Coordinación) y botón «Preguntar» en Tablero y Bitácora. Los folios de la respuesta abren Seguimiento (`#/seguimiento?folio=`) o Patología en solo lectura (`#/patologia?folio=`).

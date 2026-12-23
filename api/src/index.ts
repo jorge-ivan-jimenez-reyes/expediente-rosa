@@ -1,105 +1,61 @@
-import { Hono } from 'hono';
-import { cors } from 'hono/cors';
+import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import { createMiddleware } from 'hono/factory';
 import { streamSSE } from 'hono/streaming';
-import { serve } from '@hono/node-server';
+import { serve, type HttpBindings } from '@hono/node-server';
 import Valkey from 'iovalkey';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serveStatic } from '@hono/node-server/serve-static';
+import { etag } from 'hono/etag';
+import { secureHeaders } from 'hono/secure-headers';
+import { problemasDeConfig } from './config';
+import { Sync, type Actualizacion, type CamposEditables, type Evento, type Paciente, type Visita } from './esquemas';
+import { ajustarEstudio, conEtapa, etapaDe, type TEstudio, type TEstudioGuardado, type TEtapa } from './estudio';
+import { estaPendiente, vista } from './vista';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
-import { cifrar, descifrar, cifradoActivo } from './cifrado';
-import { guardarVector, hayModuloSearch, crearIndice, knn, llaveVector } from './busqueda';
-import { existsSync } from 'node:fs';
-import { armar, revisar, llamarModelo, type Fuente, type BitacoraA } from './asistente';
+import { clave, claveComunidad } from './texto';
+import { leerOrganizacion } from './organizacion';
+import { decidirSeguimiento, estaIncompleto, type Seguimiento } from './reglas';
+import { cifrar, descifrar, sePuedeDescifrar, cifradoActivo, huellaDe } from './cifrado';
+import { guardarVector, camposVector, hayModuloSearch, crearIndice, indiceListo, knn, llaveVector } from './busqueda';
+import { armar, revisar, usarModelo, type Fuente, type BitacoraA } from './asistente';
+import { entrar, salir, cuentaDeToken, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
+
+// Antes de abrir la conexión: con una configuración insegura el proceso no llega a escuchar.
+const problemas = problemasDeConfig(process.env);
+if (problemas.length) {
+  for (const p of problemas) console.error(`[config] ${p}`);
+  console.error('[config] la API no arranca en producción con esta configuración. Ver docs/despliegue.md.');
+  process.exit(1);
+}
 
 export const valkey = new Valkey(process.env.VALKEY_URL ?? 'redis://localhost:6379');
 
 // --- Esquemas ---------------------------------------------------------------
-// Datos mínimos: lo justo para reconocer a la paciente y seguir sus estudios.
-const Paciente = z.object({
-  id: z.string().min(8),
-  folio: z.string(),
-  nombre: z.string().min(1),
-  apellidoPaterno: z.string().min(1),
-  apellidoMaterno: z.string().optional(),
-  nacimiento: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-  edad: z.number().int().min(0).max(120).optional(),
-  comunidad: z.string().min(1),
-  municipio: z.string().optional(),
-  consentimiento: z.string(), // fecha ISO en que la paciente aceptó
-  creadaPor: z.string(),
-  creada: z.string(),
-  // Reto 1 (formato oficial de EIRA): opcionales.
-  entidadNacimiento: z.string().min(1).optional(),
-  idEira: z.string().min(1).optional(),
-});
-const Estudio = z.object({
-  id: z.string(),
-  pacienteId: z.string(),
-  tipo: z.enum(['mastografia', 'ultrasonido', 'papanicolaou', 'exploracion']),
-  fecha: z.string(),
-  resultado: z.enum(['pendiente', 'normal', 'anormal']).default('pendiente'),
-  nota: z.string().max(500).optional(),
-  registradoPor: z.string(),
-  // Reto 1: opcionales. clasificacion es texto libre («BI-RADS 4», «Bethesda: LSIL»).
-  visitaId: z.string().optional(),
-  clasificacion: z.string().max(100).optional(),
-  conducta: z.enum(['rutina-1-anio', 'mastografia-tamizaje', 'imagen-complementaria', 'evaluacion-6-meses', 'referencia']).optional(),
-  // Brigada: en qué paso va el estudio. Si no viene, se deduce (ver etapaDe).
-  etapa: z.enum(['tomado', 'en-laboratorio', 'interpretado', 'avisado']).optional(),
-});
-const fechaISO = z.string().refine((s) => !Number.isNaN(Date.parse(s)), 'fecha ISO inválida');
-const Visita = z.object({
-  id: z.string().min(1),
-  pacienteId: z.string(),
-  fecha: fechaISO,
-  comunidad: z.string().min(1),
-  motivo: z.string().max(200).optional(),
-  registradaPor: z.string(),
-  // Brigada: entidad federativa de la jornada («Jalisco») y nombre de la jornada.
-  estado: z.string().min(1).max(60).optional(),
-  jornada: z.string().min(1).max(120).optional(),
-});
-// Campos de la paciente que se pueden corregir después del alta (no id, folio ni consentimiento).
-const CamposEditables = Paciente.pick({
-  nombre: true, apellidoPaterno: true, apellidoMaterno: true, nacimiento: true, edad: true,
-  comunidad: true, municipio: true, entidadNacimiento: true, idEira: true,
-}).partial().refine((o) => Object.values(o).some((v) => v !== undefined), 'campos vacío');
-const Actualizacion = z.object({
-  pacienteId: z.string(),
-  campos: CamposEditables,
-  versionBase: z.number().int().min(1),
-  autor: z.string(),
-});
-const Evento = z.discriminatedUnion('tipo', [
-  z.object({ llave: z.string(), tipo: z.literal('alta'), paciente: Paciente }),
-  z.object({ llave: z.string(), tipo: z.literal('estudio'), estudio: Estudio }),
-  z.object({ llave: z.string(), tipo: z.literal('visita'), visita: Visita }),
-  z.object({ llave: z.string(), tipo: z.literal('actualizacion'), actualizacion: Actualizacion }),
-]);
-const Sync = z.object({ dispositivo: z.string(), eventos: z.array(Evento).max(500) });
+type TEvento = z.infer<typeof Evento>;
 type TPaciente = z.infer<typeof Paciente>;
-type TEstudio = z.infer<typeof Estudio>;
 type TVisita = z.infer<typeof Visita>;
 type TActualizacion = z.infer<typeof Actualizacion>;
 type TCampos = z.infer<typeof CamposEditables>;
-type TEtapa = NonNullable<TEstudio['etapa']>;
-// Lo que el servidor agrega al estudio después (patología y aviso); el teléfono no lo manda.
-type TEstudioGuardado = TEstudio & {
-  interpretadoPor?: string; interpretadoEn?: string; cedula?: string; avisadoPor?: string; avisadoEn?: string;
-};
+export { etapaDe };
 
 // --- Llaves de Valkey (un solo lugar) ---------------------------------------
-const norm = (c: string) => c.toLowerCase().trim();
 const K = {
   paciente: (id: string) => `paciente:${id}`,
   estudios: (id: string) => `paciente:${id}:estudios`,
   todas: 'pacientes',
-  comunidad: (c: string) => `pacientes:comunidad:${norm(c)}`,
+  comunidad: (c: string) => `pacientes:comunidad:${claveComunidad(c)}`,
   bloque: (b: string) => `bloque:${b}`,
   envio: (llave: string) => `sync:envio:${llave}`,
+  // Huella de lo que se recibió por cada alta, estudio y visita (hash `tipo:id` → huella) y,
+  // en `distinto:…`, los contenidos distintos que ya dejaron rastro.
+  huellas: 'huellas',
+  // Altas guardadas a las que todavía les falta la búsqueda de duplicados.
+  porBuscar: 'duplicados:por-buscar',
   duplicados: 'duplicados',
   par: (a: string, b: string) => `duplicado:${[a, b].sort().join('|')}`,
   distintas: (id: string) => `distintas:${id}`,
@@ -108,8 +64,8 @@ const K = {
   seguimiento: 'seguimiento',
   segEstudio: (estudioId: string) => `seguimiento:estudio:${estudioId}`,
   // C2: contadores del día por comunidad (hash) y canal pub/sub del tablero.
-  jornada: (c: string, dia: string) => `jornada:${norm(c)}:${dia}`,
-  canal: (c: string) => `canal:jornada:${norm(c)}`,
+  jornada: (c: string, dia: string) => `jornada:${claveComunidad(c)}:${dia}`,
+  canal: (c: string) => `canal:jornada:${claveComunidad(c)}`,
   // Reto 1: visitas (hash por id + sorted set por paciente, score = fecha) y conflictos.
   visita: (id: string) => `visita:${id}`,
   visitas: (pacienteId: string) => `paciente:${pacienteId}:visitas`,
@@ -141,20 +97,14 @@ async function leerPaciente(id: string): Promise<TPaciente | null> {
   return { ...h, edad: h.edad ? Number(h.edad) : undefined, version: Number(h.version ?? 1) } as unknown as TPaciente & { version: number };
 }
 
-const serializarEstudio = (e: TEstudio) => JSON.stringify(e.nota ? { ...e, nota: cifrar(e.nota) } : e);
-function leerEstudio(s: string): TEstudioGuardado {
-  const e = conEtapa(JSON.parse(s) as TEstudioGuardado);
-  return e.nota ? { ...e, nota: descifrar(e.nota) } : e;
-}
-
-// Brigada: el papanicolaou se toma en campo y lo interpreta un patólogo después.
-// Si el estudio no trae etapa (teléfonos viejos o datos de antes), se deduce al leer.
-export function etapaDe(e: Pick<TEstudio, 'tipo' | 'resultado' | 'etapa'>): TEtapa {
-  if (e.etapa) return e.etapa;
-  if (e.resultado === 'normal' || e.resultado === 'anormal') return 'interpretado';
-  return e.tipo === 'papanicolaou' ? 'en-laboratorio' : 'tomado';
-}
-const conEtapa = <T extends TEstudio>(e: T): T => (e.etapa ? e : { ...e, etapa: etapaDe(e) });
+// El estudio trae hasta dos notas: la suya y la que declaró el teléfono. Las dos se cifran igual.
+const conNotas = (e: TEstudioGuardado, fn: (nota: string) => string): TEstudioGuardado => ({
+  ...e,
+  ...(e.nota ? { nota: fn(e.nota) } : {}),
+  ...(e.declarado?.nota ? { declarado: { ...e.declarado, nota: fn(e.declarado.nota) } } : {}),
+});
+const serializarEstudio = (e: TEstudioGuardado) => JSON.stringify(conNotas(e, cifrar));
+const leerEstudio = (s: string) => conNotas(conEtapa(JSON.parse(s) as TEstudioGuardado), descifrar);
 const leerEstudios = async (id: string) => (await valkey.lrange(K.estudios(id), 0, -1)).map(leerEstudio);
 
 async function leerVisitas(pacienteId: string): Promise<TVisita[]> {
@@ -169,17 +119,22 @@ async function leerVisitas(pacienteId: string): Promise<TVisita[]> {
 // --- Bitácora (stream `eventos`) -------------------------------------------
 // Solo quién, qué, cuándo y de quién: nunca resultados, clasificaciones ni notas.
 // No se recorta: cuánto tiempo se guarda es una decisión legal, no un tope de memoria.
-async function bitacora(campos: Record<string, string | number | undefined>) {
-  const plano = Object.entries(campos).filter(([, v]) => v !== undefined && v !== '').flatMap(([k, v]) => [k, String(v)]);
-  await valkey.xadd(K.eventos, '*', ...plano);
+type CamposBitacora = Record<string, string | number | undefined>;
+const comandoBitacora = (campos: CamposBitacora): Comando =>
+  ['xadd', K.eventos, '*', ...Object.entries(campos).filter(([, v]) => v !== undefined && v !== '').flatMap(([k, v]) => [k, String(v)])];
+async function bitacora(campos: CamposBitacora) {
+  const [xadd, ...args] = comandoBitacora(campos);
+  await valkey.call(xadd as string, ...args);
 }
 
 // --- Tablero en vivo (C2): contar y avisar por pub/sub ----------------------
-async function avisarJornada(comunidad: string, evento: Record<string, unknown>, incrementos: Record<string, number>) {
+// Los contadores van en la misma unidad que el evento; el aviso sale después.
+const TTL_JORNADA = 60 * 60 * 24 * 7;
+function comandosTablero(comunidad: string, incrementos: Record<string, number>): Comando[] {
   const llave = K.jornada(comunidad, hoy());
-  const m = valkey.multi();
-  for (const [campo, n] of Object.entries(incrementos)) m.hincrby(llave, campo, n);
-  await m.expire(llave, 60 * 60 * 24 * 7).exec();
+  return [...Object.entries(incrementos).map(([campo, n]): Comando => ['hincrby', llave, campo, n]), ['expire', llave, TTL_JORNADA]];
+}
+async function avisarJornada(comunidad: string, evento: Record<string, unknown>) {
   const conteo = await leerConteo(comunidad);
   await valkey.publish(K.canal(comunidad), JSON.stringify({ ...evento, conteo }));
 }
@@ -188,7 +143,7 @@ async function leerConteo(comunidad: string, dia = hoy()) {
   const h = await valkey.hgetall(K.jornada(comunidad, dia));
   const n = (k: string) => Number(h[k] ?? 0);
   return {
-    comunidad: norm(comunidad), dia,
+    comunidad: claveComunidad(comunidad), dia,
     altas: n('altas'),
     estudios: n('estudios'),
     porTipo: { mastografia: n('tipo:mastografia'), ultrasonido: n('tipo:ultrasonido'), papanicolaou: n('tipo:papanicolaou'), exploracion: n('tipo:exploracion') },
@@ -215,32 +170,168 @@ async function escuchar(canal: string, fn: (msg: string) => void) {
 }
 
 // --- Seguimiento de anormales (C1) ------------------------------------------
-// Reto 1, formato de EIRA: cuándo un estudio entra a seguimiento y con qué plazo.
-//   resultado anormal, BI-RADS 4/5, Bethesda anormal o conducta «referencia» → 15 días
-//   BI-RADS 3 o conducta «evaluacion-6-meses» → 6 meses
-export function reglaSeguimiento(e: Pick<TEstudio, 'resultado' | 'clasificacion' | 'conducta'>): { plazo: '15-dias' | '6-meses'; motivo: string } | null {
-  const c = e.clasificacion ?? '';
-  const birads = c.match(/bi-?rads\s*:?\s*([0-6])/i)?.[1];
-  const bethesdaAnormal = /bethesda/i.test(c) && /\b(asc-?us|asc-?h|lsil|hsil|agc|carcinoma)\b/i.test(c);
-  if (birads === '4' || birads === '5') return { plazo: '15-dias', motivo: `BI-RADS ${birads}` };
-  if (e.resultado === 'anormal') return { plazo: '15-dias', motivo: 'resultado anormal' };
-  if (bethesdaAnormal) return { plazo: '15-dias', motivo: 'Bethesda anormal' };
-  if (e.conducta === 'referencia') return { plazo: '15-dias', motivo: 'referencia' };
-  if (birads === '3') return { plazo: '6-meses', motivo: 'BI-RADS 3' };
-  if (e.conducta === 'evaluacion-6-meses') return { plazo: '6-meses', motivo: 'evaluación a 6 meses' };
-  return null;
-}
-
-async function registrarSeguimiento(e: TEstudio, regla = reglaSeguimiento(e) ?? { plazo: '15-dias' as const, motivo: 'resultado anormal' }, desde = e.fecha) {
+// Cuándo entra un estudio y con qué plazo lo decide reglas.ts.
+function comandosSeguimiento(e: TEstudio, regla: Seguimiento, desde = e.fecha): Comando[] {
   const parsed = Date.parse(desde);
   const base = Number.isNaN(parsed) ? Date.now() : parsed;
   let limite = base + DIAS_SEGUIMIENTO * DIA_MS;
   if (regla.plazo === '6-meses') { const d = new Date(base); d.setUTCMonth(d.getUTCMonth() + 6); limite = d.getTime(); }
-  await valkey.multi()
-    .hset(K.segEstudio(e.id), { estudioId: e.id, pacienteId: e.pacienteId, tipo: e.tipo, fecha: e.fecha, motivo: regla.motivo })
-    .zadd(K.seguimiento, limite, e.id)
-    .exec();
+  return [
+    ['hset', K.segEstudio(e.id), 'estudioId', e.id, 'pacienteId', e.pacienteId, 'tipo', e.tipo, 'fecha', e.fecha, 'motivo', regla.motivo],
+    ['zadd', K.seguimiento, limite, e.id],
+  ];
 }
+const registrarSeguimiento = (...a: Parameters<typeof comandosSeguimiento>) => valkey.multi(comandosSeguimiento(...a)).exec();
+
+// --- Un evento de /sync = una unidad ------------------------------------------
+// Todo lo que escribe un evento (datos, índices, seguimiento, patología, tablero,
+// bitácora y la marca de su llave) entra en un solo script: o queda todo o nada, y dos
+// peticiones a la vez no se mezclan (WATCH no sirve: la conexión se comparte).
+//   · Alta, estudio y visita: manda la entidad. Si el id ya existe no se toca, llegue
+//     con la llave que llegue. Si trae otro contenido, queda un rastro en la bitácora, uno
+//     solo por contenido, y la marca original no se toca.
+//   · Corrección: manda su llave, y por eso esa marca no caduca. `version` es la que se leyó al
+//     preparar los comandos; si ya cambió no se escribe nada y se vuelve a preparar.
+//   · Destino: la ficha viva donde se escribe. Si se unió a otra después de leerla, tampoco se
+//     escribe y se vuelve a preparar. Reconocer un repetido va antes.
+// Lua no deshace: si Valkey rechazara un comando a la mitad, lo anterior quedaría escrito y
+// el reintento lo daría por hecho. Por eso `revisar` comprueba todos antes de escribir.
+// Marca: `v2:<huella>:<resultado>`. Las de antes guardaban el dispositivo y se escribían
+// ANTES de aplicar, así que no prueban que el evento se haya aplicado.
+type Comando = (string | number | Buffer)[];
+type Marca = { conflictoId?: string; campos?: string[] };
+type Origen = { dispositivo: string; llave: string; sincronizo: string };
+const TTL_MARCA = 60 * 60 * 24 * 30;
+const LUA_COMANDOS = `
+local TIPO = {hset='hash', hincrby='hash', sadd='set', srem='set', zadd='zset', zrem='zset', rpush='list', xadd='stream'}
+local function esperar(llave, tipo)
+  local t = redis.call('TYPE', llave).ok
+  if t ~= 'none' and t ~= tipo then error('se esperaba ' .. tipo .. ' y la clave es ' .. t) end
+end
+local function contador(llave, campo)
+  esperar(llave, 'hash')
+  -- HINCRBY rechaza ceros a la izquierda y lo que se desborda: hasta 15 cifras no hay riesgo.
+  local v = redis.call('HGET', llave, campo) or '0'
+  if v ~= '0' and not (string.match(v, '^%-?[1-9]%d*$') and #v <= 15) then error('el contador ' .. campo .. ' no es un entero') end
+end
+local function fusionada(llave) return redis.call('HGET', llave, 'fusionadaEn') or '' end
+local function version(llave) -- 0 = la paciente no existe
+  return redis.call('HEXISTS', llave, 'id') == 1 and tonumber(redis.call('HGET', llave, 'version') or '1') or 0
+end
+local function revisar(i, fin)
+  while i <= fin do
+    local comando, llave, tercero = ARGV[i + 1], ARGV[i + 2], ARGV[i + 3]
+    if TIPO[comando] then esperar(llave, TIPO[comando]) end
+    if comando == 'hincrby' then contador(llave, tercero) end
+    if comando == 'zadd' and tonumber(tercero) ~= tonumber(tercero) then error('puntaje inválido') end
+    i = i + ARGV[i] + 1
+  end
+end
+local function correr(i, fin)
+  while i <= fin do
+    redis.call(unpack(ARGV, i + 1, i + ARGV[i]))
+    i = i + ARGV[i] + 1
+  end
+end
+`;
+const SCRIPT_EVENTO = `${LUA_COMANDOS}
+local tipo, id, huella = ARGV[1], ARGV[2], ARGV[3]
+local propia = 'v2:' .. huella .. ':'
+local marca = redis.call('GET', KEYS[1]) or ''
+if string.sub(marca, 1, #propia) == propia then return {'repetido', string.sub(marca, #propia + 1)} end
+local vieja = marca ~= '' and string.sub(marca, 1, 3) ~= 'v2:'
+local function marcar(resultado)
+  -- La marca de una corrección no se pisa. Alta, estudio y visita no la necesitan: se reconocen por id.
+  if tipo ~= 'actualizacion' and marca ~= '' and not vieja then return end
+  redis.call('SET', KEYS[1], propia .. resultado)
+  if tipo ~= 'actualizacion' then redis.call('EXPIRE', KEYS[1], ARGV[4]) end
+end
+local nuevos = 12 + ARGV[9]
+local existe = redis.call('HEXISTS', KEYS[2], ARGV[7]) == 1
+local distinto
+if tipo == 'actualizacion' then
+  distinto = marca ~= '' and not vieja
+  if not distinto then
+    local v = version(KEYS[2])
+    if v ~= tonumber(ARGV[5]) then return {'releer', '{}'} end
+    existe = vieja and v ~= tonumber(ARGV[6])
+  end
+elseif existe then
+  if vieja and tipo == 'alta' then redis.call('SADD', KEYS[4], id) end
+  distinto = (redis.call('HGET', KEYS[3], tipo .. ':' .. id) or huella) ~= huella
+end
+if distinto then
+  local rastro = 'distinto:' .. tipo .. ':' .. id .. ':' .. huella
+  if redis.call('HEXISTS', KEYS[3], rastro) == 0 then
+    correr(12, nuevos - 1)
+    redis.call('HSET', KEYS[3], rastro, 1)
+  end
+elseif existe and vieja then marcar('{}') end
+if existe or distinto then return {'repetido', '{}'} end
+if tipo ~= 'alta' and fusionada(KEYS[5]) ~= ARGV[10] then return {'releer', '{}'} end
+if tipo == 'actualizacion' and version(KEYS[5]) ~= tonumber(ARGV[11]) then return {'releer', '{}'} end
+revisar(nuevos, #ARGV)
+if tipo ~= 'actualizacion' then redis.call('HSET', KEYS[3], tipo .. ':' .. id, huella) end
+correr(nuevos, #ARGV)
+marcar(ARGV[8])
+return {'aplicado', ARGV[8]}`;
+
+const aplanar = (cs: Comando[]) => cs.flatMap((c) => [c.length, ...c]);
+async function aplicarUnidad(u: {
+  tipo: TEvento['tipo'];
+  /** Lo que identifica al evento: el id de la entidad o, en una corrección, su llave. */
+  id: string; origen: Origen; contenido: unknown;
+  /** Hash y campo que existen si la entidad ya está (en una corrección, la paciente). */
+  existe: [llave: string, campo: string];
+  /** La ficha donde se escribe, tal como se leyó. Un alta no la necesita: es la suya. */
+  destino?: Viva & { version?: number };
+  /** `leida` es la de la ficha que nombró el teléfono, que puede no ser el destino. */
+  version?: { leida: number; base: number };
+  marca?: Marca;
+  /** Quién y de quién, por si el id llega repetido con otro contenido. */
+  rastro: CamposBitacora; comandos: Comando[];
+}): Promise<{ estado: 'aplicado' | 'repetido' | 'releer'; marca: Marca }> {
+  const distinto = aplanar([comandoBitacora({ ...u.origen, ...u.rastro, tipo: 'reenvio-distinto' })]);
+  const [estado, marca] = (await valkey.eval(
+    SCRIPT_EVENTO, 5, K.envio(u.origen.llave), u.existe[0], K.huellas, K.porBuscar, K.paciente(u.destino?.id ?? u.id),
+    u.tipo, u.id, huellaDe(JSON.stringify(u.contenido)), TTL_MARCA,
+    u.version?.leida ?? '', u.version?.base ?? '', u.existe[1], JSON.stringify(u.marca ?? {}),
+    distinto.length, u.destino?.fusionadaEn ?? '', u.destino?.version ?? '', ...distinto, ...aplanar(u.comandos),
+  )) as ['aplicado' | 'repetido' | 'releer', string];
+  return { estado, marca: JSON.parse(marca) as Marca };
+}
+
+// Lo que se prepara con datos leídos se vuelve a preparar si cambiaron antes de escribir.
+// Con tope: al agotarse no se escribió nada y quien llamó recibe un error.
+const TOPE_INTENTOS = 50;
+async function hastaQueQuede<T extends { estado: string }>(intentar: () => Promise<T>) {
+  for (let i = 0; i < TOPE_INTENTOS; i++) {
+    const r = await intentar();
+    if (r.estado !== 'releer') return r as T & { estado: Exclude<T['estado'], 'releer'> };
+  }
+  throw new Error(`los datos cambiaron ${TOPE_INTENTOS} veces mientras se guardaba`);
+}
+
+// --- Fichas unidas ------------------------------------------------------------
+// Una ficha unida no se borra: apunta a la que quedó (`fusionadaEn`), y esa pudo unirse después
+// a otra. Lo que llegue con el id de cualquiera de ellas va a la ficha viva.
+type Viva = { id: string; /** Vacío, salvo en un círculo de datos viejos. */ fusionadaEn: string };
+/** Del id recibido a la última ficha, en orden. `sigue` no está vacío solo si se cierra en círculo. */
+async function cadenaDe(id: string): Promise<{ ids: string[]; sigue: string }> {
+  const ids = [id];
+  for (;;) {
+    const sigue = (await valkey.hget(K.paciente(ids[ids.length - 1]), 'fusionadaEn')) ?? '';
+    if (!sigue || ids.includes(sigue)) return { ids, sigue };
+    ids.push(sigue);
+  }
+}
+/** La ficha que recibe lo que llega con este id. En un círculo ninguna está viva: se queda en la recibida. */
+async function fichaViva(id: string): Promise<Viva> {
+  const { ids, sigue } = await cadenaDe(id);
+  return sigue ? { id, fusionadaEn: ids[1] ?? sigue } : { id: ids[ids.length - 1], fusionadaEn: '' };
+}
+/** Para la bitácora: en qué ficha quedó y, si no es la misma, a cuál iba. */
+const deQuien = (viva: Viva, recibida: string) => ({ pacienteId: viva.id, otraPacienteId: viva.id === recibida ? undefined : recibida });
 
 // --- Altas -------------------------------------------------------------------
 async function buscarCandidatas(p: TPaciente) {
@@ -266,118 +357,393 @@ export function ajusteEntidad(a: { entidadNacimiento?: string }, b: { entidadNac
   return { puntaje: Math.max(0, r.puntaje - 0.1), razones: [...r.razones, 'distinta entidad de nacimiento'] };
 }
 
-async function aplicarAlta(p: TPaciente) {
+// Los datos entran en la unidad; buscar parecidas no cabe ahí (compara en TypeScript), así
+// que el alta deja anotado que falta. Si la API cae en medio, lo completa el reintento
+// del teléfono o preparar() al arrancar.
+async function aplicarAlta(p: TPaciente, origen: Origen) {
   const campos = Object.fromEntries(Object.entries(p).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)]));
   campos.consentimiento = cifrar(campos.consentimiento);
   campos.version = '1';
-  const m = valkey.multi()
-    .hset(K.paciente(p.id), campos)
-    .sadd(K.todas, p.id)
-    .sadd(K.comunidad(p.comunidad), p.id);
-  for (const b of llavesBloque(p)) m.sadd(K.bloque(b), p.id);
-  guardarVector(m, p.id, p);
-  await m.exec();
-  const candidatas = await buscarCandidatas(p);
-  for (const c of candidatas) {
-    await valkey.hset(K.par(p.id, c.id), { a: p.id, b: c.id, puntaje: c.puntaje.toFixed(3), razones: c.razones.join(', ') });
-    await valkey.zadd(K.duplicados, c.puntaje, K.par(p.id, c.id));
-  }
-  await avisarJornada(p.comunidad,
-    { tipo: 'alta', pacienteId: p.id, folio: p.folio, duplicados: candidatas.length },
-    { altas: 1, ...(candidatas.length ? { duplicados: candidatas.length } : {}) });
+  const quien = { pacienteId: p.id, autor: p.creadaPor };
+  const { estado } = await aplicarUnidad({
+    tipo: 'alta', id: p.id, origen, contenido: p, existe: [K.paciente(p.id), 'id'], rastro: quien,
+    comandos: [
+      ['sadd', K.todas, p.id],
+      ['sadd', K.comunidad(p.comunidad), p.id],
+      ...llavesBloque(p).map((b): Comando => ['sadd', K.bloque(b), p.id]),
+      ['hset', llaveVector(p.id), ...Object.entries(camposVector(p)).flat()],
+      ['sadd', K.porBuscar, p.id],
+      ['hset', K.paciente(p.id), ...Object.entries(campos).flat()],
+      ...comandosTablero(p.comunidad, { altas: 1 }),
+      comandoBitacora({ ...origen, tipo: 'alta', ...quien }),
+    ],
+  });
+  // Un alta repetida vuelve a avisar de sus pares sin resolver: quizá la respuesta se perdió.
+  const falta = estado === 'aplicado' || (await valkey.sismember(K.porBuscar, p.id)) === 1;
+  const candidatas = falta ? await completarDuplicados(p.id) : await paresEnCola(p.id);
+  if (estado === 'aplicado') await avisarJornada(p.comunidad, { tipo: 'alta', pacienteId: p.id, folio: p.folio, duplicados: candidatas.length });
+  return { estado, candidatas };
+}
+
+// Encola los pares que falten y quita el pendiente, de un golpe. Se puede repetir: un par
+// ya encolado, ya resuelto o de una ficha fusionada no vuelve a entrar ni a contarse.
+const SCRIPT_PARES = `${LUA_COMANDOS}
+if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 0 then return 0 end
+local nuevos = {}
+if redis.call('HEXISTS', KEYS[4], 'fusionadaEn') == 0 then
+  esperar(KEYS[2], 'zset')
+  contador(KEYS[3], 'duplicados')
+  for i = 3, #ARGV, 5 do
+    local par, otra, llaveOtra = unpack(ARGV, i, i + 2)
+    esperar(par, 'hash')
+    if redis.call('SISMEMBER', KEYS[5], otra) == 0 and redis.call('HEXISTS', llaveOtra, 'fusionadaEn') == 0
+      and not redis.call('ZSCORE', KEYS[2], par) then nuevos[#nuevos + 1] = i end
+  end
+end
+for _, i in ipairs(nuevos) do
+  local par, otra, _, puntaje, razones = unpack(ARGV, i, i + 4)
+  redis.call('HSET', par, 'a', ARGV[1], 'b', otra, 'puntaje', string.format('%.3f', puntaje), 'razones', razones)
+  redis.call('ZADD', KEYS[2], puntaje, par)
+end
+if #nuevos > 0 then redis.call('HINCRBY', KEYS[3], 'duplicados', #nuevos); redis.call('EXPIRE', KEYS[3], ARGV[2]) end
+redis.call('SREM', KEYS[1], ARGV[1])
+return #nuevos`;
+async function completarDuplicados(id: string) {
+  const p = await leerPaciente(id);
+  const candidatas = p && !(p as Record<string, unknown>).fusionadaEn ? await buscarCandidatas(p) : [];
+  await valkey.eval(SCRIPT_PARES, 5, K.porBuscar, K.duplicados, K.jornada(p?.comunidad ?? '', hoy()), K.paciente(id), K.distintas(id),
+    id, TTL_JORNADA, ...candidatas.flatMap((c) => [K.par(id, c.id), c.id, K.paciente(c.id), c.puntaje, c.razones.join(', ')]));
   return candidatas;
 }
 
-async function aplicarEstudio(recibido: TEstudio) {
-  const e = conEtapa(recibido);
-  const m = valkey.multi()
-    .rpush(K.estudios(e.pacienteId), serializarEstudio(e))
-    .hset(K.estudioPaciente, e.id, e.pacienteId);
-  if (e.etapa === 'en-laboratorio') m.zadd(K.patologia, fechaMs(e.fecha), e.id);
-  await m.exec();
-  const regla = reglaSeguimiento(e);
-  if (regla) await registrarSeguimiento(e, regla);
-  const p = await leerPaciente(e.pacienteId);
-  if (p) {
-    await avisarJornada(p.comunidad,
-      { tipo: 'estudio', pacienteId: e.pacienteId, estudio: e.tipo, resultado: e.resultado },
-      { estudios: 1, [`tipo:${e.tipo}`]: 1, ...(e.resultado === 'anormal' ? { anormales: 1 } : {}) });
+// Los pares sin resolver de una paciente. La cola se recorre dentro de Valkey para no traerla.
+const SCRIPT_EN_COLA = `
+local out = {}
+for _, par in ipairs(redis.call('ZREVRANGE', KEYS[1], 0, -1)) do
+  if string.find(par, ARGV[1], 1, true) then out[#out + 1] = redis.call('HMGET', par, 'a', 'b', 'puntaje', 'razones') end
+end
+return out`;
+async function paresEnCola(id: string) {
+  const pares = (await valkey.eval(SCRIPT_EN_COLA, 1, K.duplicados, id)) as [string, string, string, string][];
+  return pares.filter(([a, b]) => a === id || b === id)
+    .map(([a, b, puntaje, razones]) => ({ id: a === id ? b : a, puntaje: Number(puntaje), razones: razones.split(', ') }));
+}
+
+// Estudios guardados antes de que existiera el índice por id: si ya está en la lista de la
+// paciente (o de la que quedó al fusionarla), se anota para que no se duplique.
+async function indexarEstudioViejo(id: string, pacienteId: string) {
+  if (await valkey.hexists(K.estudioPaciente, id)) return;
+  for (const pid of (await cadenaDe(pacienteId)).ids) {
+    const lista = await valkey.lrange(K.estudios(pid), 0, -1);
+    if (lista.some((s) => s.includes(id) && (JSON.parse(s) as TEstudio).id === id)) return void await valkey.hsetnx(K.estudioPaciente, id, pid);
   }
 }
 
+// Cola, seguimiento, contadores y aviso salen del estudio ya ajustado. La huella, de lo recibido:
+// así un reenvío se reconoce aunque lo suba una cuenta con otro rol.
+const aplicarEstudio = (recibido: TEstudio, origen: Origen, rol: Rol) => hastaQueQuede(async () => {
+  const [viva] = await Promise.all([fichaViva(recibido.pacienteId), indexarEstudioViejo(recibido.id, recibido.pacienteId)]);
+  const e = { ...ajustarEstudio(rol, recibido), pacienteId: viva.id };
+  const regla = decidirSeguimiento(e);
+  const comunidad = await valkey.hget(K.paciente(viva.id), 'comunidad');
+  const quien = { ...deQuien(viva, recibido.pacienteId), autor: e.registradoPor, estudioId: e.id, visitaId: e.visitaId };
+  const { estado } = await aplicarUnidad({
+    // La huella sale de lo que mandó el teléfono: así un reenvío se reconoce aunque la ficha se haya unido.
+    tipo: 'estudio', id: e.id, origen, contenido: recibido, existe: [K.estudioPaciente, e.id], destino: viva, rastro: quien,
+    comandos: [
+      ...(e.etapa === 'en-laboratorio' ? [['zadd', K.patologia, fechaMs(e.fecha), e.id]] : []),
+      ...(regla ? comandosSeguimiento(e, regla) : []),
+      ['rpush', K.estudios(e.pacienteId), serializarEstudio(e)],
+      ['hset', K.estudioPaciente, e.id, e.pacienteId],
+      ...(comunidad ? comandosTablero(comunidad, { estudios: 1, [`tipo:${e.tipo}`]: 1, ...(e.resultado === 'anormal' ? { anormales: 1 } : {}) }) : []),
+      comandoBitacora({ ...origen, tipo: 'estudio', ...quien }),
+    ],
+  });
+  if (estado === 'aplicado' && comunidad) await avisarJornada(comunidad, { tipo: 'estudio', pacienteId: e.pacienteId, estudio: e.tipo, resultado: e.resultado });
+  return { estado };
+});
+
 // --- Visitas (Reto 1): la visita es el día que vino; los estudios cuelgan de ella ---
-async function aplicarVisita(v: TVisita) {
-  const campos = Object.fromEntries(Object.entries(v).filter(([, x]) => x != null).map(([k, x]) => [k, String(x)]));
-  await valkey.multi()
-    .hset(K.visita(v.id), campos)
-    .zadd(K.visitas(v.pacienteId), Date.parse(v.fecha), v.id)
-    .exec();
-}
+const aplicarVisita = (recibida: TVisita, origen: Origen) => hastaQueQuede(async () => {
+  const viva = await fichaViva(recibida.pacienteId);
+  const v = { ...recibida, pacienteId: viva.id };
+  const quien = { ...deQuien(viva, recibida.pacienteId), autor: v.registradaPor, visitaId: v.id };
+  return aplicarUnidad({
+    tipo: 'visita', id: v.id, origen, contenido: recibida, existe: [K.visita(v.id), 'id'], destino: viva, rastro: quien,
+    comandos: [
+      ['zadd', K.visitas(v.pacienteId), Date.parse(v.fecha), v.id],
+      ['hset', K.visita(v.id), ...Object.entries(v).filter(([, x]) => x != null).flatMap(([k, x]) => [k, String(x)])],
+      comandoBitacora({ ...origen, tipo: 'visita', ...quien }),
+    ],
+  });
+});
 
 // --- Actualizaciones con versión (Reto 1) -----------------------------------
 // Compara y aplica en Valkey de un golpe: si alguien más ya cambió a la paciente
-// (versionBase ≠ version actual) no se toca nada.
-const SCRIPT_VERSION = `
-if redis.call('EXISTS', KEYS[1]) == 0 then return {-1, 0} end
-local v = tonumber(redis.call('HGET', KEYS[1], 'version') or '1')
-if v ~= tonumber(ARGV[1]) then return {0, v} end
-if #ARGV > 1 then redis.call('HSET', KEYS[1], unpack(ARGV, 2)) end
-redis.call('HSET', KEYS[1], 'version', v + 1)
-return {1, v + 1}`;
-
+// (versionBase ≠ version actual) no se toca nada. Si la ficha se unió a otra, versionBase habla
+// de la que nombró el teléfono: se compara contra esa, y los campos van a la viva.
 const aTexto = (campos: TCampos) => Object.entries(campos).filter(([, v]) => v !== undefined).flatMap(([k, v]) => [k, String(v)]);
 
 // Después de cambiar nombre, edad o comunidad hay que mover los índices.
-async function reindexar(antes: TPaciente, despues: TPaciente) {
-  const m = valkey.multi();
-  for (const b of llavesBloque(antes)) m.srem(K.bloque(b), antes.id);
-  for (const b of llavesBloque(despues)) m.sadd(K.bloque(b), despues.id);
-  if (norm(antes.comunidad) !== norm(despues.comunidad)) m.srem(K.comunidad(antes.comunidad), antes.id).sadd(K.comunidad(despues.comunidad), despues.id);
-  guardarVector(m, despues.id, despues);
-  await m.exec();
+function comandosIndices(antes: TPaciente, despues: TPaciente): Comando[] {
+  return [
+    ...llavesBloque(antes).map((b): Comando => ['srem', K.bloque(b), antes.id]),
+    ...llavesBloque(despues).map((b): Comando => ['sadd', K.bloque(b), despues.id]),
+    ...(claveComunidad(antes.comunidad) !== claveComunidad(despues.comunidad) ? [['srem', K.comunidad(antes.comunidad), antes.id], ['sadd', K.comunidad(despues.comunidad), despues.id]] : []),
+    ['hset', llaveVector(despues.id), ...Object.entries(camposVector(despues)).flat()],
+  ];
 }
 
-async function forzarCampos(pacienteId: string, campos: TCampos) {
-  const antes = await leerPaciente(pacienteId);
-  if (!antes) return null;
-  await valkey.multi().hset(K.paciente(pacienteId), ...aTexto(campos)).hincrby(K.paciente(pacienteId), 'version', 1).exec();
-  const despues = (await leerPaciente(pacienteId))!;
-  await reindexar(antes, despues);
-  return despues as TPaciente & { version: number };
+type ConVersion = TPaciente & { version: number };
+async function leerParaCorregir(recibida: string) {
+  const viva = await fichaViva(recibida);
+  const antes = (await leerPaciente(viva.id)) as ConVersion | null;
+  const nombrada = viva.id === recibida ? antes : (await leerPaciente(recibida)) as ConVersion | null;
+  return { recibida, viva, antes, leida: nombrada?.version ?? 0 }; // 0 = la paciente no existe
+}
+// Sube la versión de la ficha viva y también la de la recibida: otra corrección hecha desde la
+// misma versión vieja choca en vez de pisar a esta.
+function comandosCorreccion(f: { recibida: string; leida: number }, antes: ConVersion, campos: TCampos): Comando[] {
+  const definidos = Object.fromEntries(Object.entries(campos).filter(([, v]) => v !== undefined));
+  return [
+    ...comandosIndices(antes, { ...antes, ...definidos }),
+    ['hset', K.paciente(antes.id), ...aTexto(campos), 'version', antes.version + 1],
+    ...(antes.id !== f.recibida && f.leida ? [['hset', K.paciente(f.recibida), 'version', f.leida + 1]] : []),
+  ];
 }
 
-type ResultadoActualizacion = { aplicada: true; version: number } | { aplicada: false; conflictoId: string; campos: string[] };
-async function aplicarActualizacion(a: TActualizacion, dispositivo: string): Promise<ResultadoActualizacion> {
-  const antes = await leerPaciente(a.pacienteId);
-  const r = (await valkey.eval(SCRIPT_VERSION, 1, K.paciente(a.pacienteId), String(a.versionBase), ...aTexto(a.campos))) as [number, number];
+// Aceptar un conflicto: los campos entran sin comparar versionBase, pero solo si las dos fichas
+// siguen como se leyeron.
+const SCRIPT_FORZAR = `${LUA_COMANDOS}
+if fusionada(KEYS[1]) ~= ARGV[1] or version(KEYS[1]) ~= tonumber(ARGV[2]) or version(KEYS[2]) ~= tonumber(ARGV[3]) then return 'releer' end
+revisar(4, #ARGV)
+correr(4, #ARGV)
+return 'aplicado'`;
+const forzarCampos = (recibida: string, campos: TCampos) => hastaQueQuede(async () => {
+  const f = await leerParaCorregir(recibida);
+  if (!f.antes) return { estado: 'no-existe' as const };
+  const estado = (await valkey.eval(SCRIPT_FORZAR, 2, K.paciente(f.viva.id), K.paciente(recibida),
+    f.viva.fusionadaEn, f.antes.version, f.leida, ...aplanar(comandosCorreccion(f, f.antes, campos)))) as 'aplicado' | 'releer';
+  return { estado, viva: f.viva, version: f.antes.version + 1 };
+});
+
+const aplicarActualizacion = (a: TActualizacion, origen: Origen) => hastaQueQuede(async () => {
   const nombres = Object.keys(a.campos).filter((k) => (a.campos as Record<string, unknown>)[k] !== undefined);
-  if (r[0] === 1) {
-    await reindexar(antes!, (await leerPaciente(a.pacienteId))!);
-    return { aplicada: true, version: r[1] };
+  const f = await leerParaCorregir(a.pacienteId);
+  const { viva, antes, leida } = f;
+  const rastro = { ...deQuien(viva, a.pacienteId), autor: a.autor };
+  const quien = { ...origen, ...rastro, campos: nombres.join(',') };
+  let marca: Marca = {}, comandos: Comando[];
+  if (antes && leida === a.versionBase) {
+    comandos = [
+      ...comandosCorreccion(f, antes, a.campos),
+      comandoBitacora({ ...quien, tipo: 'actualizacion', version: antes.version + 1 }),
+    ];
+  } else {
+    // Conflicto: se guarda lo actual y lo propuesto; decide la coordinadora.
+    const id = randomUUID();
+    const actual = antes ? Object.fromEntries(nombres.map((k) => [k, (antes as Record<string, unknown>)[k] ?? null])) : null;
+    marca = { conflictoId: id, campos: nombres };
+    comandos = [
+      ['hset', K.conflicto(id), ...Object.entries({
+        id, pacienteId: viva.id, ...(viva.id === a.pacienteId ? {} : { otraPacienteId: a.pacienteId }),
+        autor: a.autor, dispositivo: origen.dispositivo, versionBase: String(a.versionBase),
+        versionActual: String(leida), motivo: antes ? 'version-distinta' : 'paciente-no-existe',
+        propuesto: JSON.stringify(a.campos), actual: JSON.stringify(actual), creado: new Date().toISOString(),
+      }).flat()],
+      ['zadd', K.conflictos, Date.now(), id],
+      comandoBitacora({ ...quien, tipo: 'conflicto', conflictoId: id }),
+    ];
   }
-  // Conflicto: se guarda lo actual y lo propuesto; decide la coordinadora.
-  const id = randomUUID();
-  const actual = antes ? Object.fromEntries(nombres.map((k) => [k, (antes as Record<string, unknown>)[k] ?? null])) : null;
-  await valkey.multi()
-    .hset(K.conflicto(id), {
-      id, pacienteId: a.pacienteId, autor: a.autor, dispositivo, versionBase: String(a.versionBase),
-      versionActual: String(r[1]), motivo: r[0] === -1 ? 'paciente-no-existe' : 'version-distinta',
-      propuesto: JSON.stringify(a.campos), actual: JSON.stringify(actual), creado: new Date().toISOString(),
-    })
-    .zadd(K.conflictos, Date.now(), id)
-    .exec();
-  return { aplicada: false, conflictoId: id, campos: nombres };
+  return aplicarUnidad({
+    tipo: 'actualizacion', id: origen.llave, origen, contenido: a, existe: [K.paciente(a.pacienteId), 'id'],
+    destino: { ...viva, version: antes?.version ?? 0 }, version: { leida, base: a.versionBase }, rastro, marca, comandos,
+  });
+});
+
+// --- Unir y separar -----------------------------------------------------------
+// b se une en a: todo lo de b pasa a a y b queda marcada, no se borra. Entra en un solo script,
+// que antes de escribir confirma que las dos siguen vivas, que b está igual que cuando se leyó y
+// que ninguna clave tiene otro tipo. Solo buscar parecidas de a queda para después (ver aplicarAlta).
+const SCRIPT_UNIR = `${LUA_COMANDOS}
+local a, b, leido = ARGV[1], ARGV[2], cjson.decode(ARGV[3])
+local llaveDistintas, llaveSeguimiento = ARGV[4], ARGV[5]
+if version(KEYS[1]) == 0 or version(KEYS[2]) == 0 then return 'no-existe' end
+if fusionada(KEYS[2]) == a then return 'repetida' end
+if fusionada(KEYS[1]) ~= '' or fusionada(KEYS[2]) ~= '' then return 'ya-unida' end
+local function iguales(x, y)
+  if #x ~= #y then return false end
+  for i, v in ipairs(x) do if v ~= y[i] then return false end end
+  return true
+end
+if version(KEYS[2]) ~= leido.version
+  or not iguales(redis.call('LRANGE', KEYS[3], 0, -1), leido.estudios)
+  or not iguales(redis.call('ZRANGE', KEYS[4], 0, -1, 'WITHSCORES'), leido.visitas) then return 'releer' end
+
+local pares, distintas = {}, {}
+for _, par in ipairs(redis.call('ZRANGE', KEYS[5], 0, -1)) do
+  if string.find(par, b, 1, true) then -- solo para no leer toda la cola: deciden a y b exactos
+    local d = redis.call('HMGET', par, 'a', 'b')
+    if d[1] == b or d[2] == b then pares[#pares + 1] = par end
+  end
+end
+esperar(KEYS[7], 'set')
+for _, x in ipairs(redis.call('SMEMBERS', KEYS[6])) do
+  if x ~= a and x ~= b then
+    esperar(llaveDistintas .. x, 'set')
+    distintas[#distintas + 1] = x
+  end
+end
+esperar(KEYS[8], 'zset')
+for _, id in ipairs(leido.ids) do esperar(llaveSeguimiento .. id, 'hash') end
+revisar(6, #ARGV)
+
+-- De aquí en adelante solo se escribe.
+for _, par in ipairs(pares) do
+  redis.call('ZREM', KEYS[5], par)
+  redis.call('DEL', par)
+end
+for _, x in ipairs(distintas) do
+  redis.call('SADD', KEYS[7], x)
+  redis.call('SADD', llaveDistintas .. x, a)
+end
+for _, id in ipairs(leido.ids) do
+  -- Solo si sigue pendiente: si ya se atendió, no se revive.
+  if redis.call('ZSCORE', KEYS[8], id) then redis.call('HSET', llaveSeguimiento .. id, 'pacienteId', a) end
+end
+correr(6, #ARGV)
+return 'unida'`;
+async function unir(a: string, b: string, autor: CamposBitacora) {
+  const { estado } = await hastaQueQuede(async () => {
+    const [ficha, crudos, visitas] = await Promise.all([
+      leerPaciente(b) as Promise<ConVersion | null>, valkey.lrange(K.estudios(b), 0, -1), valkey.zrange(K.visitas(b), 0, -1, 'WITHSCORES'),
+    ]);
+    if (!ficha) return { estado: 'no-existe' as const };
+    // La nota viaja cifrada tal cual: no hace falta descifrar para moverla.
+    const estudios = crudos.map((s) => JSON.parse(s) as TEstudio);
+    const comandos: Comando[] = [
+      ...estudios.flatMap((e): Comando[] => [['rpush', K.estudios(a), JSON.stringify({ ...e, pacienteId: a })], ['hset', K.estudioPaciente, e.id, a]]),
+      ...chunk2(visitas).flatMap(([id, puntaje]): Comando[] => [['zadd', K.visitas(a), puntaje, id], ['hset', K.visita(id), 'pacienteId', a]]),
+      ['del', K.estudios(b)], ['del', K.visitas(b)], ['del', llaveVector(b)],
+      ['srem', K.todas, b], ['srem', K.comunidad(ficha.comunidad), b],
+      ...llavesBloque(ficha).map((x): Comando => ['srem', K.bloque(x), b]),
+      ['hset', K.paciente(b), 'fusionadaEn', a],
+      ['sadd', K.porBuscar, a],
+      comandoBitacora({ tipo: 'duplicado-unir', pacienteId: a, otraPacienteId: b, ...autor }),
+    ];
+    const leido = { version: ficha.version, estudios: crudos, ids: estudios.map((e) => e.id), visitas };
+    return {
+      estado: (await valkey.eval(
+        SCRIPT_UNIR, 8, K.paciente(a), K.paciente(b), K.estudios(b), K.visitas(b), K.duplicados, K.distintas(b), K.distintas(a), K.seguimiento,
+        a, b, JSON.stringify(leido), K.distintas(''), K.segEstudio(''), ...aplanar(comandos),
+      )) as 'unida' | 'repetida' | 'no-existe' | 'ya-unida' | 'releer',
+    };
+  });
+  // Si la API cae antes de esto, lo completa repetir la unión o preparar() al arrancar.
+  if (estado === 'unida' || estado === 'repetida') await completarDuplicados(a);
+  return estado;
+}
+
+// Quita solo ese par y las marca distintas. No pide que existan: también limpia pares viejos
+// de fichas que ya no están. Si ya estaba hecho, no deja otra entrada en la bitácora.
+const SCRIPT_SEPARAR = `${LUA_COMANDOS}
+if redis.call('SISMEMBER', KEYS[1], ARGV[2]) == 1 and redis.call('SISMEMBER', KEYS[2], ARGV[1]) == 1
+  and not redis.call('ZSCORE', KEYS[3], ARGV[3]) then return 0 end
+revisar(4, #ARGV)
+correr(4, #ARGV)
+return 1`;
+async function separar(a: string, b: string, autor: CamposBitacora) {
+  const par = K.par(a, b);
+  await valkey.eval(SCRIPT_SEPARAR, 3, K.distintas(a), K.distintas(b), K.duplicados, a, b, par, ...aplanar([
+    ['sadd', K.distintas(a), b], ['sadd', K.distintas(b), a],
+    ['zrem', K.duplicados, par], ['del', par],
+    comandoBitacora({ tipo: 'duplicado-separar', pacienteId: a, otraPacienteId: b, ...autor }),
+  ]));
 }
 
 // --- Rutas ------------------------------------------------------------------
-const app = new Hono().basePath('/api');
-app.use('*', cors());
+// Sin CORS: el panel se sirve desde esta misma API y la app de iPhone no lo necesita.
+type Entorno = { Bindings: Partial<HttpBindings>; Variables: { cuenta: Cuenta; token: string } };
+const app = new Hono<Entorno>().basePath('/api');
 
-app.get('/salud', async (c) => c.json({ ok: true, valkey: await valkey.ping(), cifrado: cifradoActivo() }));
+// Todo /api pide sesión, salvo estas. Una ruta nueva queda cerrada por omisión
+// (lo comprueba test/sesion.test.ts recorriendo app.routes).
+const PUBLICAS = new Set(['GET /api/salud', 'GET /api/organizacion', 'POST /api/sesion']);
+const COOKIE = 'sesion';
+
+/** De quién es la petición, o null. Único punto donde se decide la identidad: para usar otro proveedor se cambia esto. */
+async function autenticar(c: Context<Entorno>): Promise<{ cuenta: Cuenta; token: string } | null> {
+  const bearer = c.req.header('authorization')?.match(/^Bearer (.+)$/)?.[1];
+  // El panel usa la cookie (EventSource no manda headers); la app de iPhone, el header.
+  const token = bearer ?? getCookie(c, COOKIE);
+  const cuenta = token ? await cuentaDeToken(valkey, token) : null;
+  return token && cuenta ? { cuenta, token } : null;
+}
+
+app.use('*', async (c, next) => {
+  if (PUBLICAS.has(`${c.req.method} ${c.req.path}`)) return next();
+  const identidad = await autenticar(c);
+  if (!identidad) return c.json({ error: 'Necesitas entrar de nuevo.' }, 401);
+  c.set('cuenta', identidad.cuenta);
+  c.set('token', identidad.token);
+  await next();
+});
+
+// Tope de cada cuerpo. Va después de pedir sesión: a quien no ha entrado solo se le lee POST /sesion.
+// /sync lleva hasta 500 eventos y el más grande, un estudio con nota de 500 caracteres, pesa unos 2 KB.
+const tope = (maxSize: number) => bodyLimit({ maxSize, onError: (c) => c.json({ error: 'Lo que mandaste es demasiado grande.' }, 413) });
+const TOPE_SYNC = tope(500 * 4096), TOPE = tope(16 * 1024);
+app.use('*', (c, next) => (c.req.path === '/api/sync' ? TOPE_SYNC : TOPE)(c, next));
+
+/** Solo estas cuentas pasan. El rol sale de la cuenta, nunca del cliente. */
+const solo = (...roles: Rol[]) => createMiddleware<Entorno>(async (c, next) => {
+  if (!roles.includes(c.get('cuenta').rol)) return c.json({ error: 'Tu cuenta no tiene acceso a esto.' }, 403);
+  await next();
+});
+const TODOS = [...ROLES];
+const BRIGADA: Rol[] = ['enfermeria', 'medico', 'coordinacion'];
+const COORD: Rol[] = ['coordinacion'];
+/** Quién firma en la bitácora: la persona de la cuenta, no lo que mande el cliente. */
+const quien = (c: { get: (k: 'cuenta') => Cuenta }) => c.get('cuenta').nombre;
+/** Lo mismo para la bitácora, con el login: dos personas pueden llamarse igual. */
+const firma = (c: { get: (k: 'cuenta') => Cuenta }) => ({ autor: quien(c), login: c.get('cuenta').login });
+/** Lo que esta cuenta puede ver de un dato (ver vista.ts). */
+const ver = (c: { get: (k: 'cuenta') => Cuenta }, clase: Parameters<typeof vista>[1], dato: object) => vista(c.get('cuenta').rol, clase, dato);
+
+const ORGANIZACION = leerOrganizacion();
+app.get('/organizacion', (c) => c.json(ORGANIZACION));
+app.get('/salud', async (c) => c.json({ ok: true, valkey: await valkey.ping(), cifrado: cifradoActivo(), version: process.env.VERSION ?? 'desarrollo' }));
+
+const Entrar = z.object({ usuario: z.string().trim().min(1).max(80), contrasena: z.string().min(1).max(200) });
+app.post('/sesion', async (c) => {
+  // Un formulario de otro sitio puede mandar text/plain, pero no JSON: así no le abre a nadie una sesión ajena.
+  if (!/^application\/json\s*(;|$)/i.test(c.req.header('content-type') ?? '')) return c.json({ error: 'Manda el usuario y la contraseña como JSON.' }, 415);
+  const body = Entrar.safeParse(await c.req.json().catch(() => null));
+  if (!body.success) return c.json({ error: 'Escribe tu usuario y tu contraseña.' }, 400);
+  const origen = origenDe(c.env?.incoming?.socket.remoteAddress, c.req.header('x-forwarded-for'));
+  const r = await entrar(valkey, body.data.usuario, body.data.contrasena, origen, getCookie(c, cookieDispositivo(body.data.usuario)));
+  // Coordinación se entera en la bitácora. Ni la IP ni lo que teclearon: solo qué cuenta.
+  if (!r.ok && r.bloqueada) await bitacora({ tipo: 'cuenta-bloqueada', cuenta: r.bloqueada });
+  if (!r.ok) return r.motivo === 'demasiados-intentos'
+    ? c.json({ error: 'Demasiados intentos. Espera 15 minutos o pídele a coordinación que revise tu cuenta.' }, 429)
+    : c.json({ error: 'El usuario o la contraseña no coinciden.' }, 401);
+  const segura = { httpOnly: true, sameSite: 'Strict', secure: process.env.NODE_ENV === 'production' } as const;
+  setCookie(c, COOKIE, r.token, { ...segura, path: '/api', maxAge: DIAS_SESION * 86400 });
+  // Sigue ahí después de salir: solo sirve para tener un límite de intentos propio, no para entrar.
+  setCookie(c, cookieDispositivo(r.cuenta.login), r.dispositivo, { ...segura, path: '/api/sesion', maxAge: DIAS_DISPOSITIVO * 86400 });
+  return c.json({ token: r.token, cuenta: r.cuenta, venceEnDias: DIAS_SESION });
+});
+app.get('/sesion', (c) => c.json(c.get('cuenta')));
+app.delete('/sesion', async (c) => {
+  await salir(valkey, c.get('token'));
+  deleteCookie(c, COOKIE, { path: '/api' });
+  return c.json({ ok: true });
+});
 
 // El teléfono manda todo lo que juntó sin señal. Cada evento trae una llave
-// única: si el envío se corta y se repite, Valkey lo detecta y no duplica.
-app.post('/sync', async (c) => {
+// única: si el envío se corta y se repite, Valkey lo detecta y no duplica. Cada evento
+// queda entero o no queda (ver aplicarUnidad), así que ante un error se reenvía el lote.
+app.post('/sync', solo(...BRIGADA), async (c) => {
   const body = Sync.safeParse(await c.req.json());
   if (!body.success) return c.json({ error: body.error.issues }, 400);
   let aplicados = 0, repetidos = 0;
@@ -385,95 +751,90 @@ app.post('/sync', async (c) => {
   const conflictos: { pacienteId: string; campos: string[] }[] = [];
   const dispositivo = body.data.dispositivo;
   for (const ev of body.data.eventos) {
-    const nuevo = await valkey.set(K.envio(ev.llave), dispositivo, 'EX', 60 * 60 * 24 * 30, 'NX');
-    if (!nuevo) { repetidos++; continue; }
-    const base = { dispositivo, llave: ev.llave };
+    // El autor de cada evento es el que capturó (sin señal, en el teléfono); quien lo subió sale de la cuenta.
+    const base = { dispositivo, llave: ev.llave, sincronizo: c.get('cuenta').login };
+    let estado: string;
     if (ev.tipo === 'alta') {
-      for (const d of await aplicarAlta(ev.paciente)) posiblesDuplicados.push({ pacienteId: ev.paciente.id, con: d.id, puntaje: d.puntaje, razones: d.razones });
-      await bitacora({ ...base, tipo: 'alta', pacienteId: ev.paciente.id, autor: ev.paciente.creadaPor });
-    } else if (ev.tipo === 'estudio') {
-      await aplicarEstudio(ev.estudio);
-      await bitacora({ ...base, tipo: 'estudio', pacienteId: ev.estudio.pacienteId, autor: ev.estudio.registradoPor, estudioId: ev.estudio.id, visitaId: ev.estudio.visitaId });
-    } else if (ev.tipo === 'visita') {
-      await aplicarVisita(ev.visita);
-      await bitacora({ ...base, tipo: 'visita', pacienteId: ev.visita.pacienteId, autor: ev.visita.registradaPor, visitaId: ev.visita.id });
-    } else {
-      const a = ev.actualizacion;
-      const r = await aplicarActualizacion(a, dispositivo);
-      if (r.aplicada) await bitacora({ ...base, tipo: 'actualizacion', pacienteId: a.pacienteId, autor: a.autor, campos: Object.keys(a.campos).join(','), version: r.version });
-      else {
-        conflictos.push({ pacienteId: a.pacienteId, campos: r.campos });
-        await bitacora({ ...base, tipo: 'conflicto', pacienteId: a.pacienteId, autor: a.autor, campos: r.campos.join(','), conflictoId: r.conflictoId });
-      }
+      const r = await aplicarAlta(ev.paciente, base);
+      estado = r.estado;
+      for (const d of r.candidatas) posiblesDuplicados.push({ pacienteId: ev.paciente.id, con: d.id, puntaje: d.puntaje, razones: d.razones });
+    } else if (ev.tipo === 'estudio') ({ estado } = await aplicarEstudio(ev.estudio, base, c.get('cuenta').rol));
+    else if (ev.tipo === 'visita') ({ estado } = await aplicarVisita(ev.visita, base));
+    else {
+      const r = await aplicarActualizacion(ev.actualizacion, base);
+      estado = r.estado;
+      // También en un reintento: si la primera respuesta se perdió, el teléfono se entera aquí.
+      if (r.marca.conflictoId) conflictos.push({ pacienteId: ev.actualizacion.pacienteId, campos: r.marca.campos ?? [] });
     }
-    aplicados++;
+    if (estado === 'aplicado') aplicados++; else repetidos++;
   }
   return c.json({ aplicados, repetidos, posiblesDuplicados, conflictos });
 });
 
 // Antes de salir a la jornada: el teléfono baja las pacientes de esa comunidad
 // para poder reconocerlas sin señal.
-app.get('/pacientes', async (c) => {
-  const comunidad = c.req.query('comunidad');
+app.get('/pacientes', solo(...BRIGADA), etag(), async (c) => {
+  const comunidad = c.req.query('comunidad')?.trim();
+  // Todas las comunidades de un golpe, solo coordinación: un teléfono de brigada baja la de su jornada.
+  if (!comunidad && c.get('cuenta').rol !== 'coordinacion') return c.json({ error: 'Elige una comunidad para bajar a sus pacientes.' }, 400);
   const ids = comunidad ? await valkey.smembers(K.comunidad(comunidad)) : await valkey.smembers(K.todas);
   const pacientes = [];
   for (const id of ids) {
     const p = await leerPaciente(id);
     if (!p || (p as Record<string, unknown>).fusionadaEn) continue;
-    pacientes.push({ ...p, estudios: await leerEstudios(id), visitas: await leerVisitas(id) });
+    pacientes.push(ver(c, 'paciente', { ...p, estudios: await leerEstudios(id), visitas: await leerVisitas(id) }));
   }
   return c.json(pacientes);
 });
 
-app.get('/pacientes/:id', async (c) => {
+app.get('/pacientes/:id', solo(...TODOS), async (c) => {
   const p = await leerPaciente(c.req.param('id'));
   if (!p) return c.json({ error: 'no existe' }, 404);
-  return c.json({ ...p, estudios: await leerEstudios(p.id), visitas: await leerVisitas(p.id) });
+  return c.json(ver(c, 'paciente', { ...p, estudios: await leerEstudios(p.id), visitas: await leerVisitas(p.id) }));
 });
 
 // Cola de revisión para la coordinadora: ella decide, nunca el sistema solo.
-app.get('/duplicados', async (c) => {
+app.get('/duplicados', solo(...COORD), async (c) => {
   const pares = await valkey.zrevrange(K.duplicados, 0, 50);
   const out = [];
   for (const llave of pares) {
     const d = await valkey.hgetall(llave);
-    out.push({ llave, puntaje: Number(d.puntaje), razones: d.razones, a: await leerPaciente(d.a), b: await leerPaciente(d.b) });
+    const [a, b] = [await leerPaciente(d.a), await leerPaciente(d.b)];
+    out.push({ llave, puntaje: Number(d.puntaje), razones: d.razones, a: a && ver(c, 'paciente', a), b: b && ver(c, 'paciente', b) });
   }
   return c.json(out);
 });
 
-const Resolver = z.object({ a: z.string(), b: z.string(), decision: z.enum(['unir', 'separar']), autor: z.string().optional() });
-app.post('/duplicados/resolver', async (c) => {
+const Resolver = z.object({ a: z.string(), b: z.string(), decision: z.enum(['unir', 'separar']) });
+app.post('/duplicados/resolver', solo(...COORD), async (c) => {
   const body = Resolver.safeParse(await c.req.json());
   if (!body.success) return c.json({ error: body.error.issues }, 400);
-  const { a, b, decision, autor } = body.data;
-  if (decision === 'unir') {
-    // b se une en a: sus estudios pasan a a y b queda marcada, no se borra.
-    // La nota viaja cifrada tal cual: no hace falta descifrar para moverla.
-    const estudios = await valkey.lrange(K.estudios(b), 0, -1);
-    const m = valkey.multi();
-    for (const s of estudios) {
-      const e = JSON.parse(s) as TEstudio;
-      m.rpush(K.estudios(a), JSON.stringify({ ...e, pacienteId: a })).hset(K.estudioPaciente, e.id, a);
-      if (await valkey.zscore(K.seguimiento, e.id)) m.hset(K.segEstudio(e.id), 'pacienteId', a);
-    }
-    // Las visitas de b también pasan a a.
-    for (const [vid, score] of chunk2(await valkey.zrange(K.visitas(b), 0, -1, 'WITHSCORES'))) {
-      m.zadd(K.visitas(a), score, vid).hset(K.visita(vid), 'pacienteId', a);
-    }
-    m.del(K.estudios(b)).del(K.visitas(b)).del(llaveVector(b)).hset(K.paciente(b), 'fusionadaEn', a);
-    await m.exec();
-  } else {
-    await valkey.multi().sadd(K.distintas(a), b).sadd(K.distintas(b), a).exec();
+  const { a, b, decision } = body.data;
+  if (a === b) return c.json({ error: 'Elige dos fichas distintas.' }, 400);
+  if (decision === 'separar') await separar(a, b, firma(c));
+  else {
+    const estado = await unir(a, b, firma(c));
+    if (estado === 'no-existe') return c.json({ error: 'No encontramos una de las dos fichas.' }, 404);
+    if (estado === 'ya-unida') return c.json({ error: 'Una de las dos fichas ya se había unido con otra.' }, 409);
   }
-  await valkey.multi().zrem(K.duplicados, K.par(a, b)).del(K.par(a, b)).exec();
-  await bitacora({ tipo: `duplicado-${decision}`, pacienteId: a, otraPacienteId: b, autor: autor ?? 'coordinadora' });
   return c.json({ ok: true });
 });
 
+const identificar = (p: TPaciente) => ({ id: p.id, folio: p.folio, nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno, comunidad: p.comunidad });
+
+// Lo que enfermería tiene que avisar: todo lo interpretado, normal o anormal. Si solo salieran los
+// anormales, estar en la lista ya sería el resultado. Va por fecha de toma, que tampoco lo dice.
+async function porAvisar(comunidad?: string) {
+  const exps = await cargarExpedientes(await valkey.smembers(comunidad ? K.comunidad(comunidad) : K.todas));
+  return exps.flatMap((x) => x.estudios.filter((e) => e.etapa === 'interpretado')
+    .map((e) => ({ estudioId: e.id, tipo: e.tipo, fecha: e.fecha, etapa: e.etapa, paciente: identificar(x.p) })))
+    .sort((a, b) => fechaMs(a.fecha) - fechaMs(b.fecha) || (a.estudioId < b.estudioId ? -1 : 1));
+}
+
 // C1: lo anormal tiene que llegar a tratamiento. Vencidos primero.
-app.get('/seguimiento', async (c) => {
+app.get('/seguimiento', solo(...BRIGADA), async (c) => {
   const comunidad = c.req.query('comunidad');
+  if (c.get('cuenta').rol === 'enfermeria') return c.json((await porAvisar(comunidad)).map((f) => ver(c, 'seguimiento', f)));
   const ahora = Date.now();
   const filas = await valkey.zrange(K.seguimiento, 0, -1, 'WITHSCORES');
   const out = [];
@@ -482,33 +843,51 @@ app.get('/seguimiento', async (c) => {
     const info = await valkey.hgetall(K.segEstudio(estudioId));
     const p = info.pacienteId ? await leerPaciente(info.pacienteId) : null;
     if (!p) continue;
-    if (comunidad && norm(p.comunidad) !== norm(comunidad)) continue;
-    out.push({
+    if (comunidad && claveComunidad(p.comunidad) !== claveComunidad(comunidad)) continue;
+    out.push(ver(c, 'seguimiento', {
       estudioId, tipo: info.tipo, fecha: info.fecha, motivo: info.motivo ?? 'resultado anormal',
       fechaLimite: new Date(limite).toISOString(),
       vencido: limite < ahora,
       diasRestantes: Math.ceil((limite - ahora) / DIA_MS),
-      paciente: { id: p.id, folio: p.folio, nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno, comunidad: p.comunidad },
-    });
+      paciente: identificar(p),
+    }));
   }
   return c.json(out);
 });
 
-app.post('/seguimiento/:estudioId/atendido', async (c) => {
+// Imagen incompleta (BI-RADS 0) sin otra imagen después. No lleva fecha límite: ver reglas.ts.
+app.get('/seguimiento/incompletos', solo('medico', 'coordinacion'), async (c) => {
+  const comunidad = c.req.query('comunidad');
+  const esImagen = (e: TEstudio) => e.tipo === 'mastografia' || e.tipo === 'ultrasonido';
+  const conPlazo = new Set(await valkey.zrange(K.seguimiento, 0, -1));
+  const out = [];
+  for (const { p, estudios } of await cargarExpedientes(await valkey.smembers(K.todas))) {
+    if (comunidad && claveComunidad(p.comunidad) !== claveComunidad(comunidad)) continue;
+    for (const e of estudios) {
+      if (!estaIncompleto(e) || conPlazo.has(e.id)) continue;
+      if (estudios.some((o) => esImagen(o) && !estaIncompleto(o) && Date.parse(o.fecha) > Date.parse(e.fecha))) continue;
+      out.push({
+        estudioId: e.id, tipo: e.tipo, fecha: e.fecha,
+        paciente: { id: p.id, folio: p.folio, nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno, comunidad: p.comunidad },
+      });
+    }
+  }
+  return c.json(out.sort((a, b) => Date.parse(a.fecha) - Date.parse(b.fecha)));
+});
+app.post('/seguimiento/:estudioId/atendido', solo('medico', 'coordinacion'), async (c) => {
   const id = c.req.param('estudioId');
-  const cuerpo = (await c.req.json().catch(() => ({}))) as { autor?: unknown };
   const pacienteId = await valkey.hget(K.segEstudio(id), 'pacienteId');
   const quitado = await valkey.zrem(K.seguimiento, id);
   if (!quitado) return c.json({ error: 'no está en seguimiento' }, 404);
   await valkey.del(K.segEstudio(id));
-  await bitacora({ tipo: 'seguimiento-atendido', pacienteId: pacienteId ?? undefined, estudioId: id, autor: typeof cuerpo.autor === 'string' ? cuerpo.autor : 'medico' });
+  await bitacora({ tipo: 'seguimiento-atendido', pacienteId: pacienteId ?? undefined, estudioId: id, ...firma(c) });
   return c.json({ ok: true });
 });
 
 // C2: tablero de la jornada. Foto del día y, en vivo, cada alta/estudio/duplicado.
-app.get('/jornada/:comunidad', async (c) => c.json(await leerConteo(c.req.param('comunidad'), c.req.query('dia') ?? hoy())));
+app.get('/jornada/:comunidad', solo(...BRIGADA), async (c) => c.json(ver(c, 'conteo', await leerConteo(c.req.param('comunidad'), c.req.query('dia') ?? hoy()))));
 
-app.get('/jornada/:comunidad/en-vivo', (c) => {
+app.get('/jornada/:comunidad/en-vivo', solo(...BRIGADA), (c) => {
   const comunidad = c.req.param('comunidad');
   return streamSSE(c, async (stream) => {
     const cola: string[] = [];
@@ -516,7 +895,7 @@ app.get('/jornada/:comunidad/en-vivo', (c) => {
     const soltar = await escuchar(K.canal(comunidad), (msg) => { cola.push(msg); despertar?.(); });
     let abierto = true;
     stream.onAbort(() => { abierto = false; despertar?.(); });
-    await stream.writeSSE({ event: 'estado', data: JSON.stringify(await leerConteo(comunidad)) });
+    await stream.writeSSE({ event: 'estado', data: JSON.stringify(ver(c, 'conteo', await leerConteo(comunidad))) });
     while (abierto) {
       if (!cola.length) {
         // Espera un mensaje o 15 s para mandar un latido y que el proxy no corte.
@@ -524,9 +903,12 @@ app.get('/jornada/:comunidad/en-vivo', (c) => {
         despertar = null;
         if (!cola.length && abierto) await stream.writeSSE({ event: 'latido', data: '{}' });
       }
-      while (cola.length && abierto) {
-        const msg = cola.shift()!;
-        await stream.writeSSE({ event: (JSON.parse(msg) as { tipo: string }).tipo, data: msg });
+      const identidad = abierto ? await autenticar(c) : null;
+      if (!identidad) break; // cerró el tablero, o le cerraron la sesión con él abierto
+      if (cola.length && abierto) { // uno por vuelta: la sesión se revisa antes de cada mensaje
+        const aviso = JSON.parse(cola.shift()!) as { tipo: string };
+        // El rol se relee: si se lo cambiaron con el tablero abierto, manda el nuevo.
+        await stream.writeSSE({ event: aviso.tipo, data: JSON.stringify(vista(identidad.cuenta.rol, 'aviso', aviso)) });
       }
     }
     await soltar();
@@ -542,17 +924,24 @@ const obtenerMotor = () => (motor ??= (async () => {
   await crearIndice(valkey);
   return 'valkey-search' as const;
 })());
+// Mientras el índice se llena se busca por bloques: un «no hay nadie» falso termina en otra alta de la misma señora.
+let indiceLleno = false;
+async function motorParaBuscar() {
+  const m = await obtenerMotor();
+  if (m === 'valkey-search' && !indiceLleno) indiceLleno = await indiceListo(valkey);
+  return m === 'valkey-search' && !indiceLleno ? 'bloques' as const : m;
+}
 
 const Buscar = z.object({
   nombre: z.string().min(1), apellidoPaterno: z.string().min(1), apellidoMaterno: z.string().optional(),
   edad: z.coerce.number().int().min(0).max(120).optional(), nacimiento: z.string().optional(),
   comunidad: z.string().optional(), k: z.coerce.number().int().min(1).max(50).default(10),
 });
-app.get('/buscar', async (c) => {
+app.get('/buscar', solo(...BRIGADA), async (c) => {
   const q = Buscar.safeParse(c.req.query());
   if (!q.success) return c.json({ error: q.error.issues }, 400);
   const { k, ...datos } = q.data;
-  const m = await obtenerMotor();
+  const m = await motorParaBuscar();
   const distancias = new Map<string, number>();
   if (m === 'valkey-search') for (const r of await knn(valkey, datos, k * 3)) distancias.set(r.id, r.distancia);
   else for (const b of llavesBloque(datos)) for (const id of await valkey.smembers(K.bloque(b))) distancias.set(id, NaN);
@@ -561,7 +950,7 @@ app.get('/buscar', async (c) => {
     const p = await leerPaciente(id);
     if (!p || (p as Record<string, unknown>).fusionadaEn) continue;
     const r = comparar(datos, p as DatosPaciente);
-    resultados.push({ paciente: p, puntaje: r.puntaje, razones: r.razones, posible: r.puntaje >= UMBRAL_POSIBLE, ...(Number.isNaN(distancia) ? {} : { distancia }) });
+    resultados.push({ paciente: ver(c, 'paciente', p), puntaje: r.puntaje, razones: r.razones, posible: r.puntaje >= UMBRAL_POSIBLE, ...(Number.isNaN(distancia) ? {} : { distancia }) });
   }
   resultados.sort((a, b) => b.puntaje - a.puntaje);
   return c.json({ motor: m, resultados: resultados.slice(0, k) });
@@ -572,7 +961,7 @@ app.get('/buscar', async (c) => {
 export async function preparar() {
   if (await valkey.set('migracion:seguimiento-v1', new Date().toISOString(), 'NX')) {
     for (const id of await valkey.smembers(K.todas))
-      for (const e of await leerEstudios(id)) if (e.resultado === 'anormal' && (await valkey.zscore(K.seguimiento, e.id)) == null) await registrarSeguimiento(e);
+      for (const e of await leerEstudios(id)) if (e.resultado === 'anormal' && (await valkey.zscore(K.seguimiento, e.id)) == null) await registrarSeguimiento(e, decidirSeguimiento(e)!); // anormal siempre da plazo
   }
   if (await valkey.set('migracion:vectores-v1', new Date().toISOString(), 'NX')) {
     for (const id of await valkey.smembers(K.todas)) {
@@ -592,7 +981,22 @@ export async function preparar() {
       await m.exec();
     }
   }
-  return obtenerMotor();
+  // Comunidades guardadas con acento en la llave. La bandera va al final: si se corta, se repite completa.
+  if (!(await valkey.exists('migracion:comunidades-v1'))) {
+    const anterior = (c: string) => c.toLowerCase().trim();
+    for (const id of await valkey.smembers(K.todas)) {
+      const c = await valkey.hget(K.paciente(id), 'comunidad');
+      if (!c || anterior(c) === claveComunidad(c)) continue;
+      await valkey.smove(`pacientes:comunidad:${anterior(c)}`, K.comunidad(c), id);
+      // El conteo de hoy. Los de otros días caducan solos.
+      if (await valkey.exists(`jornada:${anterior(c)}:${hoy()}`)) await valkey.renamenx(`jornada:${anterior(c)}:${hoy()}`, K.jornada(c, hoy()));
+    }
+    await valkey.set('migracion:comunidades-v1', new Date().toISOString());
+  }
+  const m = await obtenerMotor();
+  // Altas guardadas justo antes de una caída, sin su búsqueda de duplicados.
+  for (const id of await valkey.smembers(K.porBuscar)) await completarDuplicados(id);
+  return m;
 }
 
 // --- Conflictos (Reto 1): la coordinadora decide qué versión queda ----------
@@ -601,9 +1005,10 @@ async function leerConflicto(id: string) {
   if (!h.id) return null;
   const propuesto = JSON.parse(h.propuesto) as Record<string, unknown>;
   const alRecibir = JSON.parse(h.actual) as Record<string, unknown> | null;
-  const p = await leerPaciente(h.pacienteId) as (TPaciente & { version: number }) | null;
+  const viva = await fichaViva(h.pacienteId); // la ficha pudo unirse a otra desde que chocó
+  const p = (await leerPaciente(viva.id)) as ConVersion | null;
   return {
-    id: h.id, pacienteId: h.pacienteId, autor: h.autor, dispositivo: h.dispositivo, creado: h.creado, motivo: h.motivo,
+    id: h.id, pacienteId: viva.id, autor: h.autor, dispositivo: h.dispositivo, creado: h.creado, motivo: h.motivo,
     versionBase: Number(h.versionBase), versionActual: p?.version ?? null,
     // actual = lo que la paciente tiene hoy; alRecibir = lo que tenía cuando llegó el cambio.
     campos: Object.keys(propuesto).map((campo) => ({
@@ -615,7 +1020,7 @@ async function leerConflicto(id: string) {
   };
 }
 
-app.get('/conflictos', async (c) => {
+app.get('/conflictos', solo(...COORD), async (c) => {
   const out = [];
   for (const id of await valkey.zrange(K.conflictos, 0, 100)) {
     const cf = await leerConflicto(id);
@@ -624,27 +1029,28 @@ app.get('/conflictos', async (c) => {
   return c.json(out);
 });
 
-const ResolverConflicto = z.object({ decision: z.enum(['aceptar', 'rechazar']), autor: z.string().optional() });
-app.post('/conflictos/:id/resolver', async (c) => {
+const ResolverConflicto = z.object({ decision: z.enum(['aceptar', 'rechazar']) });
+app.post('/conflictos/:id/resolver', solo(...COORD), async (c) => {
   const body = ResolverConflicto.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: body.error.issues }, 400);
   const id = c.req.param('id');
   if ((await valkey.zscore(K.conflictos, id)) == null) return c.json({ error: 'no está pendiente' }, 404);
   const h = await valkey.hgetall(K.conflicto(id));
-  let version: number | undefined;
+  const recibida = h.otraPacienteId ?? h.pacienteId; // la que nombró el teléfono
+  let version: number | undefined, viva: Viva;
   if (body.data.decision === 'aceptar') {
-    const p = await forzarCampos(h.pacienteId, JSON.parse(h.propuesto) as TCampos);
-    if (!p) return c.json({ error: 'la paciente no existe' }, 409);
-    version = p.version;
-  }
+    const r = await forzarCampos(recibida, JSON.parse(h.propuesto) as TCampos);
+    if (r.estado === 'no-existe') return c.json({ error: 'la paciente no existe' }, 409);
+    ({ version, viva } = r);
+  } else viva = await fichaViva(recibida);
   await valkey.multi().zrem(K.conflictos, id).hset(K.conflicto(id), { estado: body.data.decision, resuelto: new Date().toISOString() }).expire(K.conflicto(id), 60 * 60 * 24 * 30).exec();
-  await bitacora({ tipo: `conflicto-${body.data.decision}`, pacienteId: h.pacienteId, conflictoId: id, campos: Object.keys(JSON.parse(h.propuesto)).join(','), autor: body.data.autor ?? 'coordinadora', version });
+  await bitacora({ tipo: `conflicto-${body.data.decision}`, ...deQuien(viva, recibida), conflictoId: id, campos: Object.keys(JSON.parse(h.propuesto)).join(','), ...firma(c), version });
   return c.json({ ok: true, ...(version ? { version } : {}) });
 });
 
 // --- Bitácora (Reto 1): quién, qué, cuándo, de qué paciente. Sin datos clínicos.
 const Bitacora = z.object({ limite: z.coerce.number().int().min(1).max(500).default(50), pacienteId: z.string().optional() });
-app.get('/bitacora', async (c) => {
+app.get('/bitacora', solo(...COORD), async (c) => {
   const q = Bitacora.safeParse(c.req.query());
   if (!q.success) return c.json({ error: q.error.issues }, 400);
   const { limite, pacienteId } = q.data;
@@ -661,6 +1067,8 @@ app.get('/bitacora', async (c) => {
         cuando: new Date(Number(sid.split('-')[0])).toISOString(),
         tipo: f.tipo,
         autor: f.autor ?? null,
+        ...(f.login ? { login: f.login } : {}),
+        ...(f.cuenta ? { cuenta: f.cuenta } : {}),
         dispositivo: f.dispositivo ?? null,
         pacienteId: f.pacienteId ?? f.a ?? null,
         ...(f.otraPacienteId ?? f.b ? { otraPacienteId: f.otraPacienteId ?? f.b } : {}),
@@ -671,6 +1079,7 @@ app.get('/bitacora', async (c) => {
         ...(f.version ? { version: Number(f.version) } : {}),
         ...(f.jornadaId ? { jornadaId: f.jornadaId } : {}),
         ...(f.comunidad ? { comunidad: f.comunidad } : {}),
+        ...(f.sincronizo ? { sincronizo: f.sincronizo } : {}),
       };
       if (pacienteId && fila.pacienteId !== pacienteId && fila.otraPacienteId !== pacienteId) continue;
       if (fila.pacienteId) (fila as Record<string, unknown>).folio = (await valkey.hget(K.paciente(fila.pacienteId), 'folio')) ?? null;
@@ -687,7 +1096,6 @@ app.get('/bitacora', async (c) => {
 // Estado efectivo = estado de la visita; si no hay, lo que va después de la última
 // coma en el municipio («San Martín Peras, Oaxaca» → «Oaxaca»); si no, «Sin estado».
 export const SIN_ESTADO = 'Sin estado';
-const clave = (s: string) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().trim();
 export function estadoDeMunicipio(municipio?: string) {
   if (!municipio || !municipio.includes(',')) return undefined;
   return municipio.slice(municipio.lastIndexOf(',') + 1).trim() || undefined;
@@ -729,7 +1137,7 @@ function lugarVisita(x: Expediente, v: TVisita) {
 const Filtros = z.object({ estado: z.string().trim().min(1).optional(), comunidad: z.string().trim().min(1).optional() });
 type TFiltros = z.infer<typeof Filtros>;
 const coincide = (f: TFiltros, l: { estado: string; comunidad: string }) =>
-  (!f.estado || clave(f.estado) === clave(l.estado)) && (!f.comunidad || clave(f.comunidad) === clave(l.comunidad));
+  (!f.estado || clave(f.estado) === clave(l.estado)) && (!f.comunidad || claveComunidad(f.comunidad) === claveComunidad(l.comunidad));
 
 // Busca en qué lista vive un estudio. Primero el mapa; si falla (datos viejos o
 // unión), recorre a todas las pacientes y lo corrige.
@@ -752,29 +1160,40 @@ async function ubicarEstudio(id: string): Promise<{ pacienteId: string; crudo: s
 
 // Cambia un estudio dentro de la lista solo si sigue igual que cuando se leyó
 // (compare-and-swap por valor en Lua): dos patólogos a la vez no se pisan.
-const SCRIPT_CAMBIAR_ESTUDIO = `
-local xs = redis.call('LRANGE', KEYS[1], 0, -1)
-for i, v in ipairs(xs) do
-  if v == ARGV[1] then redis.call('LSET', KEYS[1], i - 1, ARGV[2]); redis.call('ZREM', KEYS[2], ARGV[3]); return 1 end
+// En el mismo script van la cola de patología, el seguimiento y la bitácora. Si ya está el
+// valor nuevo, la conexión reenvió un comando que sí se aplicó.
+const SCRIPT_CAMBIAR_ESTUDIO = `${LUA_COMANDOS}
+for i, v in ipairs(redis.call('LRANGE', KEYS[1], 0, -1)) do
+  if v == ARGV[2] then return 1 end
+  if v == ARGV[1] then
+    revisar(3, #ARGV)
+    redis.call('LSET', KEYS[1], i - 1, ARGV[2])
+    correr(3, #ARGV)
+    return 1
+  end
 end
 return 0`;
 
-type Cambio = { error: 'no-existe' | 'conflicto'; etapa?: TEtapa } | { estudio: TEstudioGuardado; antes: TEstudioGuardado };
-async function cambiarEstudio(id: string, fn: (e: TEstudioGuardado) => TEstudioGuardado | { conflicto: TEtapa }): Promise<Cambio> {
+type Cambio = { error: 'no-existe' | 'conflicto' | 'llave'; etapa?: TEtapa } | { estudio: TEstudioGuardado };
+/** `fn` dice qué campos cambian. La nota guardada no se descifra: si no viene otra, se queda byte por byte. */
+async function cambiarEstudio(id: string, fn: (e: TEstudioGuardado) => Partial<TEstudioGuardado> | { conflicto: TEtapa }, ademas: (e: TEstudioGuardado) => Comando[]): Promise<Cambio> {
   for (let intento = 0; intento < 5; intento++) {
     const u = await ubicarEstudio(id);
     if (!u) return { error: 'no-existe' };
-    const antes = leerEstudio(u.crudo);
-    const nuevo = fn(antes);
-    if ('conflicto' in nuevo) return { error: 'conflicto', etapa: nuevo.conflicto };
-    const ok = await valkey.eval(SCRIPT_CAMBIAR_ESTUDIO, 2, K.estudios(u.pacienteId), K.patologia, u.crudo, serializarEstudio(nuevo), id);
-    if (ok === 1) return { estudio: nuevo, antes };
+    const cambios = fn(u.e);
+    if ('conflicto' in cambios) return { error: 'conflicto', etapa: cambios.conflicto };
+    // Una nota nueva reemplaza a la anterior, pero no a una que esta llave no puede abrir.
+    if (cambios.nota && u.e.nota && !sePuedeDescifrar(u.e.nota)) return { error: 'llave' };
+    const nuevo = JSON.stringify({ ...u.e, ...cambios, ...(cambios.nota ? { nota: cifrar(cambios.nota) } : {}) });
+    const estudio = leerEstudio(nuevo);
+    const ok = await valkey.eval(SCRIPT_CAMBIAR_ESTUDIO, 1, K.estudios(u.pacienteId), u.crudo, nuevo, ...aplanar([['zrem', K.patologia, id], ...ademas(estudio)]));
+    if (ok === 1) return { estudio };
   }
   return { error: 'conflicto' };
 }
 
 // Cola del patólogo: papanicolaous en laboratorio, el que más espera primero.
-app.get('/patologia', async (c) => {
+app.get('/patologia', solo('patologia', 'coordinacion'), async (c) => {
   const f = Filtros.safeParse(c.req.query());
   if (!f.success) return c.json({ error: f.error.issues }, 400);
   const filas = await valkey.zrange(K.patologia, 0, -1, 'WITHSCORES');
@@ -793,7 +1212,7 @@ app.get('/patologia', async (c) => {
     const p = x.p;
     out.push({
       estudio: { id: e.id, tipo: e.tipo, fecha: e.fecha, etapa: e.etapa },
-      paciente: { id: p.id, folio: p.folio, nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno, edad: p.edad, comunidad: p.comunidad },
+      paciente: vista('patologia', 'paciente', p), // también a coordinación: la fila es la del patólogo
       estado: lugar.estado,
       diasEsperando: Math.max(0, Math.floor((ahora - Number(score)) / DIA_MS)),
     });
@@ -801,60 +1220,51 @@ app.get('/patologia', async (c) => {
   return c.json(out);
 });
 
-// Bethesda «Negativa» (o NILM) es lo único que no pide seguimiento.
-export const bethesdaNegativa = (c?: string) => !c || /^(negativ|nilm)/.test(clave(c));
-
 const Interpretacion = z.object({
   resultado: z.enum(['normal', 'anormal']),
   clasificacion: z.string().trim().min(1).max(100).optional(),
   nota: z.string().max(500).optional(),
-  patologo: z.string().trim().min(1),
-  cedula: z.string().trim().min(1).max(30).optional(),
 });
-app.post('/estudios/:id/interpretacion', async (c) => {
+app.post('/estudios/:id/interpretacion', solo('patologia'), async (c) => {
   const body = Interpretacion.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: body.error.issues }, 400);
-  const { resultado, clasificacion, nota, patologo, cedula } = body.data;
+  const { resultado, clasificacion, nota } = body.data;
+  // Quién interpreta y su cédula salen de la cuenta de patología.
+  const patologo = quien(c), cedula = c.get('cuenta').cedula;
   const ahora = new Date().toISOString();
+  // Si pide seguimiento, el plazo cuenta desde hoy. La conducta ya se aplicó al sincronizar.
+  const regla = decidirSeguimiento({ tipo: 'papanicolaou', resultado, clasificacion });
   const r = await cambiarEstudio(c.req.param('id'), (e) => {
     if (e.etapa === 'interpretado' || e.etapa === 'avisado') return { conflicto: e.etapa };
     return {
-      ...e, resultado, etapa: 'interpretado', interpretadoPor: patologo, interpretadoEn: ahora,
+      resultado, etapa: 'interpretado', interpretadoPor: patologo, interpretadoEn: ahora,
       ...(clasificacion ? { clasificacion } : {}), ...(nota ? { nota } : {}), ...(cedula ? { cedula } : {}),
     };
-  });
+  }, (e) => [
+    ...(regla ? comandosSeguimiento(e, regla, ahora) : []),
+    comandoBitacora({ tipo: 'interpretacion', pacienteId: e.pacienteId, estudioId: e.id, ...firma(c) }),
+  ]);
   if ('error' in r) return r.error === 'no-existe'
     ? c.json({ error: 'no existe' }, 404)
+    : r.error === 'llave' ? c.json({ error: 'Este estudio ya tiene una nota que la CLAVE_DATOS actual no puede abrir. No se guardó nada.' }, 503)
     : c.json({ error: 'ya estaba interpretado', etapa: r.etapa }, 409);
-  const e = r.estudio;
-  // Anormal o Bethesda distinta de «Negativa» → seguimiento a 15 días desde hoy.
-  const seguimiento = resultado === 'anormal' || !bethesdaNegativa(clasificacion);
-  if (seguimiento) {
-    const motivo = bethesdaNegativa(clasificacion) ? 'resultado anormal' : `Bethesda ${clasificacion}`;
-    await registrarSeguimiento(e, { plazo: '15-dias', motivo }, ahora);
-  }
-  await bitacora({ tipo: 'interpretacion', pacienteId: e.pacienteId, estudioId: e.id, autor: patologo });
-  return c.json({ ok: true, seguimiento, estudio: e });
+  return c.json({ ok: true, seguimiento: !!regla, estudio: ver(c, 'estudio', r.estudio) });
 });
 
-const Avisado = z.object({ autor: z.string().trim().min(1).optional() });
-app.post('/estudios/:id/avisado', async (c) => {
-  const body = Avisado.safeParse((await c.req.json().catch(() => ({}))) ?? {});
-  if (!body.success) return c.json({ error: body.error.issues }, 400);
-  const autor = body.data.autor ?? 'brigada';
+app.post('/estudios/:id/avisado', solo(...BRIGADA), async (c) => {
+  const autor = quien(c);
   const r = await cambiarEstudio(c.req.param('id'), (e) => {
     if (e.etapa !== 'interpretado') return { conflicto: e.etapa ?? etapaDe(e) };
-    return { ...e, etapa: 'avisado', avisadoPor: autor, avisadoEn: new Date().toISOString() };
-  });
+    return { etapa: 'avisado', avisadoPor: autor, avisadoEn: new Date().toISOString() };
+  }, (e) => [comandoBitacora({ tipo: 'avisado', pacienteId: e.pacienteId, estudioId: e.id, ...firma(c) })]);
   if ('error' in r) return r.error === 'no-existe'
     ? c.json({ error: 'no existe' }, 404)
     : c.json({ error: r.etapa === 'avisado' ? 'ya estaba avisado' : 'todavía no hay resultado', etapa: r.etapa }, 409);
-  await bitacora({ tipo: 'avisado', pacienteId: r.estudio.pacienteId, estudioId: r.estudio.id, autor });
-  return c.json({ ok: true, estudio: r.estudio });
+  return c.json({ ok: true, estudio: ver(c, 'estudio', r.estudio) });
 });
 
 // Lo que la brigada ve al regresar: personas, estudios y pendientes por estado y comunidad.
-app.get('/resumen', async (c) => {
+app.get('/resumen', solo(...COORD), async (c) => {
   const q = Filtros.safeParse(c.req.query());
   if (!q.success) return c.json({ error: q.error.issues }, 400);
   const f = q.data;
@@ -865,7 +1275,7 @@ app.get('/resumen', async (c) => {
   const porEstado = new Map<string, { estado: string } & ReturnType<typeof cero>>();
   const porComunidad = new Map<string, { comunidad: string; estado: string } & ReturnType<typeof cero>>();
   const fila = (estado: string, comunidad: string) => {
-    const ke = clave(estado), kc = `${clave(comunidad)}|${ke}`;
+    const ke = clave(estado), kc = `${claveComunidad(comunidad)}|${ke}`;
     if (!porEstado.has(ke)) porEstado.set(ke, { estado, ...cero() });
     if (!porComunidad.has(kc)) porComunidad.set(kc, { comunidad, estado, ...cero() });
     return [porEstado.get(ke)!, porComunidad.get(kc)!];
@@ -933,8 +1343,14 @@ app.get('/resumen', async (c) => {
   });
 });
 
-app.get('/estadisticas', async (c) => c.json({
-  pacientes: await valkey.scard(K.todas),
+// Las fichas unidas antes de que unir las sacara de los índices siguen en `pacientes`: no cuentan.
+async function contarPacientes() {
+  const p = valkey.pipeline();
+  for (const id of await valkey.smembers(K.todas)) p.hexists(K.paciente(id), 'fusionadaEn');
+  return ((await p.exec()) ?? []).filter(([, unida]) => unida === 0).length;
+}
+app.get('/estadisticas', solo(...COORD), async (c) => c.json({
+  pacientes: await contarPacientes(),
   duplicadosPendientes: await valkey.zcard(K.duplicados),
   eventos: await valkey.xlen(K.eventos),
   seguimientoPendiente: await valkey.zcard(K.seguimiento),
@@ -957,7 +1373,6 @@ const NuevaJornada = z.object({
   fecha: Dia,
   equipo: z.array(z.string().trim().min(1).max(80)).max(20).optional(),
   nota: z.string().trim().max(300).optional(),
-  autor: z.string().trim().min(1).max(80),
 });
 
 type TJornada = { id: string; comunidad: string; estado: string; municipio: string | null; fecha: string; equipo: string[]; nota: string | null; autor: string | null; creada: string | null };
@@ -967,22 +1382,23 @@ function aJornada(h: Record<string, string>): TJornada {
   return { id: h.id, comunidad: h.comunidad, estado: h.estado, municipio: h.municipio || null, fecha: h.fecha, equipo, nota: h.nota || null, autor: h.autor || null, creada: h.creada || null };
 }
 
-app.post('/jornadas', async (c) => {
+app.post('/jornadas', solo(...COORD), async (c) => {
   const body = NuevaJornada.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: body.error.issues }, 400);
-  const { comunidad, estado, municipio, fecha, equipo = [], nota, autor } = body.data;
+  const { comunidad, estado, municipio, fecha, equipo = [], nota } = body.data;
+  const autor = quien(c);
   const j: TJornada = { id: randomUUID(), comunidad, estado, municipio: municipio ?? null, fecha, equipo, nota: nota || null, autor, creada: new Date().toISOString() };
   const campos: Record<string, string> = { id: j.id, comunidad, estado, fecha, equipo: JSON.stringify(equipo), autor, creada: j.creada! };
   if (municipio) campos.municipio = municipio;
   if (nota) campos.nota = nota;
   await valkey.multi().hset(K.jornadaProgramada(j.id), campos).zadd(K.jornadas, epochDia(fecha), j.id).exec();
   // Bitácora: quién programó y a dónde. Ni pacientes ni datos clínicos.
-  await bitacora({ tipo: 'jornada-programada', autor, jornadaId: j.id, comunidad });
+  await bitacora({ tipo: 'jornada-programada', ...firma(c), jornadaId: j.id, comunidad });
   return c.json(j, 201);
 });
 
 const ListaJornadas = z.object({ desde: Dia.optional(), dias: z.coerce.number().int().min(1).max(366).default(30) });
-app.get('/jornadas', async (c) => {
+app.get('/jornadas', solo(...TODOS), async (c) => {
   const q = ListaJornadas.safeParse(c.req.query());
   if (!q.success) return c.json({ error: q.error.issues }, 400);
   const inicio = epochDia(q.data.desde ?? hoy());
@@ -992,36 +1408,33 @@ app.get('/jornadas', async (c) => {
   for (const id of ids) p.hgetall(K.jornadaProgramada(id));
   const jornadas = ((await p.exec()) ?? []).map(([, h]) => h as Record<string, string>).filter((h) => h?.id).map(aJornada);
   // Por comunidad (sin acentos ni mayúsculas): pacientes no fusionadas y estudios
-  // en seguimiento o en laboratorio. Una sola lectura para todas las jornadas.
-  const quiero = new Set(jornadas.map((j) => clave(j.comunidad)));
+  // pendientes, que no son los mismos para todos los roles (ver estaPendiente). Una sola lectura para todas las jornadas.
+  const quiero = new Set(jornadas.map((j) => claveComunidad(j.comunidad)));
   const exps = await cargarExpedientes(await valkey.smembers(K.todas));
   const enSeguimiento = new Set(await valkey.zrange(K.seguimiento, 0, -1));
   const previas = new Map<string, number>(), pendientes = new Map<string, number>();
   for (const x of exps) {
-    const k = clave(x.p.comunidad);
+    const k = claveComunidad(x.p.comunidad);
     if (!quiero.has(k)) continue;
     previas.set(k, (previas.get(k) ?? 0) + 1);
-    const n = x.estudios.filter((e) => e.etapa === 'en-laboratorio' || enSeguimiento.has(e.id)).length;
+    const n = x.estudios.filter((e) => estaPendiente(c.get('cuenta').rol, e, enSeguimiento.has(e.id))).length;
     pendientes.set(k, (pendientes.get(k) ?? 0) + n);
   }
-  return c.json(jornadas.map((j) => ({ ...j, pacientesPrevias: previas.get(clave(j.comunidad)) ?? 0, estudiosPendientes: pendientes.get(clave(j.comunidad)) ?? 0 })));
+  return c.json(jornadas.map((j) => ({ ...j, pacientesPrevias: previas.get(claveComunidad(j.comunidad)) ?? 0, estudiosPendientes: pendientes.get(claveComunidad(j.comunidad)) ?? 0 })));
 });
 
-app.delete('/jornadas/:id', async (c) => {
+app.delete('/jornadas/:id', solo(...COORD), async (c) => {
   const id = c.req.param('id');
-  const cuerpo = (await c.req.json().catch(() => ({}))) as { autor?: unknown } | null;
-  const autor = (c.req.query('autor') ?? (typeof cuerpo?.autor === 'string' ? cuerpo.autor : '')).trim() || 'coordinadora';
   const comunidad = await valkey.hget(K.jornadaProgramada(id), 'comunidad');
   const [[, quitado]] = (await valkey.multi().zrem(K.jornadas, id).del(K.jornadaProgramada(id)).exec()) as [[unknown, number], ...unknown[]];
   if (!quitado && !comunidad) return c.json({ error: 'no existe' }, 404);
-  await bitacora({ tipo: 'jornada-cancelada', autor, jornadaId: id, comunidad: comunidad ?? undefined });
+  await bitacora({ tipo: 'jornada-cancelada', ...firma(c), jornadaId: id, comunidad: comunidad ?? undefined });
   return c.json({ ok: true });
 });
 
 // --- Asistente de coordinación ------------------------------------------------
-// Las cifras se calculan aquí (asistente.ts); el modelo de Apple, en la Mac, solo
-// redacta. Sin binario o sin Apple Intelligence responde una redacción fija con
-// las mismas cifras.
+// Las cifras y la redacción fija salen de asistente.ts. Con ASISTENTE_MODELO=1, el modelo
+// de Apple, en la Mac, las redacta; si falla o cambia algo, responde la redacción fija.
 export const ASISTENTE_BIN = process.env.ASISTENTE_BIN
   ? resolve(process.env.ASISTENTE_BIN)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../asistente/.build/release/asistente');
@@ -1059,7 +1472,7 @@ export async function fuenteAsistente(): Promise<Fuente> {
       pacienteId, estudioId: f.estudioId ?? f.estudio ?? null, comunidad: f.comunidad ?? null,
       folio: pacienteId ? porId.get(pacienteId)?.folio ?? null : null,
     };
-  });
+  }).filter((b) => b.tipo !== 'cuenta-bloqueada'); // el asistente habla del trabajo de las brigadas
 
   const inicio = epochDia(hoy());
   const ids = await valkey.zrangebyscore(K.jornadas, inicio, `(${inicio + 30 * DIA_MS}`);
@@ -1074,26 +1487,25 @@ export async function fuenteAsistente(): Promise<Fuente> {
 const PreguntaAsistente = z.object({
   pregunta: z.string().trim().min(1).max(500),
   comunidad: z.string().trim().max(80).optional(),
-  autor: z.string().trim().max(80).optional(),
 });
-app.post('/asistente', async (c) => {
+app.post('/asistente', solo(...COORD), async (c) => {
   const body = PreguntaAsistente.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: body.error.issues }, 400);
-  const { pregunta, comunidad, autor } = body.data;
+  const { pregunta, comunidad } = body.data;
   const a = armar(pregunta, await fuenteAsistente(), comunidad || undefined);
-  const r = await llamarModelo(ASISTENTE_BIN, { pregunta, contexto: a.contexto });
+  const r = await usarModelo(ASISTENTE_BIN, { pregunta, contexto: a.contexto });
   let respuesta = a.sinModelo, motor: 'apple' | 'sin-modelo' = 'sin-modelo', motivo: string | undefined;
-  if (r.ok) {
-    const rev = revisar(r.respuesta, a.contexto);
+  if (r?.ok) {
+    const rev = revisar(r.respuesta, a.sinModelo);
     if (rev.ok) { respuesta = r.respuesta; motor = 'apple'; }
-    else { motivo = `el modelo escribió un dato que no estaba en las cifras (${rev.motivo})`; console.warn('[asistente] descartada:', rev.motivo); }
-  } else {
+    else { motivo = `la redacción del modelo no coincide con los datos (${rev.motivo})`; console.warn('[asistente] descartada:', rev.motivo); }
+  } else if (r) {
     motivo = r.codigo === 3 || r.error === 'sin binario' ? 'sin Apple Intelligence en este servidor'
       : r.codigo === 4 ? 'el modelo no quiso responder' : r.error === 'tiempo agotado' ? 'el modelo tardó más de 45 s' : `el modelo falló (${r.error})`;
   }
   // Bitácora: quién consultó. Nunca la pregunta ni la respuesta.
-  if (process.env.ASISTENTE_BITACORA !== '0') await bitacora({ tipo: 'consulta-asistente', autor: autor || 'coordinacion' });
-  return c.json({ respuesta, motor, ...(motivo ? { motivo } : {}), ms: r.ms, datosUsados: a.datos });
+  if (process.env.ASISTENTE_BITACORA !== '0') await bitacora({ tipo: 'consulta-asistente', ...firma(c) });
+  return c.json({ respuesta, motor, ...(motivo ? { motivo } : {}), ms: r?.ms ?? 0, datosUsados: a.datos });
 });
 
 export async function cerrar() {
@@ -1106,6 +1518,16 @@ export async function cerrar() {
 // /panel redirige a /panel/ para que las rutas relativas del panel funcionen.
 const PANEL_DIR = process.env.PANEL_DIR ?? resolve(dirname(fileURLToPath(import.meta.url)), '../../panel');
 const raiz = new Hono();
+raiz.use('*', secureHeaders({
+  contentSecurityPolicy: {
+    defaultSrc: ["'self'"], imgSrc: ["'self'", 'data:'], objectSrc: ["'none'"], baseUri: ["'none'"], formAction: ["'self'"], frameAncestors: ["'none'"],
+    styleSrc: ["'self'", "'unsafe-inline'"], // el panel pone medidas con style="…"; los scripts, solo de archivo
+  },
+  xFrameOptions: 'DENY',
+  strictTransportSecurity: false, // la pone el proxy, que es quien tiene https
+}));
+// Son expedientes: ni el navegador ni un proxy guardan copia. El ETag lo recuerda cada cliente.
+raiz.use('/api/*', async (c, next) => { await next(); c.header('Cache-Control', 'no-store'); });
 raiz.route('/', app);
 raiz.get('/panel', (c) => c.redirect('/panel/'));
 raiz.use('/panel/*', serveStatic({ root: PANEL_DIR, rewriteRequestPath: (p) => p.replace(/^\/panel/, '') }));
@@ -1113,11 +1535,19 @@ raiz.use('/panel/*', serveStatic({ root: PANEL_DIR, rewriteRequestPath: (p) => p
 if (process.env.NODE_ENV !== 'test') {
   cifradoActivo(); // carga la llave al arrancar: avisa en el log si falta CLAVE_DATOS
   preparar().then((m) => console.log(`[busqueda] motor: ${m}`)).catch((e) => console.error('[preparar]', e));
-  // Precalienta el modelo de Apple en segundo plano: la primera respuesta en frío tarda ~20–30 s.
-  if (existsSync(ASISTENTE_BIN)) {
-    llamarModelo(ASISTENTE_BIN, { calentar: true }, 60_000)
-      .then((r) => console.log(r.ok ? `[asistente] modelo de Apple listo (${r.ms} ms)` : `[asistente] sin modelo: ${r.error}`));
-  } else console.log(`[asistente] sin binario en ${ASISTENTE_BIN}: responde con cifras directas`);
-  serve({ fetch: raiz.fetch, port: Number(process.env.PORT ?? 8787), hostname: '::' }, (i) => console.log(`API en http://localhost:${i.port}/api · panel en /panel`));
+  // Si el modelo está activado, lo precalienta en segundo plano: la primera respuesta en frío tarda ~20–30 s.
+  usarModelo(ASISTENTE_BIN, { calentar: true }, 60_000).then((r) => console.log(
+    !r ? '[asistente] responde con cifras directas (ASISTENTE_MODELO=1 activa el modelo de Apple)'
+      : r.ok ? `[asistente] modelo de Apple listo (${r.ms} ms)`
+        : `[asistente] sin modelo: ${r.error}${r.error === 'sin binario' ? ` en ${ASISTENTE_BIN}` : ''}`));
+  const servidor = serve({ fetch: raiz.fetch, port: Number(process.env.PORT ?? 8787), hostname: '::' }, (i) => console.log(`API en http://localhost:${i.port}/api · panel en /panel`));
+  // `docker stop` manda SIGTERM: se terminan las peticiones en curso y se cierra Valkey.
+  // El tablero en vivo deja conexiones abiertas para siempre, así que hay un tope.
+  const apagar = () => {
+    servidor.close(() => { cerrar().finally(() => process.exit(0)); });
+    setTimeout(() => { if ('closeAllConnections' in servidor) servidor.closeAllConnections(); }, 3000).unref();
+  };
+  process.once('SIGTERM', apagar);
+  process.once('SIGINT', apagar);
 }
 export default raiz;

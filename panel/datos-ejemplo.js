@@ -239,6 +239,7 @@
     const partes = url.pathname.replace(/^\/api\//, '').split('/').map(decodeURIComponent);
     if (metodo === 'GET' && partes[0] === 'resumen') return { status: 200, datos: resumen(q) };
     if (metodo === 'GET' && partes[0] === 'patologia') return { status: 200, datos: patologia(q) };
+    if (metodo === 'GET' && partes[0] === 'seguimiento' && partes[1] === 'incompletos') return { status: 200, datos: [] };
     if (metodo === 'GET' && partes[0] === 'seguimiento') return { status: 200, datos: seguimiento(q) };
     if (metodo === 'GET' && partes[0] === 'bitacora') return { status: 200, datos: bitacora.slice(0, Number(q.limite) || 50) };
     if (metodo === 'GET' && partes[0] === 'pacientes' && partes[1]) return paciente(partes[1]);

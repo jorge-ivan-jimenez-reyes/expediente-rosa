@@ -29,10 +29,12 @@ export function vectorNombre(p: DatosPaciente): Buffer {
 
 const tag = (c: string) => normalizar(c).replace(/\s+/g, '_');
 
+export const camposVector = (p: DatosPaciente & { comunidad: string }) => ({ comunidad: tag(p.comunidad), v: vectorNombre(p) });
+
 // Se escribe siempre, haya o no módulo: si después se cambia a valkey-bundle,
 // FT.CREATE indexa lo que ya existe.
 export function guardarVector(m: ReturnType<Valkey['multi']>, id: string, p: DatosPaciente & { comunidad: string }) {
-  m.hset(llaveVector(id), { comunidad: tag(p.comunidad), v: vectorNombre(p) });
+  m.hset(llaveVector(id), camposVector(p));
 }
 
 export async function hayModuloSearch(valkey: Valkey): Promise<boolean> {
@@ -47,6 +49,12 @@ export async function crearIndice(valkey: Valkey) {
   if (existentes.includes(INDICE)) return;
   await valkey.call('FT.CREATE', INDICE, 'ON', 'HASH', 'PREFIX', '1', 'buscar:paciente:', 'SCHEMA',
     'comunidad', 'TAG', 'v', 'VECTOR', 'HNSW', '6', 'TYPE', 'FLOAT32', 'DIM', String(DIM), 'DISTANCE_METRIC', 'COSINE');
+}
+
+// Un índice recién creado se llena en segundo plano y, hasta terminar, FT.SEARCH contesta vacío.
+export async function indiceListo(valkey: Valkey): Promise<boolean> {
+  const info = ((await valkey.call('FT.INFO', INDICE)) as unknown[]).map(String);
+  return info[info.indexOf('state') + 1] === 'ready';
 }
 
 // KNN con filtro opcional por comunidad. Devuelve ids y distancia coseno (0 = idéntico).

@@ -14,7 +14,7 @@ struct BitacoraView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Tema.Espacio.l) {
-                Text("Sin resultados ni datos clínicos.").font(.nota).foregroundStyle(.secondary)
+                Text("Sin resultados ni datos clínicos.").font(.nota).foregroundStyle(Tema.secundario)
                 if entradas.isEmpty && !cargando {
                     ContentUnavailableView(error == nil ? "Sin movimientos" : "Sin conexión",
                                            systemImage: error == nil ? "list.bullet.rectangle" : "wifi.exclamationmark",
@@ -47,10 +47,10 @@ struct BitacoraView: View {
                 .background(Tema.rosaSuave, in: .circle)
             VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
                 Text(Self.que(e)).font(.cuerpo.weight(.semibold))
-                Text(quien(e)).font(.nota).foregroundStyle(.secondary)
+                Text(quien(e)).font(.nota).foregroundStyle(Tema.secundario)
             }
             Spacer(minLength: Tema.Espacio.s)
-            Text(Self.cuando(e)).font(.nota).monospacedDigit().foregroundStyle(.secondary)
+            Text(Self.cuando(e)).font(.nota).monospacedDigit().foregroundStyle(Tema.secundario)
         }
         .padding(.vertical, Tema.Espacio.m)
         .accessibilityElement(children: .combine)

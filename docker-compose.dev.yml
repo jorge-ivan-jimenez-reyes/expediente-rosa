@@ -1,0 +1,5 @@
+# Publica Valkey solo en esta máquina, para correr las pruebas o la API fuera de Docker:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d valkey
+services:
+  valkey:
+    ports: ["127.0.0.1:6379:6379"]

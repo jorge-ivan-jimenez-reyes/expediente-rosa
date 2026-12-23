@@ -8,15 +8,35 @@ enum ErrorSync: LocalizedError, Equatable {
     case respuestaIncompleta         // el servidor no confirmó todos los eventos del lote
     case enCurso                     // ya hay una sincronización corriendo
     case parInvalido                 // el par de duplicados no trae las dos pacientes
+    case sesionVencida               // 401: la sesión venció o la cuenta se dio de baja
+    case noEntro(String)             // usuario o contraseña equivocados, demasiados intentos…
+    case telefono(String)            // no se pudo leer o guardar en el teléfono
 
     var errorDescription: String? {
         switch self {
         case .sinSenal: "Sin señal. Lo capturado queda guardado en el teléfono."
         case .sinServidor(let d): "No se pudo llegar al servidor: \(d)"
-        case .rechazado(let c, let d): "El servidor rechazó el envío (\(c)): \(d)"
+        case .rechazado(403, _): "Tu cuenta no tiene permiso para esto."
+        case .rechazado(429, _): "El servidor pidió esperar antes de volver a intentar."
+        case .rechazado(let c, _) where c >= 500: "El servidor tuvo un problema (\(c))."
+        case .rechazado(let c, _): "El servidor no aceptó lo que se mandó (\(c))."
         case .respuestaIncompleta: "El servidor no confirmó todos los registros; se reintenta después."
         case .enCurso: "Ya se está sincronizando."
         case .parInvalido: "El par de duplicados está incompleto."
+        case .sesionVencida: "La sesión ya no vale; vuelve a entrar. Tus registros siguen guardados en el teléfono."
+        case .noEntro(let m): m
+        case .telefono(let d): "Falló algo en el teléfono: \(d)"
+        }
+    }
+
+    /// Qué puede hacer quien captura cuando la cola no se mandó.
+    var queHacer: String {
+        switch self {
+        case .sesionVencida, .noEntro: "Vuelve a entrar para mandarlos."
+        case .rechazado(403, _): "Avisa a coordinación para que revise tu cuenta."
+        case .rechazado(429, _): "Espera unos minutos y toca «Sincronizar»."
+        case .telefono: "Libera espacio y toca «Sincronizar». Si sigue igual, avisa a coordinación."
+        default: "Se vuelven a mandar solos al abrir la app o al volver la señal. También puedes tocar «Sincronizar»."
         }
     }
 }
@@ -26,9 +46,52 @@ struct ClienteAPI: Sendable {
     var base: URL
     var sesion: URLSession
     var espera: TimeInterval
+    /// Token de la sesión (Llavero). Se lee en cada petición para tomar el más nuevo.
+    var token: @Sendable () -> String?
 
-    init(base: URL = Config.apiURL, sesion: URLSession = .shared, espera: TimeInterval = 30) {
-        self.base = base; self.sesion = sesion; self.espera = espera
+    /// Con las cookies del sistema, que duran entre arranques: ahí queda la de «dispositivo conocido» que da
+    /// el servidor al entrar. Sin caché en disco, porque guardaría expedientes fuera del almacén.
+    static func nuevaSesionHTTP() -> URLSession {
+        let c = URLSessionConfiguration.default
+        c.urlCache = nil
+        return URLSession(configuration: c)
+    }
+    private static let sesionHTTP = nuevaSesionHTTP()
+
+    init(base: URL = Config.apiURL, sesion: URLSession = Self.sesionHTTP, espera: TimeInterval = 30,
+         token: @escaping @Sendable () -> String? = { Sesion.token }) {
+        self.base = base; self.sesion = sesion; self.espera = espera; self.token = token
+    }
+
+    // MARK: - Sesión
+
+    struct Entrada: Decodable, Sendable { var token: String; var cuenta: Cuenta }
+
+    /// POST /api/sesion. Errores con el texto del servidor, listo para mostrar.
+    func entrar(usuario: String, contrasena: String) async throws -> Entrada {
+        struct Cuerpo: Encodable { var usuario: String; var contrasena: String }
+        do {
+            let e = try await pedir(Entrada.self, ruta: "sesion", metodo: "POST", cuerpo: Cuerpo(usuario: usuario, contrasena: contrasena))
+            olvidarCookieDeSesion()
+            return e
+        } catch ErrorSync.rechazado(_, let cuerpo) {
+            struct Mensaje: Decodable { var error: String }
+            let m = (try? JSONDecoder().decode(Mensaje.self, from: Data(cuerpo.utf8)))?.error
+            throw ErrorSync.noEntro(m ?? "No se pudo entrar. Inténtalo otra vez.")
+        }
+    }
+
+    /// La cookie `sesion` es para el panel. Aquí dejaría el token en disco fuera del Llavero, y quien saliera
+    /// sin señal seguiría dentro.
+    private func olvidarCookieDeSesion() {
+        guard let almacen = sesion.configuration.httpCookieStorage else { return }
+        for c in almacen.cookies(for: base.appending(path: "sesion")) ?? [] where c.name == "sesion" { almacen.deleteCookie(c) }
+    }
+
+    /// DELETE /api/sesion. Si no hay señal no importa: el token se borra igual del teléfono.
+    func salir() async {
+        struct Ok: Decodable { var ok: Bool }
+        _ = try? await pedir(Ok.self, ruta: "sesion", metodo: "DELETE")
     }
 
     /// true si la API y Valkey contestan.
@@ -85,12 +148,13 @@ struct ClienteAPI: Sendable {
     }
 
     /// POST /api/conflictos/:id/resolver. Devuelve la versión nueva de la paciente si se aceptó.
+    /// Quién decidió lo pone el servidor, de la cuenta.
     @discardableResult
-    func resolverConflicto(id: String, aceptar: Bool, autor: String? = nil) async throws -> Int? {
-        struct Cuerpo: Encodable { var decision: String; var autor: String? }
+    func resolverConflicto(id: String, aceptar: Bool) async throws -> Int? {
+        struct Cuerpo: Encodable { var decision: String }
         struct Respuesta: Decodable { var ok: Bool; var version: Int? }
         let r = try await pedir(Respuesta.self, ruta: "conflictos/\(id)/resolver", metodo: "POST",
-                                cuerpo: Cuerpo(decision: aceptar ? "aceptar" : "rechazar", autor: autor))
+                                cuerpo: Cuerpo(decision: aceptar ? "aceptar" : "rechazar"))
         return r.version
     }
 
@@ -122,6 +186,7 @@ struct ClienteAPI: Sendable {
         if !consulta.isEmpty { url.append(queryItems: consulta) }
         var req = URLRequest(url: url, timeoutInterval: espera)
         req.httpMethod = metodo
+        if let t = token() { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
         if let cuerpo {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONEncoder().encode(cuerpo)
@@ -133,10 +198,17 @@ struct ClienteAPI: Sendable {
             throw ErrorSync.sinServidor(e.localizedDescription)
         }
         let codigo = (respuesta as? HTTPURLResponse)?.statusCode ?? 0
+        // 401 al entrar es contraseña mala; en cualquier otra ruta, la sesión ya no vale.
+        if codigo == 401 && !(ruta == "sesion" && metodo == "POST") { throw ErrorSync.sesionVencida }
         guard (200..<300).contains(codigo) else {
             throw ErrorSync.rechazado(codigo, String(decoding: datos.prefix(300), as: UTF8.self))
         }
-        return try JSONDecoder().decode(T.self, from: datos)
+        do {
+            return try JSONDecoder().decode(T.self, from: datos)
+        } catch {
+            // Un wifi con página de entrada contesta 200 con su propio HTML.
+            throw ErrorSync.sinServidor("contestó algo que no es de Expediente Rosa. Revisa si el wifi pide entrar en una página.")
+        }
     }
 }
 

@@ -7,21 +7,19 @@ struct ExpedienteRosaApp: App {
     /// Tarea en segundo plano que baja las jornadas programadas (en Info.plist: BGTaskSchedulerPermittedIdentifiers).
     static let tareaJornadas = "org.eira.expedienterosa.jornadas"
 
-    /// Un solo contenedor para la app y para la tarea en segundo plano.
-    static let contenedor: ModelContainer = {
-        let esquema = Schema(Esquema.modelos)
-        if let c = try? ModelContainer(for: esquema) { return c }
-        return try! ModelContainer(for: esquema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-    }()
-
+    @State private var almacen = Almacen.compartido
     @Environment(\.scenePhase) private var fase
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            if let contenedor = almacen.contenedor {
+                ContentView().modelContainer(contenedor)
+            } else {
+                AlmacenCerradoView(almacen: almacen)
+            }
         }
-        .modelContainer(Self.contenedor)
         .onChange(of: fase) { _, nueva in
+            if nueva == .active { almacen.abrir() }
             if nueva == .background { Self.programarJornadas() }
         }
         .backgroundTask(.appRefresh(Self.tareaJornadas)) {
@@ -38,6 +36,9 @@ struct ExpedienteRosaApp: App {
 
     static func refrescarJornadas() async {
         programarJornadas()
+        // Con el teléfono bloqueado el archivo puede no abrir: se baja la próxima vez.
+        Almacen.compartido.abrir()
+        guard let contenedor = Almacen.compartido.contenedor else { return }
         let sync = Sincronizador.principal ?? Sincronizador(contexto: contenedor.mainContext, vigilarRed: false)
         await sync.prepararProximas()
     }

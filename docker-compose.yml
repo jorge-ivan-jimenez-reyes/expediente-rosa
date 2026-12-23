@@ -1,8 +1,10 @@
+# Solo para desarrollo y demos con datos ficticios. Ver SECURITY.md.
+# Valkey no tiene contraseña: por eso no publica su puerto y solo lo ve la API.
+# Para llegar a él desde la máquina (pruebas, `pnpm dev`) está docker-compose.dev.yml.
 services:
   valkey:
     image: valkey/valkey-bundle:8
     command: ["valkey-server", "--appendonly", "yes"]
-    ports: ["6379:6379"]
     volumes: [valkey:/data]
   api:
     image: node:24-alpine
@@ -12,7 +14,11 @@ services:
       VALKEY_URL: redis://valkey:6379
       PORT: "8787"
       CLAVE_DATOS: ${CLAVE_DATOS:-}
-    ports: ["8787:8787"]
+      NODE_ENV: ${NODE_ENV:-development}
+      PROXY_CONFIANZA: ${PROXY_CONFIANZA:-}
+    # Es una demo con contraseñas públicas: por defecto solo responde en esta máquina.
+    # Para probar con un teléfono en la misma red: API_BIND=0.0.0.0 docker compose up -d
+    ports: ["${API_BIND:-127.0.0.1}:8787:8787"]
     volumes: [./api:/api, /api/node_modules, ./panel:/panel:ro]
     depends_on: [valkey]
 volumes:

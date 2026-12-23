@@ -2,11 +2,13 @@
 // con versión y conflictos, y bitácora. Valkey real en la DB 14 (se limpia).
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { comoRol } from './ayuda';
 
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_RETO1 ?? 'redis://localhost:6379/14';
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
 
-const { default: app, valkey, cerrar, reglaSeguimiento } = await import('../src/index');
+const { default: raiz, valkey, cerrar } = await import('../src/index');
+const app = comoRol(raiz, valkey, 'coordinacion', 'coord-2');
 const { llavesBloque } = await import('../src/coincidencias');
 
 const DIA = 24 * 60 * 60 * 1000;
@@ -75,16 +77,6 @@ describe('visitas', () => {
 });
 
 describe('campos clínicos del formato de EIRA', () => {
-  it('regla de seguimiento: BI-RADS 4/5 y anormal a 15 días, BI-RADS 3 a 6 meses', () => {
-    expect(reglaSeguimiento({ resultado: 'pendiente', clasificacion: 'BI-RADS 4' })?.plazo).toBe('15-dias');
-    expect(reglaSeguimiento({ resultado: 'normal', clasificacion: 'birads 5' })?.plazo).toBe('15-dias');
-    expect(reglaSeguimiento({ resultado: 'anormal' })?.plazo).toBe('15-dias');
-    expect(reglaSeguimiento({ resultado: 'pendiente', clasificacion: 'Bethesda: LSIL' })?.plazo).toBe('15-dias');
-    expect(reglaSeguimiento({ resultado: 'normal', clasificacion: 'BI-RADS 3' })?.plazo).toBe('6-meses');
-    expect(reglaSeguimiento({ resultado: 'normal', clasificacion: 'BI-RADS 2', conducta: 'rutina-1-anio' })).toBeNull();
-    expect(reglaSeguimiento({ resultado: 'normal', clasificacion: 'Bethesda: NILM' })).toBeNull();
-  });
-
   it('guarda clasificacion y conducta, y mete BI-RADS 4 y BI-RADS 3 al seguimiento con su plazo', async () => {
     const p = paciente({ nombre: 'Leticia', apellidoPaterno: 'Ocampo', edad: 52, comunidad: 'Ahuacatlan', entidadNacimiento: 'Puebla', idEira: 'EIRA-00123' });
     const e4 = estudio(p.id, { resultado: 'pendiente', clasificacion: 'BI-RADS 4', conducta: 'referencia', fecha: '2026-11-01' });
@@ -204,7 +196,7 @@ describe('bitácora', () => {
       act({ pacienteId: p.id, campos: { edad: 42 }, versionBase: 1, autor: 'enf-10' })], 'iphone-bit');
     const cf = (await get('/api/conflictos')).find((x: any) => x.pacienteId === p.id);
     await post(`/api/conflictos/${cf.id}/resolver`, { decision: 'rechazar', autor: 'coord-2' });
-    await post(`/api/seguimiento/${e.id}/atendido`, { autor: 'med-4' });
+    await comoRol(raiz, valkey, 'medico', 'med-4').request(`/api/seguimiento/${e.id}/atendido`, { method: 'POST' });
 
     const b = await get(`/api/bitacora?pacienteId=${p.id}&limite=50`);
     expect(b.map((x: any) => x.tipo)).toEqual(['seguimiento-atendido', 'conflicto-rechazar', 'conflicto', 'actualizacion', 'estudio', 'visita', 'alta']);
@@ -223,12 +215,12 @@ describe('bitácora', () => {
     expect((await app.request('/api/bitacora?limite=0')).status).toBe(400);
   });
 
-  it('unir y separar quedan con las dos pacientes y la coordinadora', async () => {
+  it('unir y separar quedan con las dos pacientes y la coordinadora de la cuenta', async () => {
     const a = paciente({ nombre: 'Elena', apellidoPaterno: 'Ruiz', apellidoMaterno: 'Paz', edad: 50, comunidad: 'Coyutla' });
     const b = paciente({ nombre: 'Elena', apellidoPaterno: 'Ruiz', apellidoMaterno: 'Paz', edad: 51, comunidad: 'Coyutla' });
     await sync([alta(a), alta(b)]);
     await post('/api/duplicados/resolver', { a: a.id, b: b.id, decision: 'separar', autor: 'coord-3' });
     const deB = await get(`/api/bitacora?pacienteId=${b.id}`);
-    expect(deB[0]).toMatchObject({ tipo: 'duplicado-separar', pacienteId: a.id, otraPacienteId: b.id, autor: 'coord-3' });
+    expect(deB[0]).toMatchObject({ tipo: 'duplicado-separar', pacienteId: a.id, otraPacienteId: b.id, autor: 'coord-2' });
   });
 });

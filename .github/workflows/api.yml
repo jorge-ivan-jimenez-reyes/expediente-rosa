@@ -49,6 +49,29 @@ jobs:
           node-version: 24
           cache: pnpm
           cache-dependency-path: api/pnpm-lock.yaml
+      # valkey-search puede trabar el servidor al guardar en segundo plano, y las pruebas escriben mucho.
+      - run: docker exec ${{ job.services.valkey.id }} valkey-cli config set save ""
       - run: pnpm install --frozen-lockfile
       - run: pnpm tipos
       - run: pnpm test
+
+  produccion:
+    name: imagen de producción
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: ./scripts/probar-produccion.sh
+
+  respaldo:
+    name: respaldo y restauración
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: ./scripts/probar-respaldo.sh
+      - run: pipx run cfn-lint==1.64.0 -r mx-central-1 -- despliegue/aws/expediente-rosa.yml

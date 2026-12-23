@@ -2,9 +2,11 @@
 // Usa Valkey real en la DB 9 (se limpia).
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { comoRol } from './ayuda';
 
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_BITACORA ?? 'redis://localhost:6379/9';
-const { default: app, valkey, cerrar } = await import('../src/index');
+const { default: raiz, valkey, cerrar } = await import('../src/index');
+const app = comoRol(raiz, valkey, 'enfermeria');
 
 const ENTRADAS = 20_000;
 
