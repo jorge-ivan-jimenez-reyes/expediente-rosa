@@ -79,7 +79,7 @@ Sesión: `POST /sesion` con `{ usuario, contrasena }` → `{ token, cuenta: { lo
 |---|---|
 | `POST /sync` | `{ aplicados, repetidos, posiblesDuplicados[] }` |
 | `GET /pacientes?comunidad=` · `GET /pacientes/:id` | Paciente(s) con `estudios[]` (nota y consentimiento ya descifrados), según el rol. La lista sin `comunidad`, o con puros espacios, responde 400 `{ error }` a enfermería y médico; coordinación recibe todas |
-| `GET /duplicados` · `POST /duplicados/resolver` | Cola de pares `{ llave, puntaje, razones, a, b }` · `{ ok }` (unir también mueve el seguimiento) |
+| `GET /duplicados` · `POST /duplicados/resolver` | Cola de pares `{ llave, puntaje, razones, a, b }` · `{ ok }`. Body `{ a, b, decision: 'unir' \| 'separar' }`; al unir queda `a`. 400 si son la misma, 404 si alguna no existe, 409 si `a` ya se unió a otra o `b` a una distinta; repetir la misma unión responde 200 y no cambia nada. Detalle en «Unir dos fichas» |
 | `GET /seguimiento?comunidad=` | Estudios `anormal` sin atender, vencidos primero: `[{ estudioId, tipo, fecha, fechaLimite, vencido, diasRestantes, paciente{id, folio, nombre, apellidos, comunidad} }]`. Límite = fecha del estudio + 15 días. Valkey: sorted set `seguimiento`. Enfermería recibe otra lista: todos los estudios `interpretado` sin avisar, normales y anormales, por fecha de toma: `[{ estudioId, tipo, fecha, etapa, paciente }]` |
 | `POST /seguimiento/:estudioId/atendido` | `{ ok }` y lo saca de la lista; 404 si no estaba |
 | `GET /jornada/:comunidad?dia=AAAA-MM-DD` | Conteo del día (CDMX): `{ comunidad, dia, altas, estudios, porTipo{…}, anormales, duplicados }`. Enfermería no recibe `anormales`. Valkey: hash `jornada:<comunidad>:<día>` |
@@ -118,6 +118,20 @@ Enfermería puede marcar el aviso con `POST /estudios/:id/avisado`; la respuesta
 - **Los demás estudios subidos por enfermería** conservan su resultado: el teléfono puede ser compartido con el médico.
 
 Cola, seguimiento, contadores y tablero salen del estudio ya ajustado. Un reenvío se reconoce por lo que se recibió, así que cuenta como repetido aunque lo suba otra cuenta.
+
+### Unir dos fichas
+
+Unir `b` en `a` es un solo script: pasan a `a` los estudios, las visitas, el seguimiento y las pacientes ya marcadas como distintas; `b` sale de los índices y de la cola de duplicados, y queda guardada con `fusionadaEn`. Entra todo o no entra nada. Después se buscan parecidas de `a`; si la API cae antes, lo completa repetir la unión o el siguiente arranque. Los pares de `a` que ya estaban pendientes se quedan. `separar` quita solo ese par y marca distintas a las dos.
+
+Los teléfonos pueden seguir mandando cosas con el id de `b`. Todo va a la ficha viva, siguiendo `fusionadaEn` hasta la última:
+
+- **Estudios y visitas** se guardan con el `pacienteId` de la ficha viva y cuentan en su comunidad.
+- **Correcciones:** `versionBase` se compara con la versión de `b`, que es la que el teléfono conoce. Si coincide, los campos se aplican en la viva y sube la versión de las dos. Si no, queda un conflicto sobre la viva. `conflictos` en la respuesta de `/sync` conserva el `pacienteId` que mandó el teléfono.
+- **Conflictos de `b` que ya estaban pendientes** se muestran y se aceptan sobre la viva.
+- **Bitácora:** `pacienteId` es la ficha viva y `otraPacienteId`, la que nombró el teléfono.
+- **Reenvíos** de lo que `b` recibió antes de unirse cuentan como repetidos.
+
+Los estudios que quedaron escondidos en fichas unidas antes de este cambio no se mueven solos. Si datos viejos forman un círculo de `fusionadaEn`, lo que llega se queda en la ficha recibida.
 
 ### Reto 1 (definición oficial de EIRA): campos y eventos nuevos
 

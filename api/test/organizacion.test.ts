@@ -43,5 +43,6 @@ it('acepta un logo propio o incrustado', () => {
 
 it('el panel no trae escrita a ninguna organización', () => {
   const panel = ['app.js', 'index.html'].map((f) => readFileSync(new URL(`../../panel/${f}`, import.meta.url), 'utf8')).join('\n');
-  expect(panel.replaceAll('demo-eira-2026', '')).not.toMatch(/eira|movimiento rosa|jalisco|oaxaca|guerrero/i);
+  // `idEira` es el nombre del campo en el contrato con los teléfonos; no se ve en pantalla.
+  expect(panel.replaceAll('demo-eira-2026', '').replaceAll('idEira', '')).not.toMatch(/eira|movimiento rosa|jalisco|oaxaca|guerrero/i);
 });
