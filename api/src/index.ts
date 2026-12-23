@@ -279,7 +279,9 @@ local function esperar(llave, tipo)
 end
 local function contador(llave, campo)
   esperar(llave, 'hash')
-  if not string.match(redis.call('HGET', llave, campo) or '0', '^%-?%d+$') then error('el contador ' .. campo .. ' no es un entero') end
+  -- HINCRBY rechaza ceros a la izquierda y lo que se desborda: hasta 15 cifras no hay riesgo.
+  local v = redis.call('HGET', llave, campo) or '0'
+  if v ~= '0' and not (string.match(v, '^%-?[1-9]%d*$') and #v <= 15) then error('el contador ' .. campo .. ' no es un entero') end
 end
 local function revisar(i, fin)
   while i <= fin do
@@ -304,6 +306,8 @@ local marca = redis.call('GET', KEYS[1]) or ''
 if string.sub(marca, 1, #propia) == propia then return {'repetido', string.sub(marca, #propia + 1)} end
 local vieja = marca ~= '' and string.sub(marca, 1, 3) ~= 'v2:'
 local function marcar(resultado)
+  -- La marca de una corrección no se pisa. Alta, estudio y visita no la necesitan: se reconocen por id.
+  if tipo ~= 'actualizacion' and marca ~= '' and not vieja then return end
   redis.call('SET', KEYS[1], propia .. resultado)
   if tipo ~= 'actualizacion' then redis.call('EXPIRE', KEYS[1], ARGV[4]) end
 end

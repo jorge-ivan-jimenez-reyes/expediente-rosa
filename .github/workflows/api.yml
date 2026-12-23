@@ -49,6 +49,8 @@ jobs:
           node-version: 24
           cache: pnpm
           cache-dependency-path: api/pnpm-lock.yaml
+      # valkey-search puede trabar el servidor al guardar en segundo plano, y las pruebas escriben mucho.
+      - run: docker exec ${{ job.services.valkey.id }} valkey-cli config set save ""
       - run: pnpm install --frozen-lockfile
       - run: pnpm tipos
       - run: pnpm test

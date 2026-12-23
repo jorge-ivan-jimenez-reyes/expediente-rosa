@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import Valkey from 'iovalkey';
 
 const URL_PRUEBA = process.env.VALKEY_URL_TEST_ATOMICO ?? new URL('/7', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
+if (!/^rediss?:\/\/[^/?#]+\/7$/.test(URL_PRUEBA)) throw new Error('estas pruebas limpian la base: la URL debe terminar en /7'); // nunca borrar la DB de la demo
 process.env.VALKEY_URL = URL_PRUEBA;
 delete process.env.CLAVE_DATOS; // en claro: así dos corridas se pueden comparar byte por byte
 
@@ -273,6 +274,14 @@ describe('conflictos', () => {
     expect(await get('/api/conflictos')).toHaveLength(1);
   });
 
+  it('un alta con la llave de una corrección no pisa su marca', async () => {
+    const choca = act(vecina.id, { edad: 47 }, 1, 'enf-2');
+    await sync(alta(vecina), act(vecina.id, { edad: 46 }), choca);
+    expect(await sync({ ...alta(suPar), llave: choca.llave })).toMatchObject({ aplicados: 1 });
+    expect(await otro.ttl(`sync:envio:${choca.llave}`)).toBe(-1);
+    expect(await sync(choca)).toMatchObject({ repetidos: 1, conflictos: [{ pacienteId: vecina.id, campos: ['edad'] }] });
+  });
+
   it('la marca de una corrección no caduca: es lo único que distingue un reintento de un choque', async () => {
     const ev = act(vecina.id, { edad: 46 });
     await sync(alta(vecina), ev);
@@ -352,11 +361,11 @@ describe('fallas que no son caídas', () => {
       await otro.set('eventos', 'dañada');
       return async () => { await otro.del('eventos'); await otro.rename('aparte', 'eventos'); };
     },
-    'el contador del tablero no es un número': async (campo) => {
+    ...Object.fromEntries(['x', '01', '9223372036854775807'].map((malo) => [`el contador del tablero vale ${malo}`, async (campo: string) => {
       const antes = await otro.hget(HOY, campo);
-      await otro.hset(HOY, campo, 'x');
+      await otro.hset(HOY, campo, malo);
       return () => (antes == null ? otro.hdel(HOY, campo) : otro.hset(HOY, campo, antes));
-    },
+    }])),
   };
   const combinaciones = casos.flatMap((c) => Object.keys(romper).map((falla) => ({ ...c, falla })))
     .filter((c) => c.falla.includes('bitácora') || ['alta', 'estudio'].includes(c.ev.tipo));
