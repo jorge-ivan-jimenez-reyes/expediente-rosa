@@ -378,9 +378,9 @@ describe('memoria acotada', () => {
   it('el asistente lee la bitácora de hoy por páginas y la cuenta completa', async () => {
     const p = paciente({ nombre: 'Eva', apellidoPaterno: 'Ruiz' });
     await sync(alta(p));
-    const m = otro.pipeline();
-    for (let i = 0; i < 2500; i++) m.xadd('eventos', '*', 'tipo', 'visita', 'autor', 'Enf. Prueba', 'pacienteId', p.id, 'visitaId', `v-${i}`);
-    for (let i = 0; i < 300; i++) m.xadd('eventos', '*', 'tipo', 'consulta-asistente', 'autor', 'Coord');
+    const m = otro.pipeline(), ahora = Date.now(); // el día de la prueba, no el del reloj de Valkey
+    for (let i = 0; i < 2500; i++) m.xadd('eventos', `${ahora}-${i + 1}`, 'tipo', 'visita', 'autor', 'Enf. Prueba', 'pacienteId', p.id, 'visitaId', `v-${i}`);
+    for (let i = 0; i < 300; i++) m.xadd('eventos', `${ahora}-${i + 2501}`, 'tipo', 'consulta-asistente', 'autor', 'Coord');
     await m.exec();
     const { pedidos } = contar(), Original = Intl.DateTimeFormat;
     // Cada formato ocupa memoria fuera de la que Node limita: uno por renglón tumba el servidor.
