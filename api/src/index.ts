@@ -128,12 +128,18 @@ const leerEstudio = (s: string) => conNotas(conEtapa(JSON.parse(s) as TEstudioGu
 const leerEstudios = async (id: string) => (await valkey.lrange(K.estudios(id), 0, -1)).map(leerEstudio);
 
 /** `visitaOriginal`: el id que le puso el teléfono, si al llegar ya era el de otra y coordinación la aceptó con uno nuevo. */
-type VisitaGuardada = TVisita & { visitaOriginal?: string };
-/** Los estudios de esa visita siguen nombrándola con el id del teléfono, también los que llegan después. */
-function enlazar<E extends TEstudio>(estudios: E[], visitas: VisitaGuardada[]): E[] {
-  const nueva = new Map(visitas.filter((v) => v.visitaOriginal).map((v) => [v.visitaOriginal, v.id]));
-  for (const v of visitas) nueva.delete(v.id);
-  return nueva.size ? estudios.map((e) => ({ ...e, ...(nueva.has(e.visitaId) ? { visitaId: nueva.get(e.visitaId) } : {}) })) : estudios;
+type VisitaGuardada = TVisita & { visitaOriginal?: string; fichaOriginal?: string };
+/**
+ * Los estudios de esa visita siguen nombrándola con el id del teléfono, también los que llegan después.
+ * El mismo id puede ser de varias: manda la de la ficha donde se capturó el estudio y, entre esas, la de fecha más cercana.
+ */
+function enlazar<E extends TEstudioGuardado>(estudios: E[], visitas: VisitaGuardada[]): E[] {
+  if (!visitas.some((v) => v.visitaOriginal)) return estudios;
+  return estudios.map((e) => {
+    const lejos = (v: TVisita) => Math.abs(fechaMs(v.fecha) - fechaMs(e.fecha));
+    const [suya] = visitas.filter((v) => (v.id === e.visitaId || v.visitaOriginal === e.visitaId) && v.fichaOriginal === e.fichaOriginal).sort((a, b) => lejos(a) - lejos(b));
+    return suya ? { ...e, visitaId: suya.id } : e;
+  });
 }
 async function leerHistorial(pacienteId: string) {
   const visitas = await leerVisitas(pacienteId);
@@ -415,7 +421,7 @@ type Registro = {
 // Lo que se reconoce por id. Para que otro tipo de evento pueda chocar basta su renglón aquí.
 const REGISTROS: Partial<Record<TEvento['tipo'], Registro>> = {
   alta: { leer: (id) => leerPaciente(id) },
-  estudio: { leer: async (id) => { const u = await ubicarEstudio(id); return u && conNotas(u.e, descifrar); }, agregar: (e, ...x) => aplicarEstudio(e, ...x) },
+  estudio: { leer: async (id) => { const u = await ubicarEstudio(id); return u && conNotas(u.e, descifrar); }, agregar: (e, ...x) => aplicarEstudio(e, ...x), mostrar: (e: any) => conEtapa(e) },
   visita: { leer: async (id) => { const v = await valkey.hgetall(K.visita(id)); return v.id ? v : null; }, agregar: (v, origen, _rol, cierre) => aplicarVisita(v, origen, cierre) },
   consentimiento: {
     leer: async (id) => { const h = await valkey.hgetall(K.consentimiento(id)); return h.id ? abrirConsentimiento(h) : null; },
@@ -1264,7 +1270,7 @@ app.get('/seguimiento', solo(...BRIGADA), async (c) => {
     if (comunidad && claveComunidad(p.comunidad) !== claveComunidad(comunidad)) continue;
     out.push(ver(c, 'seguimiento', {
       estudioId, tipo: info.tipo ?? estudio?.tipo, fecha: info.fecha ?? estudio?.fecha, motivo: info.motivo ?? (estudio && decidirSeguimiento(estudio)?.motivo) ?? 'resultado anormal',
-      fechaLimite: new Date(limite).toISOString(),
+      fechaLimite: new Date(limite).toISOString(), resultado: estudio?.resultado,
       vencido: limite < ahora,
       diasRestantes: Math.ceil((limite - ahora) / DIA_MS),
       paciente: identificar(p),
@@ -1289,7 +1295,7 @@ app.get('/seguimiento/incompletos', solo('medico', 'coordinacion'), async (c) =>
     estudioId: e.id, tipo: e.tipo, fecha: e.fecha, motivo,
     paciente: { id: p.id, folio: p.folio, nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno, comunidad: p.comunidad },
   });
-  const out = [], enConflicto = new Set<string>();
+  const enConflicto = new Map<string, { limite: number; fila: ReturnType<typeof fila> }>();
   // Un resultado que chocó con otro no entra a seguimiento hasta que coordinación decida, pero alguien lo tiene que ver.
   for (const id of await valkey.zrange(K.conflictos, 0, -1)) {
     const h = await valkey.hgetall(K.conflicto(id));
@@ -1297,12 +1303,14 @@ app.get('/seguimiento/incompletos', solo('medico', 'coordinacion'), async (c) =>
     const regla = e && decidirSeguimiento(e);
     if (!e || !(regla || estaIncompleto(e))) continue;
     const p = await leerPaciente((await fichaViva(h.pacienteId)).id);
-    if (!p || (comunidad && claveComunidad(p.comunidad) !== claveComunidad(comunidad)) || enConflicto.has(deQuienEs(p, e))) continue;
+    if (!p || (comunidad && claveComunidad(p.comunidad) !== claveComunidad(comunidad))) continue;
     // A ella ya la está siguiendo alguien, y no para más tarde de lo que pide este resultado.
-    if (conPlazo.has(e.id) && regla && conPlazo.get(e.id)! <= limiteSeguimiento(regla, e.fecha) && (await ubicarEstudio(e.id))?.pacienteId === p.id) continue;
-    enConflicto.add(deQuienEs(p, e));
-    out.push(fila(p, e, 'en-conflicto'));
+    const limite = regla ? limiteSeguimiento(regla, e.fecha) : Infinity, previa = enConflicto.get(deQuienEs(p, e));
+    if (previa && previa.limite <= limite) continue; // de varias propuestas, la que urge más
+    if (conPlazo.has(e.id) && regla && conPlazo.get(e.id)! <= limite && (await ubicarEstudio(e.id))?.pacienteId === p.id) continue;
+    enConflicto.set(deQuienEs(p, e), { limite, fila: fila(p, e, 'en-conflicto') });
   }
+  const out = [...enConflicto.values()].map((x) => x.fila);
   for (const { p, estudios } of await cargarExpedientes(await valkey.smembers(K.todas))) {
     if (comunidad && claveComunidad(p.comunidad) !== claveComunidad(comunidad)) continue;
     for (const e of estudios) {
@@ -1318,20 +1326,21 @@ app.get('/seguimiento/incompletos', solo('medico', 'coordinacion'), async (c) =>
 // Se quita solo lo que se leyó: patología pudo escribir otro resultado en medio.
 const SCRIPT_ATENDER = `${LUA_COMANDOS}
 if redis.call('ZSCORE', KEYS[1], ARGV[1]) ~= ARGV[2] or (redis.call('HGET', KEYS[2], 'pacienteId') or '') ~= ARGV[3] then return 'releer' end
-revisar(4, #ARGV)
-correr(4, #ARGV)
+if ARGV[4] ~= '' and not redis.call('LPOS', KEYS[3], ARGV[4]) then return 'releer' end
+revisar(5, #ARGV)
+correr(5, #ARGV)
 return 'aplicado'`;
 app.post('/seguimiento/:estudioId/atendido', solo('medico', 'coordinacion'), async (c) => {
-  // Lo que se vio en la lista: de quién era y con qué plazo.
-  const body = z.object({ pacienteId: z.string().min(1), fechaLimite: z.string().min(1) }).safeParse(await c.req.json().catch(() => null));
+  // Lo que se vio en la lista: de quién era, con qué plazo y qué resultado. Sin resultado, si el estudio ya no está.
+  const body = z.object({ pacienteId: z.string().min(1), fechaLimite: z.string().min(1), resultado: Estudio.shape.resultado.optional() }).safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: body.error.issues }, 400);
   const id = c.req.param('estudioId'), visto = body.data;
   const { estado } = await hastaQueQuede(async () => {
     const limite = await valkey.zscore(K.seguimiento, id);
     if (limite == null) return { estado: 'no-esta' as const };
-    const anotada = await valkey.hget(K.segEstudio(id), 'pacienteId') ?? '', pacienteId = anotada || (await ubicarEstudio(id))?.pacienteId;
-    if (visto.pacienteId !== pacienteId || Date.parse(visto.fechaLimite) !== Number(limite)) return CAMBIO;
-    return { estado: (await valkey.eval(SCRIPT_ATENDER, 2, K.seguimiento, K.segEstudio(id), id, limite, anotada, ...aplanar([
+    const anotada = await valkey.hget(K.segEstudio(id), 'pacienteId') ?? '', u = await ubicarEstudio(id), pacienteId = anotada || u?.pacienteId;
+    if (visto.pacienteId !== pacienteId || Date.parse(visto.fechaLimite) !== Number(limite) || visto.resultado !== u?.e.resultado) return CAMBIO;
+    return { estado: (await valkey.eval(SCRIPT_ATENDER, 3, K.seguimiento, K.segEstudio(id), K.estudios(u?.pacienteId ?? ''), id, limite, anotada, u?.crudo ?? '', ...aplanar([
       ['zrem', K.seguimiento, id], ['del', K.segEstudio(id)],
       comandoBitacora({ tipo: 'seguimiento-atendido', pacienteId, estudioId: id, ...firma(c) }),
     ]))) as 'aplicado' | 'releer' };
@@ -1499,8 +1508,8 @@ async function unaVez(nombre: string, migrar: () => Promise<unknown>) {
 export class LlaveDistinta extends Error {}
 async function comprobarLlave() {
   const conocido = await valkey.get(K.testigo), { total, cerrados } = conocido ? { total: 1, cerrados: sePuedeDescifrar(conocido) ? 0 : 1 } : await contarCifrados();
-  if (total && cerrados === total) throw new LlaveDistinta('CLAVE_DATOS no es la que cifró esta base. No se cambió nada: arranca con la llave de antes.');
-  // Ya venía mezclada: con ninguna llave se abre completa, y no arrancar dejaría a todos sin nada.
+  if (cerrados > total - cerrados) throw new LlaveDistinta(`CLAVE_DATOS no es la que cifró esta base: no abre ${cerrados} de ${total} datos. No se cambió nada: arranca con la llave de antes.`);
+  // Ya venía mezclada: con ninguna llave se abre completa, y no arrancar dejaría a todos sin nada. Se queda la que abre más.
   if (cerrados) console.error(`[cifrado] ${cerrados} de ${total} datos cifrados no se abren con esta CLAVE_DATOS: se guardaron con otra. Se verán como ilegibles.`);
   const testigo = cifrar('CLAVE_DATOS');
   if (testigo === 'CLAVE_DATOS') return; // sin llave no hay nada que recordar
@@ -1626,21 +1635,24 @@ app.post('/conflictos/:id/resolver', solo(...COORD), async (c) => {
   ] };
   const agregar = h.tipo && h.tipo !== 'correccion' ? REGISTROS[h.tipo as TEvento['tipo']]?.agregar : undefined;
   let r: { estado: string; version?: number };
-  if (decision === 'rechazar' || (!agregar && !campos.length)) r = await cerrarSinCambios(cierre, decision, recibida);
+  // Nadie pudo ver qué se propuso: no hay nada que aceptar.
+  const propuesto = decision === 'aceptar' ? abrirJson(h.propuesto) : null;
+  if (decision === 'aceptar' && !propuesto) return c.json({ error: 'La CLAVE_DATOS actual no puede abrir lo que se propuso. No se guardó nada.' }, 503);
+  if (!propuesto || (!agregar && !campos.length)) r = await cerrarSinCambios(cierre, decision, recibida);
   else {
-    const propuesto = abrirJson(h.propuesto);
-    if (!propuesto) return c.json({ error: 'La CLAVE_DATOS actual no puede abrir lo que se propuso. No se guardó nada.' }, 503);
     // Lo que no traía no se borra: nada más se dejó ver.
     const nuevos = campos.filter((k) => propuesto[k] != null);
     if (agregar && !(await valkey.hexists(K.paciente(recibida), 'id'))) return c.json({ error: 'la paciente no existe' }, 409);
-    // El registro nuevo toma el id del conflicto: aceptar dos veces no lo agrega dos veces.
-    r = agregar ? await agregar({ ...propuesto, id, ...(h.tipo === 'visita' ? { visitaOriginal: propuesto.id } : {}) }, { dispositivo: h.dispositivo, llave: `conflicto:${id}`, sincronizo: h.sincronizo }, h.rol as Rol, cierre)
+    // El registro nuevo toma el id del conflicto, salvo que un teléfono ya lo haya usado para otra cosa.
+    const nuevo = agregar && (await REGISTROS[h.tipo as TEvento['tipo']]!.leer(id)) ? randomUUID() : id;
+    r = agregar ? await agregar({ ...propuesto, id: nuevo, ...(h.tipo === 'visita' ? { visitaOriginal: propuesto.id } : {}) }, { dispositivo: h.dispositivo, llave: `conflicto:${id}`, sincronizo: h.sincronizo }, h.rol as Rol, cierre)
       : nuevos.length ? await forzarCampos(recibida, Object.fromEntries(nuevos.map((k) => [k, propuesto[k]])) as TCampos, cierre)
         : await cerrarSinCambios(cierre, decision, recibida);
   }
   if (r.estado === 'no-existe') return c.json({ error: 'la paciente no existe' }, 409);
   if (r.estado === 'cerrado') return c.json({ error: 'no está pendiente' }, 404);
-  if (r.estado === 'cambio') return c.json({ error: 'la ficha cambió mientras la revisabas', motivo: 'cambio' }, 409);
+  // `repetido`: alguien usó ese id en este instante. Sigue pendiente y no se guardó.
+  if (r.estado === 'cambio' || (r.estado === 'repetido' && (await valkey.zscore(K.conflictos, id)) != null)) return c.json({ error: 'la ficha cambió mientras la revisabas', motivo: 'cambio' }, 409);
   return c.json({ ok: true, ...(r.version ? { version: r.version } : {}) });
 });
 
@@ -1771,9 +1783,9 @@ for i, v in ipairs(redis.call('LRANGE', KEYS[1], 0, -1)) do
 end
 return 0`;
 
-type Cambio = { error: 'no-existe' | 'conflicto' | 'llave'; etapa?: TEtapa } | { estudio: TEstudioGuardado };
+type Cambio = { error: 'no-existe' | 'conflicto' | 'llave'; etapa?: TEtapa | 'cambio' } | { estudio: TEstudioGuardado };
 /** `fn` dice qué campos cambian. La nota guardada no se descifra: si no viene otra, se queda byte por byte. */
-async function cambiarEstudio(id: string, fn: (e: TEstudioGuardado) => Partial<TEstudioGuardado> | { conflicto: TEtapa } | null, ademas: (e: TEstudioGuardado) => Comando[]): Promise<Cambio> {
+async function cambiarEstudio(id: string, fn: (e: TEstudioGuardado) => Partial<TEstudioGuardado> | { conflicto: TEtapa | 'cambio' } | null, ademas: (e: TEstudioGuardado) => Comando[]): Promise<Cambio> {
   for (let intento = 0; intento < 5; intento++) {
     const u = await ubicarEstudio(id);
     if (!u) return { error: 'no-existe' };
@@ -1857,13 +1869,18 @@ app.post('/estudios/:id/interpretacion', solo('patologia'), async (c) => {
 });
 
 app.post('/estudios/:id/avisado', solo(...BRIGADA), async (c) => {
+  // A quién se le avisó, según la lista que estaba viendo.
+  const body = z.object({ pacienteId: z.string().min(1) }).safeParse(await c.req.json().catch(() => null));
+  if (!body.success) return c.json({ error: body.error.issues }, 400);
   const autor = quien(c);
   const r = await cambiarEstudio(c.req.param('id'), (e) => {
+    if (e.pacienteId !== body.data.pacienteId) return { conflicto: 'cambio' };
     if (e.etapa !== 'interpretado' || e.resultado === 'pendiente') return { conflicto: e.etapa ?? etapaDe(e) };
     return { etapa: 'avisado', avisadoPor: autor, avisadoEn: new Date().toISOString() };
   }, (e) => [comandoBitacora({ tipo: 'avisado', pacienteId: e.pacienteId, estudioId: e.id, ...firma(c) })]);
   if ('error' in r) return r.error === 'no-existe'
     ? c.json({ error: 'no existe' }, 404)
+    : r.etapa === 'cambio' ? c.json({ error: 'cambió mientras lo revisabas', motivo: 'cambio' }, 409)
     : c.json({ error: r.etapa === 'avisado' ? 'ya estaba avisado' : 'todavía no hay resultado', etapa: r.etapa }, 409);
   return c.json({ ok: true, estudio: ver(c, 'estudio', r.estudio) });
 });

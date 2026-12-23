@@ -28,7 +28,7 @@ export function comoRol(app: App, valkey: Valkey, rol: Rol, nombre = `Prueba ${r
 /** Marca atendido un estudio, con lo que enseña GET /seguimiento en este momento. */
 export async function atender(quien: ReturnType<typeof comoRol>, id: string) {
   const f = ((await (await quien.request('/api/seguimiento')).json()) as any[]).find((x) => x.estudioId === id);
-  return quien.request(`/api/seguimiento/${id}/atendido`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pacienteId: f?.paciente.id ?? 'ya-no-esta', fechaLimite: f?.fechaLimite ?? '2026-01-01' }) });
+  return quien.request(`/api/seguimiento/${id}/atendido`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pacienteId: f?.paciente.id ?? 'ya-no-esta', fechaLimite: f?.fechaLimite ?? '2026-01-01', resultado: f?.resultado }) });
 }
 
 /** El cuerpo para aceptar un conflicto, con la ficha como la enseña GET /conflictos en este momento. */
