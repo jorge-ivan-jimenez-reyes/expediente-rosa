@@ -38,8 +38,8 @@ final class ModeloRealTests: XCTestCase {
             EstudioParaResumen(tipo: .ultrasonido, fecha: FechasIA.fecha("2024-03-12")!, resultado: .anormal, nota: "nódulo 1 cm"),
             EstudioParaResumen(tipo: .mastografia, fecha: FechasIA.fecha("2022-11-05")!, resultado: .normal),
         ])
-        let resumen = try XCTUnwrap(resumido)
-        XCTAssertLessThanOrEqual(resumen.split(whereSeparator: \.isNewline).count, 3)
+        // nil es válido: el modelo escribió algo que no cuadra con el historial y no se muestra.
+        if let resumido { XCTAssertLessThanOrEqual(resumido.split(whereSeparator: \.isNewline).count, 3) }
         let q = NuevaPaciente(nombre: "Ma. Guadalupe", apellidoPaterno: "Hdz", apellidoMaterno: "López", edad: 49, comunidad: "Metlatónoc")
         let c = NuevaPaciente(nombre: "María Guadalupe", apellidoPaterno: "Hernández", apellidoMaterno: "López", edad: 47, comunidad: "Metlatónoc")
         let explicado = await Inteligencia.explicar(buscada: q, candidata: c, puntaje: 0.91, razones: ["misma comunidad"])

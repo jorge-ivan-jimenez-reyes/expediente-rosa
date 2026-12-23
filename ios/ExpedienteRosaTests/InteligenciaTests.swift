@@ -71,6 +71,22 @@ final class InteligenciaTests: XCTestCase {
         XCTAssertNil(estudios[1].nota)
     }
 
+    func testUnResumenQueInventaNoSeMuestra() {
+        let mastografia = EstudioParaResumen(tipo: .mastografia, fecha: FechasIA.fecha("2026-12-23")!, resultado: .pendiente)
+        let ultrasonido = EstudioParaResumen(tipo: .ultrasonido, fecha: FechasIA.fecha("2024-03-12")!, resultado: .anormal, nota: "nódulo 1 cm")
+        // Salida real del modelo con una sola mastografía en el historial.
+        XCTAssertFalse(RevisionResumen.esFiel("""
+            Mastografía: 2026-12-23, resultado pendiente
+            Pruebas de sangre: 2026-11-15, ningún resultado anormal
+            Examen de orina: 2026-11-05, ningún resultado anormal
+            """, a: [mastografia]))
+        XCTAssertTrue(RevisionResumen.esFiel("Mastografía: 2026-12-23, resultado pendiente", a: [mastografia]))
+        XCTAssertFalse(RevisionResumen.esFiel("Mastografía: 2026-12-23, resultado normal", a: [mastografia]), "cambió el resultado")
+        XCTAssertFalse(RevisionResumen.esFiel("Mastografía: 2025-12-23, pendiente", a: [mastografia]), "cambió la fecha")
+        XCTAssertFalse(RevisionResumen.esFiel("Mastografía pendiente", a: [mastografia, ultrasonido]), "calló el anormal")
+        XCTAssertTrue(RevisionResumen.esFiel("Ultrasonido del 2024-03-12 anormal, nódulo de 1 cm\nMastografía pendiente", a: [mastografia, ultrasonido]))
+    }
+
     func testSinModeloTodoDevuelveNil() async throws {
         try XCTSkipIf(Inteligencia.disponible, "Hay modelo: esta prueba es para el respaldo sin modelo")
         let hoja = await Inteligencia.interpretarHoja(texto: "Nombre: Ana Pérez")
