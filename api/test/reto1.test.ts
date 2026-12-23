@@ -2,7 +2,7 @@
 // con versión y conflictos, y bitácora. Valkey real en la DB 14 (se limpia).
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { comoRol } from './ayuda';
+import { aceptar, comoRol } from './ayuda';
 
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_RETO1 ?? 'redis://localhost:6379/14';
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
@@ -164,7 +164,7 @@ describe('idEira pasó a idExterno', () => {
     expect(r.conflictos).toEqual([{ pacienteId: p.id, campos: ['idEira'] }]);
     const cf = (await get('/api/conflictos')).find((x: any) => x.pacienteId === p.id);
     expect(cf.campos).toEqual([{ campo: 'idExterno', propuesto: 'X-2', actual: 'X-1', alRecibir: 'X-1' }]);
-    expect((await post(`/api/conflictos/${cf.id}/resolver`, { decision: 'aceptar' })).status).toBe(200);
+    expect((await post(`/api/conflictos/${cf.id}/resolver`, await aceptar(app, cf.id))).status).toBe(200);
     expect(await get(`/api/pacientes/${p.id}`)).toMatchObject({ idExterno: 'X-2' });
   });
 
@@ -217,11 +217,11 @@ describe('actualizaciones con versión y conflictos', () => {
     ]);
     expect((await get('/api/estadisticas')).conflictosPendientes).toBeGreaterThanOrEqual(1);
 
-    const ok = await post(`/api/conflictos/${cf.id}/resolver`, { decision: 'aceptar', autor: 'coord-1' });
+    const ok = await post(`/api/conflictos/${cf.id}/resolver`, await aceptar(app, cf.id));
     expect(await ok.json()).toEqual({ ok: true, version: 3 });
     expect(await get(`/api/pacientes/${p.id}`)).toMatchObject({ version: 3, edad: 47, municipio: 'Zihuateutla' });
     expect((await get('/api/conflictos')).some((x: any) => x.id === cf.id)).toBe(false);
-    expect((await post(`/api/conflictos/${cf.id}/resolver`, { decision: 'aceptar' })).status).toBe(404);
+    expect((await post(`/api/conflictos/${cf.id}/resolver`, await aceptar(app, cf.id))).status).toBe(404);
   });
 
   it('rechazar deja a la paciente como estaba', async () => {
@@ -259,10 +259,10 @@ describe('conflictos cifrados', () => {
     process.env.CLAVE_DATOS = randomBytes(32).toString('base64'); reiniciarLlave();
     try {
       expect((await mios()).map((x: any) => [x.campos, x.propuesto])).toEqual([[[], null], [[], null]]);
-      for (const x of await mios()) expect((await post(`/api/conflictos/${x.id}/resolver`, { decision: 'aceptar' })).status).toBe(503);
+      for (const x of await mios()) expect((await post(`/api/conflictos/${x.id}/resolver`, await aceptar(app, x.id))).status).toBe(503);
     } finally { process.env.CLAVE_DATOS = buena; reiniciarLlave(); }
     expect(await mios()).toHaveLength(2);
-    expect((await post(`/api/conflictos/${cf.id}/resolver`, { decision: 'aceptar' })).status).toBe(200);
+    expect((await post(`/api/conflictos/${cf.id}/resolver`, await aceptar(app, cf.id))).status).toBe(200);
     expect((await get(`/api/pacientes/${p.id}`)).estudios.map((x: any) => x.nota)).toEqual(['primera', 'masa espiculada']);
   });
 
@@ -272,7 +272,7 @@ describe('conflictos cifrados', () => {
     await valkey.hset(`conflicto:${id}`, { id, pacienteId: p.id, autor: 'enf', dispositivo: 'tel', versionBase: '3', versionActual: '1', motivo: 'version-distinta', propuesto: '{"edad":45}', actual: '{"edad":44}', creado: '2026-12-01T00:00:00.000Z' });
     await valkey.zadd('conflictos', 1, id);
     expect((await get('/api/conflictos'))[0]).toMatchObject({ id, tipo: 'correccion', versionBase: 3, campos: [{ campo: 'edad', propuesto: 45, actual: 44, alRecibir: 44 }] });
-    expect(await (await post(`/api/conflictos/${id}/resolver`, { decision: 'aceptar' })).json()).toEqual({ ok: true, version: 2 });
+    expect(await (await post(`/api/conflictos/${id}/resolver`, await aceptar(app, id))).json()).toEqual({ ok: true, version: 2 });
     expect(await get(`/api/pacientes/${p.id}`)).toMatchObject({ edad: 45 });
   });
 });

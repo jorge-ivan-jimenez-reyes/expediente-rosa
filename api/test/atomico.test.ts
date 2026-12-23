@@ -11,7 +11,7 @@ process.env.VALKEY_URL = URL_PRUEBA;
 delete process.env.CLAVE_DATOS; // en claro: así dos corridas se pueden comparar byte por byte
 
 const { default: app, valkey, cerrar, preparar } = await import('../src/index');
-const { comoRol } = await import('./ayuda');
+const { aceptar, comoRol } = await import('./ayuda');
 const coord = comoRol(app, valkey, 'coordinacion'), patologa = comoRol(app, valkey, 'patologia');
 const otro = new Valkey(URL_PRUEBA); // segunda conexión, sin las fallas inyectadas
 
@@ -196,7 +196,7 @@ describe('reenvío con otra llave', () => {
 
 describe('id repetido con otro contenido', () => {
   const v1 = async (...eventos: object[]) => (await (await post(coord, '/api/sync', { protocolo: 1, dispositivo: 'tel-1', eventos })).json()).resultados as any[];
-  const deciden = (id: string, decision: string) => post(coord, `/api/conflictos/${id}/resolver`, { decision });
+  const deciden = async (id: string, decision: string) => post(coord, `/api/conflictos/${id}/resolver`, decision === 'aceptar' ? await aceptar(coord, id) : { decision });
   const cambiados: [string, () => [Ev, Ev]][] = [
     ['alta', () => [alta(vecina), alta({ ...vecina, nombre: 'Otra', comunidad: 'Naupan' })]],
     ['estudio', () => { const e = estudio(vecina.id); return [est(e), est({ ...e, resultado: 'anormal', nota: 'masa espiculada' })]; }],
@@ -848,7 +848,7 @@ describe('revisión independiente', () => {
     const r = await v1([est({ ...e, resultado: 'anormal', clasificacion: 'BI-RADS 5' })]);
     expect(estados(r)).toEqual(['conflicto']);
     expect(await incompletos()).toMatchObject([{ estudioId: e.id, motivo: 'en-conflicto', paciente: { id: p.id } }]);
-    expect((await post(coord, `/api/conflictos/${r.resultados[0].conflictoId}/resolver`, { decision: 'aceptar' })).status).toBe(200);
+    expect((await post(coord, `/api/conflictos/${r.resultados[0].conflictoId}/resolver`, await aceptar(coord, r.resultados[0].conflictoId))).status).toBe(200);
     expect(await incompletos()).toEqual([]);
     expect(await otro.zcard('seguimiento')).toBe(1);
   });
@@ -929,5 +929,197 @@ describe('revisión independiente', () => {
       const [ev] = (await v1([alta(rosa(falta))])).resultados;
       expect(ev, JSON.stringify(falta)).toMatchObject({ estado: 'rechazado', motivo: `dato-invalido:paciente.${Object.keys(falta)[0]}` });
     }
+  });
+});
+
+// Segunda vuelta de Codex, ya sobre todo junto (23-dic). Igual: cada uno se vio fallar antes.
+describe('segunda revisión independiente', () => {
+  const v1 = async (...eventos: Ev[]) => ((await (await post(coord, '/api/sync', { protocolo: 1, dispositivo: 'tel-1', eventos })).json()) as any).resultados as any[];
+  const rosa = (o: object = {}) => paciente({ nombre: 'Rosa', apellidoPaterno: 'Suriano', apellidoMaterno: 'Paz', edad: 50, edadEn: '2026-11-21', ...o });
+  const ana = () => paciente({ nombre: 'Ana', apellidoPaterno: 'Quiroz', edad: 61, edadEn: '2026-11-21' });
+  const incompletos = () => get('/api/seguimiento/incompletos');
+  const seguimiento = () => get('/api/seguimiento');
+  const atender = (id: string, body: object = {}) => post(coord, `/api/seguimiento/${id}/atendido`, body);
+
+  it('un resultado anormal que chocó con el id del estudio de otra señora no se pierde', async () => {
+    const a = rosa(), b = ana(), c = paciente({ nombre: 'Celia', apellidoPaterno: 'Nava' }), e = estudio(a.id, { resultado: 'anormal' });
+    await v1(alta(a), alta(b), alta(c), est(e));
+    for (const p of [b, c]) expect((await v1(est({ ...e, pacienteId: p.id, clasificacion: 'BI-RADS 5' })))[0].estado).toBe('conflicto');
+    expect((await seguimiento()).map((x: any) => x.paciente.id)).toEqual([a.id]);
+    expect((await incompletos()).map((x: any) => [x.paciente.id, x.motivo]).sort()).toEqual([b, c].map((p) => [p.id, 'en-conflicto']).sort());
+  });
+
+  it('el conflicto dice de quién es lo que ya estaba, y si lo que cambia es la firma', async () => {
+    const a = rosa(), b = ana(), e = estudio(a.id), k = consentimiento(a.id);
+    await v1(alta(a), alta(b), est(e), con(k));
+    await v1(est({ ...e, pacienteId: b.id }));
+    expect(await get('/api/conflictos')).toMatchObject([{ paciente: { id: b.id }, pacienteActual: { id: a.id, folio: a.folio } }]);
+    await vaciar(); await v1(alta(a), con(k), con({ ...k, firma: { ...k.firma, trazos: [[[0, 0], [1, 1]]] } }));
+    const [cf] = await get('/api/conflictos');
+    expect(cf).toMatchObject({ firmaDistinta: true });
+    expect(cf).not.toHaveProperty('pacienteActual');
+    expect(JSON.stringify(cf)).not.toContain('trazos');
+  });
+
+  it('aceptar un conflicto exige la ficha que se vio: si cambió o se unió a otra, no se guarda nada', async () => {
+    const a = rosa(), b = ana();
+    await v1(alta(a), alta(b), act(b.id, { edad: 62 }), act(b.id, { apellidoPaterno: 'Quirós' }));
+    const [cf] = await get('/api/conflictos'), acepta = (visto?: object) => post(coord, `/api/conflictos/${cf.id}/resolver`, { decision: 'aceptar', visto });
+    const visto = { pacienteId: cf.pacienteId, version: cf.versionActual };
+    expect((await acepta()).status).toBe(400);
+    await v1(act(b.id, { apellidoPaterno: 'Quirarte' }, 2));
+    const antes = await foto(), r = await acepta(visto);
+    expect([r.status, ((await r.json()) as any).motivo]).toEqual([409, 'cambio']);
+    expect((await post(coord, '/api/duplicados/resolver', { a: a.id, b: b.id, decision: 'unir' })).status).toBe(200);
+    expect((await acepta({ ...visto, version: 3 })).status).toBe(409); // la ficha viva ya es la de a
+    expect((await get(`/api/pacientes/${a.id}`)).apellidoPaterno).toBe('Suriano');
+    expect(antes.conflictos).toEqual((await foto()).conflictos);
+    const [hoy] = await get('/api/conflictos');
+    expect((await acepta({ pacienteId: hoy.pacienteId, version: hoy.versionActual })).status).toBe(200);
+  });
+
+  it.each([
+    ['alta', () => { const p = rosa({ municipio: 'Naupan' }); return [alta(p), (({ municipio: _, ...x }) => alta(x))(p as any)]; }],
+    ['estudio', () => { const e = estudio(vecina.id, { nota: 'Revisar antecedente familiar' }); return [est(e), est({ ...e, nota: undefined })]; }],
+    ['visita', () => { const v = visita(vecina.id, { motivo: 'Dolor' }); return [vis(v), vis({ ...v, motivo: undefined })]; }],
+  ] as [string, () => Ev[]][])('%s: el mismo id sin un dato que ya se había guardado es otro contenido', async (tipo, hacer) => {
+    const [completo, sinDato] = hacer();
+    await v1(alta(vecina), completo);
+    expect(await v1(sinDato, conOtraLlave(completo))).toMatchObject([{ estado: 'conflicto' }, { estado: 'repetido' }]);
+    const [cf] = await get('/api/conflictos');
+    if (tipo === 'alta') expect(cf.campos).toMatchObject([{ campo: 'municipio', actual: 'Naupan' }]);
+    // Aceptarlo no borra el dato que faltaba.
+    expect((await post(coord, `/api/conflictos/${cf.id}/resolver`, { decision: 'aceptar', visto: { pacienteId: cf.pacienteId, version: cf.versionActual } })).status).toBe(200);
+    expect(JSON.stringify(await get(`/api/pacientes/${cf.pacienteId}`))).toMatch(/Naupan|antecedente familiar|Dolor/);
+  });
+
+  it('una marca vieja no da por guardada una corrección que se perdió, aunque otra haya subido la versión', async () => {
+    const p = rosa(), perdida = act(p.id, { apellidoPaterno: 'Soriano' });
+    await sync(alta(p));
+    await otro.set(`sync:envio:${perdida.llave}`, 'tel-1'); // la API de antes marcó y se cayó
+    await sync(act(p.id, { comunidad: 'Naupan' }));
+    expect((await v1(perdida))[0].estado).toBe('conflicto');
+    expect(await get('/api/conflictos')).toMatchObject([{ campos: [{ campo: 'apellidoPaterno', propuesto: 'Soriano' }] }]);
+  });
+
+  it('atender es todo o nada: si no se puede anotar en la bitácora, sigue pendiente', async () => {
+    const p = rosa(), e = estudio(p.id, { resultado: 'anormal' });
+    await v1(alta(p), est(e));
+    await otro.rename('eventos', 'eventos-aparte'); await otro.set('eventos', 'x');
+    expect((await atender(e.id)).status).toBe(500);
+    await otro.del('eventos'); await otro.rename('eventos-aparte', 'eventos');
+    expect(await seguimiento()).toHaveLength(1);
+    expect((await atender(e.id)).status).toBe(200);
+    expect(await seguimiento()).toEqual([]);
+    expect((await atender(e.id)).status).toBe(404);
+  });
+
+  it('lo que patología interpreta mientras se atiende lo anterior sigue en la lista', async () => {
+    const p = rosa(), e = estudio(p.id, { tipo: 'papanicolaou', resultado: 'pendiente', conducta: 'referencia' });
+    await v1(alta(p), est(e));
+    const [visto] = await seguimiento();
+    expect((await post(patologa, `/api/estudios/${e.id}/interpretacion`, { resultado: 'anormal', clasificacion: 'HSIL' })).status).toBe(200);
+    const r = await atender(e.id, { fechaLimite: visto.fechaLimite });
+    expect([r.status, ((await r.json()) as any).motivo]).toEqual([409, 'cambio']);
+    const [ahora] = await seguimiento();
+    expect(ahora.estudioId).toBe(e.id);
+    expect((await atender(e.id, { fechaLimite: ahora.fechaLimite })).status).toBe(200);
+    // Un renglón al que una caída vieja le dejó solo la fecha también se ve.
+    await otro.zadd('seguimiento', 1, e.id);
+    expect(await seguimiento()).toMatchObject([{ estudioId: e.id, paciente: { id: p.id } }]);
+  });
+
+  it.each([['Negativa'], [undefined]])('interpretar (%s) guarda aparte la clasificación que traía', async (clasificacion) => {
+    const p = rosa(), e = estudio(p.id, { tipo: 'papanicolaou', resultado: 'pendiente', etapa: 'en-laboratorio', clasificacion: 'HSIL' });
+    await v1(alta(p), est(e));
+    expect((await post(patologa, `/api/estudios/${e.id}/interpretacion`, { resultado: 'normal', clasificacion })).status).toBe(200);
+    const [x] = (await get(`/api/pacientes/${p.id}`)).estudios;
+    expect(x).toMatchObject({ resultado: 'normal', declarado: { clasificacion: 'HSIL' } });
+    expect(x.clasificacion).toBe(clasificacion);
+  });
+
+  it('no arranca con otra llave aunque las altas estén en claro y lo cifrado sea otra cosa', async () => {
+    const { reiniciarLlave } = await import('../src/cifrado');
+    const conLlave = (n?: number) => { if (n) process.env.CLAVE_DATOS = Buffer.alloc(32, n).toString('base64'); else delete process.env.CLAVE_DATOS; reiniciarLlave(); };
+    const p = rosa();
+    await v1(alta(p));
+    try {
+      const cifrados: [string, () => Promise<unknown>][] = [
+        ['nota', () => v1(est(estudio(p.id, { nota: 'algo' })))],
+        ['firma', () => v1(con(consentimiento(p.id)))],
+        ['conflicto', async () => { const v = visita(p.id); await v1(vis(v)); await v1(vis({ ...v, motivo: 'otro' })); }],
+      ];
+      for (const [que, guardar] of cifrados) {
+        await vaciar(); conLlave(); await v1(alta(p));
+        conLlave(1); await guardar();
+        conLlave(2); await expect(preparar(), que).rejects.toThrow(/CLAVE_DATOS/);
+        conLlave(1); await preparar();
+      }
+      // Encendida la llave, vale desde el primer arranque: no hace falta que haya algo cifrado.
+      await vaciar(); conLlave(1); await preparar();
+      conLlave(2); await expect(preparar()).rejects.toThrow(/CLAVE_DATOS/);
+      conLlave(); await expect(preparar()).rejects.toThrow(/CLAVE_DATOS/);
+    } finally { conLlave(); }
+  });
+
+  it('un cursor que no existe se rechaza aunque haya decisiones después', async () => {
+    const a = rosa(), b = ana(), c = paciente({ nombre: 'Celia', apellidoPaterno: 'Nava' });
+    await v1(alta(a), alta(b), alta(c));
+    await post(coord, '/api/duplicados/resolver', { a: a.id, b: b.id, decision: 'separar' });
+    await post(coord, '/api/duplicados/resolver', { a: a.id, b: c.id, decision: 'separar' });
+    const { decisiones: [primera, segunda] } = await get('/api/decisiones');
+    expect((await get(`/api/decisiones?desde=${primera.cursor}`)).decisiones).toEqual([segunda]);
+    await otro.xdel('decisiones', primera.cursor);
+    const r = await coord.request(`/api/decisiones?desde=${primera.cursor}`);
+    expect([r.status, ((await r.json()) as any).reiniciar]).toEqual([400, true]);
+  });
+
+  it('un BI-RADS 0 sigue en incompletos mientras la otra imagen no tenga resultado', async () => {
+    const p = rosa(), cero = estudio(p.id, { resultado: 'pendiente', clasificacion: 'BI-RADS 0', fecha: '2026-11-19' }), otra = { tipo: 'ultrasonido', fecha: '2026-11-20' };
+    await v1(alta(p), est(cero), est(estudio(p.id, { ...otra, resultado: 'pendiente' })));
+    expect(await incompletos()).toMatchObject([{ estudioId: cero.id }]);
+    await v1(est(estudio(p.id, { ...otra, resultado: 'normal' })));
+    expect(await incompletos()).toEqual([]);
+  });
+
+  it('un estudio con fecha que no es fecha se rechaza, y una futura no regala días', async () => {
+    const p = rosa(), e = estudio(p.id, { resultado: 'anormal' });
+    await v1(alta(p));
+    for (const fecha of ['', 'sin fecha']) expect((await v1(est({ ...e, fecha })))[0]).toMatchObject({ estado: 'rechazado', motivo: 'dato-invalido:estudio.fecha' });
+    await v1(est({ ...e, fecha: '2099-01-01' }));
+    expect(Date.parse((await seguimiento())[0].fechaLimite)).toBeLessThan(Date.now() + 60 * 86_400_000);
+  });
+
+  it('dice cuándo el resultado de un papanicolaou quedó por confirmar, también al repetirlo', async () => {
+    const enf = comoRol(app, valkey, 'enfermeria'), p = rosa(), pap = (o: object) => est(estudio(p.id, { tipo: 'papanicolaou', ...o }));
+    const subir = async (...eventos: Ev[]) => ((await (await post(enf, '/api/sync', { protocolo: 1, dispositivo: 'tel-1', eventos })).json()) as any).resultados as any[];
+    const con = pap({ resultado: 'anormal' }), sin = pap({ resultado: 'pendiente', nota: 'algo' });
+    expect((await subir(alta(p), con, sin)).map((r) => r.porConfirmar)).toEqual([undefined, true, undefined]);
+    expect((await subir(conOtraLlave(con)))[0]).toMatchObject({ estado: 'repetido', porConfirmar: true });
+    await post(patologa, `/api/estudios/${(con.estudio as any).id}/interpretacion`, { resultado: 'normal' });
+    expect((await subir(con))[0]).not.toHaveProperty('porConfirmar');
+  });
+
+  it('un toque no es una firma', async () => {
+    const p = rosa(), firma = (...trazos: number[][][]) => con(consentimiento(p.id, { firma: { metodo: 'dedo', trazos } }));
+    await v1(alta(p));
+    expect((await v1(firma([[0.5, 0.5], [0.505, 0.505]], [[0.9, 0.9]])))[0]).toMatchObject({ estado: 'rechazado', motivo: 'dato-invalido:consentimiento.firma.trazos' });
+    expect((await v1(firma([[0.5, 0.5], [0.52, 0.5]])))[0].estado).toBe('aplicado');
+  });
+
+  it('enfermería recibe de qué ficha venía cada estudio y visita', async () => {
+    const a = rosa(), b = ana();
+    await v1(alta(a), alta(b), est(estudio(b.id)), vis(visita(b.id)));
+    await post(coord, '/api/duplicados/resolver', { a: a.id, b: b.id, decision: 'unir' });
+    const x = await (await comoRol(app, valkey, 'enfermeria').request(`/api/pacientes/${a.id}`)).json() as any;
+    expect([x.estudios[0].fichaOriginal, x.visitas[0].fichaOriginal]).toEqual([b.id, b.id]);
+  });
+
+  it('una imagen con resultado se puede avisar aunque el teléfono la dejara en «tomado»', async () => {
+    const p = rosa(), e = estudio(p.id, { resultado: 'anormal', etapa: 'tomado' });
+    await v1(alta(p), est(e));
+    expect((await get(`/api/pacientes/${p.id}`)).estudios[0].etapa).toBe('interpretado');
+    expect(await (await comoRol(app, valkey, 'enfermeria').request('/api/seguimiento')).json()).toMatchObject([{ estudioId: e.id }]);
+    expect((await post(coord, `/api/estudios/${e.id}/avisado`, {})).status).toBe(200);
   });
 });

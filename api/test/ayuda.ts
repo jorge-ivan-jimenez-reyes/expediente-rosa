@@ -24,3 +24,9 @@ export function comoRol(app: App, valkey: Valkey, rol: Rol, nombre = `Prueba ${r
     },
   };
 }
+
+/** El cuerpo para aceptar un conflicto, con la ficha como la enseña GET /conflictos en este momento. */
+export async function aceptar(quien: { request: (ruta: string) => Response | Promise<Response> }, id: string) {
+  const cf = ((await (await quien.request('/api/conflictos')).json()) as any[]).find((x) => x.id === id);
+  return { decision: 'aceptar', visto: { pacienteId: cf?.pacienteId ?? 'ya-no-esta', version: cf?.versionActual ?? 0 } };
+}

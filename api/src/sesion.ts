@@ -40,7 +40,7 @@ const sha256 = (texto: string) => createHash('sha256').update(texto).digest('hex
 export const llaveSesion = (token: string) => `sesion:${sha256(token)}`;
 const llaveDispositivo = (token: string) => `dispositivo:${sha256(token)}`;
 
-const normalizarLogin = (login: string) => login.trim().toLowerCase();
+export const normalizarLogin = (login: string) => login.trim().toLowerCase();
 /** Una cookie por cuenta: en una computadora compartida, cada persona conserva la suya. */
 export const cookieDispositivo = (login: string) => `dispositivo-${sha256(normalizarLogin(login)).slice(0, 16)}`;
 
@@ -105,10 +105,13 @@ export async function listarCuentas(valkey: Valkey): Promise<CuentaGuardada[]> {
     .sort((a, b) => (a.login < b.login ? -1 : 1));
 }
 
-/** Quita la suspensión con una generación nueva. false si la cuenta no existe o no estaba suspendida. */
-export async function reactivar(valkey: Valkey, login: string): Promise<boolean> {
-  const script = "if redis.call('HDEL', KEYS[1], 'suspendida') == 0 then return 0 end redis.call('HSET', KEYS[1], 'generacion', ARGV[1]) return 1";
-  return await valkey.eval(script, 1, K.usuario(normalizarLogin(login)), nuevaGeneracion()) === 1;
+/**
+ * Quita la suspensión con otra contraseña y otra generación: la del respaldo pudo cambiarse después
+ * porque alguien la vio. false si la cuenta no existe o no estaba suspendida.
+ */
+export async function reactivar(valkey: Valkey, login: string, contrasena: string): Promise<boolean> {
+  const script = "if redis.call('HDEL', KEYS[1], 'suspendida') == 0 then return 0 end redis.call('HSET', KEYS[1], 'generacion', ARGV[1], 'hash', ARGV[2]) return 1";
+  return await valkey.eval(script, 1, K.usuario(normalizarLogin(login)), nuevaGeneracion(), await hashear(contrasena)) === 1;
 }
 
 /** La cuenta como está ahora, o null si no existe, está suspendida o cambió de generación. */
