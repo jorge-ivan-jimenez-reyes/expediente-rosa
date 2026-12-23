@@ -240,8 +240,10 @@ export async function correrLlena(o: { url: string; contenedor: string; caidas?:
   const entrar = async () => { token = (await (await fetch(`http://127.0.0.1:${puerto}/api/sesion`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ usuario: 'carga-coord', contrasena: CONTRASENA_CARGA }) })).json() as { token: string }).token; };
   const pedir = async (p: number, ruta: string, cuerpo: string) => {
     const x = await fetch(`http://127.0.0.1:${p}/api${ruta}`, { method: 'POST', headers: { 'content-type': 'application/json', connection: 'close', authorization: `Bearer ${token}` }, body: cuerpo, signal: AbortSignal.timeout(60_000) }).catch(() => null);
-    const datos = await x?.json().catch(() => null) as { aplicados: number; repetidos: number } | null | undefined;
-    return { status: datos === null || !x ? 0 : x.status, datos };
+    const texto = await x?.text().catch(() => undefined); // cortada a la mitad: como si no hubiera contestado
+    let datos: { aplicados: number; repetidos: number } | null = null;
+    try { datos = JSON.parse(texto!); } catch { /* un 500 contesta con texto */ }
+    return { status: texto === undefined || (x!.ok && !datos) ? 0 : x!.status, datos };
   };
   const guardado = (x: Awaited<ReturnType<typeof pedir>>, n: number) => x.status === 200 && x.datos!.aplicados + x.datos!.repetidos === n;
   const mandar = async (p: number, eventos: Evento[]) => { while (!guardado(await pedir(p, '/sync', JSON.stringify({ dispositivo: 'tel-llena', eventos })), eventos.length)) await dormir(200); };

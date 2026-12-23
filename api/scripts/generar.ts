@@ -117,6 +117,7 @@ export function fabrica(semilla: number, total: number, texto = { version: 'ejem
   return { r, entero, uno, uuid, ev, ficha, gemela, visita, firma, persona, COMUNIDADES, INICIO, FIN, total };
 }
 
+const sinError = (r: [Error | null, unknown][] | null) => { for (const [e] of r ?? []) if (e) throw e; };
 /** Las mismas llaves que aplicarAlta en index.ts, con la búsqueda de parecidas ya hecha. Lo cuida `--comprobar`. */
 async function escribirAltas(valkey: Valkey, altas: { llave: string; p: Ficha }[]) {
   const [{ Paciente }, { conEdadFechada, diaDe, hoy }, { cifrar, huellaDe }, { llavesBloque }, { camposVector, llaveVector }, { claveComunidad }] = await Promise.all([
@@ -234,6 +235,16 @@ export async function generar(o: { url: string; pacientes?: number; semilla?: nu
     const p = valkey.pipeline(); for (const k of filas) if (!marcas.length || parseInt(k.slice(-2), 16) % 32) p.unlink(k); await p.exec();
   }
   paso('marcas de más de 30 días borradas');
+  // Todo se acaba de escribir, pero no es el trabajo de hoy: el asistente lee completo lo del día.
+  for (let desde = '-'; ;) {
+    const filas = (await valkey.xrange('eventos', desde, '+', 'COUNT', 2000)) as [string, string[]][], p = valkey.pipeline();
+    for (const [id, c] of filas) { const [ms, n] = id.split('-'); p.xadd('eventos:ayer', `${Number(ms) - 2 * 864e5}-${n}`, ...c); }
+    sinError(await p.exec());
+    if (filas.length < 2000) break;
+    desde = `(${filas[filas.length - 1][0]}`;
+  }
+  await valkey.rename('eventos:ayer', 'eventos');
+  paso('bitácora con fecha de antier');
   const res = { pacientes: todas.length, eventos: eventos.length, estudios: eventos.filter((e) => e.tipo === 'estudio').length, pares: await valkey.zcard('duplicados'), conflictos: await valkey.zcard('conflictos'), seguimiento: await valkey.zcard('seguimiento'), patologia: await valkey.zcard('patologia:pendientes'), decisiones: await valkey.xlen('decisiones'), bitacora: await valkey.xlen('eventos'), llaves: await valkey.dbsize() };
   await api.cerrar();
   return res;
