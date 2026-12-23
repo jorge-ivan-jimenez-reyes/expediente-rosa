@@ -1,6 +1,7 @@
 // Asistente de coordinación. Regla de oro: las cifras las calcula la API; el modelo
 // de Apple (en la Mac, binario `asistente/`) solo redacta. Aquí todo es puro y se
 // prueba sin Valkey: index.ts junta los datos y llama a armar().
+import { clave, claveComunidad } from './texto';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
@@ -29,7 +30,6 @@ export type Fuente = {
 const DIA_MS = 24 * 60 * 60 * 1000;
 const TZ = 'America/Mexico_City';
 export const LIMITE_CONTEXTO = 6000;
-export const clave = (s: string) => (s ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().trim();
 const aFecha = (iso: string) => new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T12:00:00-06:00` : iso);
 export const diaDe = (iso: string | number) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(typeof iso === 'number' ? new Date(iso) : aFecha(iso));
 const fechaTxt = (iso: string) => new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'short', year: 'numeric', timeZone: TZ }).format(aFecha(iso)).replace(/\./g, '').replace(/ de /g, ' ');
@@ -87,10 +87,10 @@ export function interpretar(pregunta: string, f: Fuente, comunidadElegida?: stri
   const filtros: Filtros = {};
   // Comunidad: la elegida en el panel, o la que se nombre (la más larga gana).
   const comunidades = new Map<string, string>();
-  for (const p of f.pacientes) if (!comunidades.has(clave(p.comunidad)) || /^\p{Lu}/u.test(p.comunidad)) comunidades.set(clave(p.comunidad), p.comunidad);
-  for (const j of f.jornadas) if (!comunidades.has(clave(j.comunidad))) comunidades.set(clave(j.comunidad), j.comunidad);
+  for (const p of f.pacientes) if (!comunidades.has(claveComunidad(p.comunidad)) || /^\p{Lu}/u.test(p.comunidad)) comunidades.set(claveComunidad(p.comunidad), p.comunidad);
+  for (const j of f.jornadas) if (!comunidades.has(claveComunidad(j.comunidad))) comunidades.set(claveComunidad(j.comunidad), j.comunidad);
   const nombrada = [...comunidades.keys()].filter((c) => c.length >= 4 && new RegExp(`\\b${c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(q)).sort((a, b) => b.length - a.length)[0];
-  if (comunidadElegida?.trim()) filtros.comunidad = comunidades.get(clave(comunidadElegida)) ?? comunidadElegida.trim();
+  if (comunidadElegida?.trim()) filtros.comunidad = comunidades.get(claveComunidad(comunidadElegida)) ?? comunidadElegida.trim();
   else if (nombrada) filtros.comunidad = comunidades.get(nombrada);
   const estados = [...new Set(f.pacientes.map((p) => p.estado).concat(f.jornadas.map((j) => j.estado)))].filter((e) => e && e !== 'Sin estado');
   const estado = estados.find((e) => new RegExp(`\\b${clave(e)}\\b`).test(q));
@@ -107,7 +107,7 @@ export function interpretar(pregunta: string, f: Fuente, comunidadElegida?: stri
   if (/vencid/.test(q)) filtros.soloVencidos = true;
 
   // Paciente: por folio o por nombre. Las palabras de la comunidad no cuentan como nombre.
-  const ignorar = new Set([...(filtros.comunidad ? clave(filtros.comunidad).split(/\s+/) : []), ...(estado ? [clave(estado)] : [])]);
+  const ignorar = new Set([...(filtros.comunidad ? claveComunidad(filtros.comunidad).split(/\s+/) : []), ...(estado ? [clave(estado)] : [])]);
   const folios = new Set((q.match(/\b[a-z]{2,4}-[a-z0-9]{3,8}\b/g) ?? []).filter((x) => !/^(bi-rads|asc-us|asc-h)$/.test(x)));
   const palabras = q.split(/[^a-z0-9ñ]+/).filter((w) => w.length >= 4 && !PALABRAS_COMUNES.has(w) && !ignorar.has(w));
   let mencionadas = f.pacientes.filter((p) => folios.has(clave(p.folio)));
@@ -132,7 +132,7 @@ export function interpretar(pregunta: string, f: Fuente, comunidadElegida?: stri
 
 // --- Calcular -------------------------------------------------------------------
 function coincide(fl: Filtros, l: { comunidad: string; estado: string }) {
-  return (!fl.comunidad || clave(fl.comunidad) === clave(l.comunidad)) && (!fl.estado || clave(fl.estado) === clave(l.estado));
+  return (!fl.comunidad || claveComunidad(fl.comunidad) === claveComunidad(l.comunidad)) && (!fl.estado || clave(fl.estado) === clave(l.estado));
 }
 
 export function calcular(f: Fuente, fl: Filtros) {
@@ -170,7 +170,7 @@ export function calcular(f: Fuente, fl: Filtros) {
   };
   const enSeg = new Set(f.seguimiento.map((s) => s.estudioId));
   const jornadas: FilaJornada[] = f.jornadas.filter((j) => coincide(lugar, j)).map((j) => {
-    const ps = f.pacientes.filter((p) => clave(p.comunidad) === clave(j.comunidad));
+    const ps = f.pacientes.filter((p) => claveComunidad(p.comunidad) === claveComunidad(j.comunidad));
     return {
       fecha: j.fecha, comunidad: j.comunidad, estado: j.estado, pacientesPrevias: ps.length,
       estudiosPendientes: ps.reduce((a, p) => a + p.estudios.filter((e) => e.etapa === 'en-laboratorio' || enSeg.has(e.id)).length, 0),
@@ -178,7 +178,7 @@ export function calcular(f: Fuente, fl: Filtros) {
   });
   const bitacora: FilaBitacora[] = f.bitacora
     .filter((b) => b.tipo !== 'consulta-asistente')
-    .filter((b) => !fl.comunidad || (b.pacienteId ? (porId.get(b.pacienteId) && coincide(lugar, porId.get(b.pacienteId)!)) : (!b.comunidad || clave(b.comunidad) === clave(fl.comunidad))))
+    .filter((b) => !fl.comunidad || (b.pacienteId ? (porId.get(b.pacienteId) && coincide(lugar, porId.get(b.pacienteId)!)) : (!b.comunidad || claveComunidad(b.comunidad) === claveComunidad(fl.comunidad))))
     .slice(0, 40)
     .map((b) => ({ cuando: b.cuando, tipo: b.tipo, autor: b.autor || 'sin registro', folio: b.folio ?? null }));
   return { seguimiento, patologia, resumen, jornadas, bitacora };
@@ -257,7 +257,7 @@ function textoHoy(f: Fuente, c: ReturnType<typeof calcular>, fl: Filtros) {
   const hoy = diaDe(f.ahora);
   const porId = new Map(f.pacientes.map((p) => [p.id, p]));
   const deHoy = f.bitacora.filter((b) => b.tipo !== 'consulta-asistente' && diaDe(b.cuando) === hoy)
-    .filter((b) => !fl.comunidad || (b.pacienteId && porId.get(b.pacienteId) && clave(porId.get(b.pacienteId)!.comunidad) === clave(fl.comunidad)) || (b.comunidad && clave(b.comunidad) === clave(fl.comunidad)));
+    .filter((b) => !fl.comunidad || (b.pacienteId && porId.get(b.pacienteId) && claveComunidad(porId.get(b.pacienteId)!.comunidad) === claveComunidad(fl.comunidad)) || (b.comunidad && claveComunidad(b.comunidad) === claveComunidad(fl.comunidad)));
   const pend = c.resumen.pendientesPatologia;
   const cola = `Quedan ${plural(pend, 'papanicolaou', 'papanicolaous')} esperando al patólogo.`;
   if (!deHoy.length) return `Hoy no hay movimientos en la bitácora${fl.comunidad ? ` de ${fl.comunidad}` : ''}. ${cola}`;
@@ -279,7 +279,7 @@ function textoHoy(f: Fuente, c: ReturnType<typeof calcular>, fl: Filtros) {
   }).filter(Boolean);
   // Estudios registrados o interpretados hoy que quedaron en seguimiento.
   const idsHoy = new Set(f.bitacora.filter((b) => diaDe(b.cuando) === hoy && (b.tipo === 'estudio' || b.tipo === 'interpretacion')).map((b) => b.estudioId).filter(Boolean));
-  const nuevos = f.seguimiento.filter((s) => idsHoy.has(s.estudioId) && (!fl.comunidad || clave(porId.get(s.pacienteId)?.comunidad ?? '') === clave(fl.comunidad))).length;
+  const nuevos = f.seguimiento.filter((s) => idsHoy.has(s.estudioId) && (!fl.comunidad || claveComunidad(porId.get(s.pacienteId)?.comunidad ?? '') === claveComunidad(fl.comunidad))).length;
   const seg = nuevos ? `${plural(nuevos, 'estudio anormal entró', 'estudios anormales entraron')} a seguimiento.` : '';
   return [frases.length ? `Hoy: ${frases.join('; ')}.` : '', seg, cola].filter(Boolean).join(' ');
 }

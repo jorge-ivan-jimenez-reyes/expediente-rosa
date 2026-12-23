@@ -3,7 +3,7 @@
 //   BI-RADS 4 o 5, resultado anormal, Bethesda que no sea negativa o conducta «referencia» → 15 días
 //   BI-RADS 3 o conducta «evaluacion-6-meses» → 6 meses
 //   BI-RADS 0 → incompleto y sin plazo: el plazo lo tiene que definir quien responde por la parte médica
-import { clave } from './asistente';
+import { clave } from './texto';
 
 export const BETHESDA = ['Negativa', 'ASC-US', 'ASC-H', 'LSIL', 'HSIL', 'AGC', 'Carcinoma'] as const;
 export type Seguimiento = { plazo: '15-dias' | '6-meses'; motivo: string };

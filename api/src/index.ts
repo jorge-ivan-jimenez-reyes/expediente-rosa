@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Sync, type Actualizacion, type CamposEditables, type Estudio, type Evento, type Paciente, type Visita } from './esquemas';
 import { comparar, llavesBloque, normalizar, UMBRAL_POSIBLE, type DatosPaciente } from './coincidencias';
+import { clave, claveComunidad } from './texto';
 import { decidirSeguimiento, estaIncompleto, type Seguimiento } from './reglas';
 import { cifrar, descifrar, sePuedeDescifrar, cifradoActivo, huellaDe } from './cifrado';
 import { guardarVector, camposVector, hayModuloSearch, crearIndice, knn, llaveVector } from './busqueda';
@@ -35,12 +36,11 @@ type TEstudioGuardado = TEstudio & {
 };
 
 // --- Llaves de Valkey (un solo lugar) ---------------------------------------
-const norm = (c: string) => c.toLowerCase().trim();
 const K = {
   paciente: (id: string) => `paciente:${id}`,
   estudios: (id: string) => `paciente:${id}:estudios`,
   todas: 'pacientes',
-  comunidad: (c: string) => `pacientes:comunidad:${norm(c)}`,
+  comunidad: (c: string) => `pacientes:comunidad:${claveComunidad(c)}`,
   bloque: (b: string) => `bloque:${b}`,
   envio: (llave: string) => `sync:envio:${llave}`,
   // Huella de lo que se recibió por cada alta, estudio y visita (hash `tipo:id` → huella) y,
@@ -56,8 +56,8 @@ const K = {
   seguimiento: 'seguimiento',
   segEstudio: (estudioId: string) => `seguimiento:estudio:${estudioId}`,
   // C2: contadores del día por comunidad (hash) y canal pub/sub del tablero.
-  jornada: (c: string, dia: string) => `jornada:${norm(c)}:${dia}`,
-  canal: (c: string) => `canal:jornada:${norm(c)}`,
+  jornada: (c: string, dia: string) => `jornada:${claveComunidad(c)}:${dia}`,
+  canal: (c: string) => `canal:jornada:${claveComunidad(c)}`,
   // Reto 1: visitas (hash por id + sorted set por paciente, score = fecha) y conflictos.
   visita: (id: string) => `visita:${id}`,
   visitas: (pacienteId: string) => `paciente:${pacienteId}:visitas`,
@@ -141,7 +141,7 @@ async function leerConteo(comunidad: string, dia = hoy()) {
   const h = await valkey.hgetall(K.jornada(comunidad, dia));
   const n = (k: string) => Number(h[k] ?? 0);
   return {
-    comunidad: norm(comunidad), dia,
+    comunidad: claveComunidad(comunidad), dia,
     altas: n('altas'),
     estudios: n('estudios'),
     porTipo: { mastografia: n('tipo:mastografia'), ultrasonido: n('tipo:ultrasonido'), papanicolaou: n('tipo:papanicolaou'), exploracion: n('tipo:exploracion') },
@@ -439,7 +439,7 @@ function comandosIndices(antes: TPaciente, despues: TPaciente): Comando[] {
   return [
     ...llavesBloque(antes).map((b): Comando => ['srem', K.bloque(b), antes.id]),
     ...llavesBloque(despues).map((b): Comando => ['sadd', K.bloque(b), despues.id]),
-    ...(norm(antes.comunidad) !== norm(despues.comunidad) ? [['srem', K.comunidad(antes.comunidad), antes.id], ['sadd', K.comunidad(despues.comunidad), despues.id]] : []),
+    ...(claveComunidad(antes.comunidad) !== claveComunidad(despues.comunidad) ? [['srem', K.comunidad(antes.comunidad), antes.id], ['sadd', K.comunidad(despues.comunidad), despues.id]] : []),
     ['hset', llaveVector(despues.id), ...Object.entries(camposVector(despues)).flat()],
   ];
 }
@@ -666,7 +666,7 @@ app.get('/seguimiento', solo(...BRIGADA), async (c) => {
     const info = await valkey.hgetall(K.segEstudio(estudioId));
     const p = info.pacienteId ? await leerPaciente(info.pacienteId) : null;
     if (!p) continue;
-    if (comunidad && norm(p.comunidad) !== norm(comunidad)) continue;
+    if (comunidad && claveComunidad(p.comunidad) !== claveComunidad(comunidad)) continue;
     out.push({
       estudioId, tipo: info.tipo, fecha: info.fecha, motivo: info.motivo ?? 'resultado anormal',
       fechaLimite: new Date(limite).toISOString(),
@@ -685,7 +685,7 @@ app.get('/seguimiento/incompletos', solo('medico', 'coordinacion'), async (c) =>
   const conPlazo = new Set(await valkey.zrange(K.seguimiento, 0, -1));
   const out = [];
   for (const { p, estudios } of await cargarExpedientes(await valkey.smembers(K.todas))) {
-    if (comunidad && norm(p.comunidad) !== norm(comunidad)) continue;
+    if (comunidad && claveComunidad(p.comunidad) !== claveComunidad(comunidad)) continue;
     for (const e of estudios) {
       if (!estaIncompleto(e) || conPlazo.has(e.id)) continue;
       if (estudios.some((o) => esImagen(o) && !estaIncompleto(o) && Date.parse(o.fecha) > Date.parse(e.fecha))) continue;
@@ -795,6 +795,18 @@ export async function preparar() {
       await m.exec();
     }
   }
+  // Comunidades guardadas con acento en la llave. La bandera va al final: si se corta, se repite completa.
+  if (!(await valkey.exists('migracion:comunidades-v1'))) {
+    const anterior = (c: string) => c.toLowerCase().trim();
+    for (const id of await valkey.smembers(K.todas)) {
+      const c = await valkey.hget(K.paciente(id), 'comunidad');
+      if (!c || anterior(c) === claveComunidad(c)) continue;
+      await valkey.smove(`pacientes:comunidad:${anterior(c)}`, K.comunidad(c), id);
+      // El conteo de hoy. Los de otros días caducan solos.
+      if (await valkey.exists(`jornada:${anterior(c)}:${hoy()}`)) await valkey.renamenx(`jornada:${anterior(c)}:${hoy()}`, K.jornada(c, hoy()));
+    }
+    await valkey.set('migracion:comunidades-v1', new Date().toISOString());
+  }
   const m = await obtenerMotor();
   // Altas guardadas justo antes de una caída, sin su búsqueda de duplicados.
   for (const id of await valkey.smembers(K.porBuscar)) await completarDuplicados(id);
@@ -896,7 +908,6 @@ app.get('/bitacora', solo(...COORD), async (c) => {
 // Estado efectivo = estado de la visita; si no hay, lo que va después de la última
 // coma en el municipio («San Martín Peras, Oaxaca» → «Oaxaca»); si no, «Sin estado».
 export const SIN_ESTADO = 'Sin estado';
-const clave = (s: string) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().trim();
 export function estadoDeMunicipio(municipio?: string) {
   if (!municipio || !municipio.includes(',')) return undefined;
   return municipio.slice(municipio.lastIndexOf(',') + 1).trim() || undefined;
@@ -938,7 +949,7 @@ function lugarVisita(x: Expediente, v: TVisita) {
 const Filtros = z.object({ estado: z.string().trim().min(1).optional(), comunidad: z.string().trim().min(1).optional() });
 type TFiltros = z.infer<typeof Filtros>;
 const coincide = (f: TFiltros, l: { estado: string; comunidad: string }) =>
-  (!f.estado || clave(f.estado) === clave(l.estado)) && (!f.comunidad || clave(f.comunidad) === clave(l.comunidad));
+  (!f.estado || clave(f.estado) === clave(l.estado)) && (!f.comunidad || claveComunidad(f.comunidad) === claveComunidad(l.comunidad));
 
 // Busca en qué lista vive un estudio. Primero el mapa; si falla (datos viejos o
 // unión), recorre a todas las pacientes y lo corrige.
@@ -1076,7 +1087,7 @@ app.get('/resumen', solo(...COORD), async (c) => {
   const porEstado = new Map<string, { estado: string } & ReturnType<typeof cero>>();
   const porComunidad = new Map<string, { comunidad: string; estado: string } & ReturnType<typeof cero>>();
   const fila = (estado: string, comunidad: string) => {
-    const ke = clave(estado), kc = `${clave(comunidad)}|${ke}`;
+    const ke = clave(estado), kc = `${claveComunidad(comunidad)}|${ke}`;
     if (!porEstado.has(ke)) porEstado.set(ke, { estado, ...cero() });
     if (!porComunidad.has(kc)) porComunidad.set(kc, { comunidad, estado, ...cero() });
     return [porEstado.get(ke)!, porComunidad.get(kc)!];
@@ -1204,18 +1215,18 @@ app.get('/jornadas', solo(...TODOS), async (c) => {
   const jornadas = ((await p.exec()) ?? []).map(([, h]) => h as Record<string, string>).filter((h) => h?.id).map(aJornada);
   // Por comunidad (sin acentos ni mayúsculas): pacientes no fusionadas y estudios
   // en seguimiento o en laboratorio. Una sola lectura para todas las jornadas.
-  const quiero = new Set(jornadas.map((j) => clave(j.comunidad)));
+  const quiero = new Set(jornadas.map((j) => claveComunidad(j.comunidad)));
   const exps = await cargarExpedientes(await valkey.smembers(K.todas));
   const enSeguimiento = new Set(await valkey.zrange(K.seguimiento, 0, -1));
   const previas = new Map<string, number>(), pendientes = new Map<string, number>();
   for (const x of exps) {
-    const k = clave(x.p.comunidad);
+    const k = claveComunidad(x.p.comunidad);
     if (!quiero.has(k)) continue;
     previas.set(k, (previas.get(k) ?? 0) + 1);
     const n = x.estudios.filter((e) => e.etapa === 'en-laboratorio' || enSeguimiento.has(e.id)).length;
     pendientes.set(k, (pendientes.get(k) ?? 0) + n);
   }
-  return c.json(jornadas.map((j) => ({ ...j, pacientesPrevias: previas.get(clave(j.comunidad)) ?? 0, estudiosPendientes: pendientes.get(clave(j.comunidad)) ?? 0 })));
+  return c.json(jornadas.map((j) => ({ ...j, pacientesPrevias: previas.get(claveComunidad(j.comunidad)) ?? 0, estudiosPendientes: pendientes.get(claveComunidad(j.comunidad)) ?? 0 })));
 });
 
 app.delete('/jornadas/:id', solo(...COORD), async (c) => {
