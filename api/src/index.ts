@@ -1,8 +1,8 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { createMiddleware } from 'hono/factory';
 import { streamSSE } from 'hono/streaming';
-import { serve } from '@hono/node-server';
+import { serve, type HttpBindings } from '@hono/node-server';
 import Valkey from 'iovalkey';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
@@ -15,7 +15,7 @@ import { cifrar, descifrar, cifradoActivo } from './cifrado';
 import { guardarVector, hayModuloSearch, crearIndice, knn, llaveVector } from './busqueda';
 import { existsSync } from 'node:fs';
 import { armar, revisar, llamarModelo, type Fuente, type BitacoraA } from './asistente';
-import { entrar, salir, cuentaDeToken, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
+import { entrar, salir, cuentaDeToken, origenDe, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
 
 // Antes de abrir la conexión: con una configuración insegura el proceso no llega a escuchar.
 const problemas = problemasDeConfig(process.env);
@@ -382,22 +382,29 @@ async function aplicarActualizacion(a: TActualizacion, dispositivo: string): Pro
 
 // --- Rutas ------------------------------------------------------------------
 // Sin CORS: el panel se sirve desde esta misma API y la app de iPhone no lo necesita.
-type Entorno = { Variables: { cuenta: Cuenta; token: string } };
+type Entorno = { Bindings: Partial<HttpBindings>; Variables: { cuenta: Cuenta; token: string } };
 const app = new Hono<Entorno>().basePath('/api');
 
 // Todo /api pide sesión, salvo estas dos. Una ruta nueva queda cerrada por omisión
 // (lo comprueba test/sesion.test.ts recorriendo app.routes).
 const PUBLICAS = new Set(['GET /api/salud', 'POST /api/sesion']);
 const COOKIE = 'sesion';
-app.use('*', async (c, next) => {
-  if (PUBLICAS.has(`${c.req.method} ${c.req.path}`)) return next();
+
+/** De quién es la petición, o null. Único punto donde se decide la identidad: para usar otro proveedor se cambia esto. */
+async function autenticar(c: Context<Entorno>): Promise<{ cuenta: Cuenta; token: string } | null> {
   const bearer = c.req.header('authorization')?.match(/^Bearer (.+)$/)?.[1];
   // El panel usa la cookie (EventSource no manda headers); la app de iPhone, el header.
   const token = bearer ?? getCookie(c, COOKIE);
   const cuenta = token ? await cuentaDeToken(valkey, token) : null;
-  if (!token || !cuenta) return c.json({ error: 'Necesitas entrar de nuevo.' }, 401);
-  c.set('cuenta', cuenta);
-  c.set('token', token);
+  return token && cuenta ? { cuenta, token } : null;
+}
+
+app.use('*', async (c, next) => {
+  if (PUBLICAS.has(`${c.req.method} ${c.req.path}`)) return next();
+  const identidad = await autenticar(c);
+  if (!identidad) return c.json({ error: 'Necesitas entrar de nuevo.' }, 401);
+  c.set('cuenta', identidad.cuenta);
+  c.set('token', identidad.token);
   await next();
 });
 
@@ -418,7 +425,8 @@ const Entrar = z.object({ usuario: z.string().trim().min(1).max(80), contrasena:
 app.post('/sesion', async (c) => {
   const body = Entrar.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: 'Escribe tu usuario y tu contraseña.' }, 400);
-  const r = await entrar(valkey, body.data.usuario, body.data.contrasena);
+  const origen = origenDe(c.env?.incoming?.socket.remoteAddress, c.req.header('x-forwarded-for'));
+  const r = await entrar(valkey, body.data.usuario, body.data.contrasena, origen);
   if (!r.ok) return r.motivo === 'demasiados-intentos'
     ? c.json({ error: 'Demasiados intentos. Espera 15 minutos o pídele a coordinación que revise tu cuenta.' }, 429)
     : c.json({ error: 'El usuario o la contraseña no coinciden.' }, 401);
@@ -584,7 +592,8 @@ app.get('/jornada/:comunidad/en-vivo', solo(...BRIGADA), (c) => {
         despertar = null;
         if (!cola.length && abierto) await stream.writeSSE({ event: 'latido', data: '{}' });
       }
-      while (cola.length && abierto) {
+      if (abierto && !(await autenticar(c))) break; // le cerraron la sesión con el tablero abierto
+      if (cola.length && abierto) { // uno por vuelta: la sesión se revisa antes de cada mensaje
         const msg = cola.shift()!;
         await stream.writeSSE({ event: (JSON.parse(msg) as { tipo: string }).tipo, data: msg });
       }
