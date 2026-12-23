@@ -121,7 +121,8 @@ export class Telefono {
   private verEpoca(epoca: string, ahora = Date.now()) {
     if (this.epoca && epoca !== this.epoca) {
       this.cuenta.cambiosDeEpoca++;
-      this.cola.push(...this.confirmados.filter((x) => ahora - x.cuando < SIETE_DIAS).map((x) => x.ev));
+      // Primero lo que la base perdió: lo que sigue en la cola se capturó después y puede depender de eso.
+      this.cola.unshift(...this.confirmados.filter((x) => ahora - x.cuando < SIETE_DIAS).map((x) => x.ev));
       this.confirmados = []; this.cursor = ''; this.decisiones = [];
     }
     this.epoca = epoca;
@@ -129,7 +130,8 @@ export class Telefono {
 
   /** Un envío. null si no hubo respuesta o fue un error: no se quita nada de la cola. */
   async subir(n = 200): Promise<Desenlace[] | null> {
-    const lote = this.cola.slice(0, n), { status, datos } = await this.pedir('POST', '/sync', { protocolo: 1, dispositivo: this.nombre, eventos: lote });
+    const lote = this.cola.slice(0, n), { status, datos } = await this.pedir('POST', '/sync', { protocolo: 1, dispositivo: this.nombre, ...(this.epoca && { epoca: this.epoca }), eventos: lote });
+    if (status === 409 && datos?.epoca) { this.verEpoca(datos.epoca); return null; }
     if (status !== 200 || datos?.resultados?.length !== lote.length || !datos.epoca) { this.cuenta.sinRespuesta++; return null; }
     this.verEpoca(datos.epoca);
     const quedan: Ev[] = [];

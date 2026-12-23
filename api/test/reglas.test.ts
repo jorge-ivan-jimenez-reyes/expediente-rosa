@@ -60,7 +60,7 @@ describe('regla de seguimiento', () => {
     for (const c of paps) {
       const p = paciente(), e = estudio(p.id, { tipo: 'papanicolaou', resultado: 'pendiente' });
       await sync({ tipo: 'alta', paciente: p }, { tipo: 'estudio', estudio: e });
-      const r = await patologa.request(`/api/estudios/${e.id}/interpretacion`, json({ resultado: c.estudio.resultado, clasificacion: c.estudio.clasificacion }));
+      const r = await patologa.request(`/api/estudios/${e.id}/interpretacion`, json({ pacienteId: e.pacienteId, resultado: c.estudio.resultado, clasificacion: c.estudio.clasificacion }));
       expect(r.status).toBe(200);
       expect((await r.json() as any).seguimiento, nombre(c)).toBe(!!c.plazo);
     }

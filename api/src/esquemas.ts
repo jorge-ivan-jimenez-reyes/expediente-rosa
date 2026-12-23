@@ -106,7 +106,8 @@ export const Sync = z.object({ dispositivo: z.string(), eventos: z.array(Evento)
 
 // Protocolo 1: cada evento se valida aparte, y un campo que no se conoce se rechaza en vez de perderse.
 export const PROTOCOLO = 1;
-export const SyncV1 = z.object({ protocolo: z.literal(PROTOCOLO), dispositivo: z.string(), eventos: z.array(z.unknown()).max(500) });
+/** `epoca`: la base que el teléfono conoce. Si ya es otra, no se aplica nada. */
+export const SyncV1 = z.object({ protocolo: z.literal(PROTOCOLO), dispositivo: z.string(), epoca: z.string().min(1).optional(), eventos: z.array(z.unknown()).max(500) });
 // La app instalada los manda como texto libre. Aquí no hay expediente sin fecha en que aceptó ni sin quién lo capturó.
 const PacienteV1 = Paciente.extend({ consentimiento: fechaISO, creada: fechaISO, creadaPor: z.string().min(1) }).strict();
 // El plazo de un resultado anormal se cuenta desde esta fecha.

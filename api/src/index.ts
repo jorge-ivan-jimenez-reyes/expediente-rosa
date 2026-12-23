@@ -190,14 +190,14 @@ async function leerVisitas(pacienteId: string): Promise<VisitaGuardada[]> {
 type ConsentimientoGuardado = Omit<TConsentimiento, 'firma'> & { firma: TConsentimiento['firma'] | null; textoDesconocido?: boolean; fichaOriginal?: string; sincronizo?: string };
 const abrirConsentimiento = ({ textoDesconocido, ...h }: Record<string, string>) => ({
   ...h, version: descifrar(h.version), huellaTexto: descifrar(h.huellaTexto),
-  // null = está guardada, pero no con la CLAVE_DATOS de ahora.
-  firma: sePuedeDescifrar(h.firma) ? JSON.parse(descifrar(h.firma)) : null,
+  // null = no está, o no se guardó con la CLAVE_DATOS de ahora.
+  firma: h.firma && sePuedeDescifrar(h.firma) ? JSON.parse(descifrar(h.firma)) : null,
   ...(textoDesconocido ? { textoDesconocido: true } : {}),
 }) as ConsentimientoGuardado;
 async function leerConsentimientos(pacienteId: string): Promise<ConsentimientoGuardado[]> {
   const p = valkey.pipeline();
   for (const id of await valkey.zrange(K.consentimientos(pacienteId), 0, -1)) p.hgetall(K.consentimiento(id));
-  return (sinErrores(await p.exec()) as Record<string, string>[]).map(abrirConsentimiento);
+  return (sinErrores(await p.exec()) as Record<string, string>[]).filter((h) => h.id).map(abrirConsentimiento);
 }
 /** Lo que se dice en la ficha: que hay firma y de qué versión es la última. La firma no sale de aquí. */
 async function resumenConsentimiento(pacienteId: string) {
@@ -705,6 +705,13 @@ const aplicarVisita = (recibida: VisitaGuardada, origen: Origen, cierre?: Cierre
 });
 
 // --- Consentimientos: qué texto aceptó, cuándo y con qué firma ------------------
+// El teléfono borra su copia a los siete días de un `repetido`: si aquí falta la firma, se guarda la que mandó.
+const SCRIPT_REPONER_FIRMA = `
+if redis.call('HEXISTS', KEYS[1], 'firma') == 1 then return 'esta' end
+if redis.call('HEXISTS', KEYS[3], 'fusionadaEn') == 1 then return 'releer' end
+for i = 3, #ARGV, 2 do redis.call('HSETNX', KEYS[1], ARGV[i], ARGV[i + 1]) end
+redis.call('ZADD', KEYS[2], ARGV[1], ARGV[2])
+return 'repuesta'`;
 const aplicarConsentimiento = (recibido: TConsentimiento, origen: Origen, cierre?: Cierre) => hastaQueQuede(async () => {
   const viva = await fichaViva(recibido.pacienteId);
   if (!(await sigueComoSeVio(cierre, viva))) return CAMBIO;
@@ -716,17 +723,20 @@ const aplicarConsentimiento = (recibido: TConsentimiento, origen: Origen, cierre
     ...(textoFirmado(ORGANIZACION, version, huellaTexto) ? {} : { textoDesconocido: '1' }),
     ...(viva.id === recibido.pacienteId ? {} : { fichaOriginal: recibido.pacienteId }),
   };
-  return aplicarUnidad({
+  // Con el reloj mal puesto queda como la más vieja: así no tapa a una vigente.
+  const orden = esCreible(diaDe(recibido.aceptado)!) ? Date.parse(recibido.aceptado) : 0;
+  const r = await aplicarUnidad({
     tipo: 'consentimiento', id: recibido.id, origen, contenido: recibido, existe: [K.consentimiento(recibido.id), 'id'], destino: { ...viva, version: cierre?.visto?.version }, cierre,
     choque: { recibida: recibido.pacienteId, autor: recibido.registradoPor, quien: { consentimientoId: recibido.id } },
     comandos: [
-      // Con el reloj mal puesto queda como la más vieja: así no tapa a una vigente.
-      ['zadd', K.consentimientos(viva.id), esCreible(diaDe(recibido.aceptado)!) ? Date.parse(recibido.aceptado) : 0, recibido.id],
+      ['zadd', K.consentimientos(viva.id), orden, recibido.id],
       ['hset', K.consentimiento(recibido.id), ...Object.entries(guardado).flat()],
       comandoBitacora({ ...origen, tipo: 'consentimiento', ...deQuien(viva, recibido.pacienteId), autor: recibido.registradoPor, consentimientoId: recibido.id }),
       ...(cierre?.comandos(deQuien(viva, recibido.pacienteId)) ?? []),
     ],
   });
+  if (r.estado === 'repetido' && !r.marca.conflictoId && await valkey.eval(SCRIPT_REPONER_FIRMA, 3, K.consentimiento(recibido.id), K.consentimientos(viva.id), K.paciente(viva.id), orden, recibido.id, ...Object.entries(guardado).flat()) === 'releer') return { estado: 'releer' as const, marca: r.marca };
+  return r;
 });
 
 // --- Actualizaciones con versión (Reto 1) -----------------------------------
@@ -1058,7 +1068,8 @@ async function autenticar(c: Context<Entorno>, renovar = true): Promise<{ cuenta
 }
 
 // Al arrancar, hasta que preparar() confirma que CLAVE_DATOS es la de esta base, nadie escribe ni lee expedientes: con
-// otra llave quedaría la mitad cifrada con cada una. Casi siempre es un instante, y se espera; si no, 503 y se reintenta.
+// otra llave quedaría la mitad cifrada con cada una. Tampoco hasta que cada estudio viejo tiene su lugar en el índice:
+// sin él, otro con el mismo id entraría en otra paciente. Casi siempre es un instante, y se espera; si no, 503 y se reintenta.
 const llave = { confirmada: true, espera: Promise.resolve(), confirmar: () => {} };
 export function esperarLlave() {
   llave.confirmada = false;
@@ -1226,9 +1237,12 @@ app.post('/sync', solo(...BRIGADA), async (c) => {
     if (cuerpo.protocolo !== PROTOCOLO) return c.json({ error: 'Actualiza la app para poder sincronizar.', minimo: PROTOCOLO, maximo: PROTOCOLO }, 426);
     const lote = SyncV1.safeParse(cuerpo);
     if (!lote.success) return c.json({ error: lote.error.issues }, 400);
-    const { dispositivo, eventos } = lote.data, resultados: Resultado[] = [];
+    const { dispositivo, eventos } = lote.data, resultados: Resultado[] = [], epoca = await leerEpoca();
+    // Se restauró un respaldo: el teléfono tiene que mandar primero lo que esta base perdió. Una corrección hecha
+    // encima de otra que ya no está quedaría en conflicto sin que nadie se hubiera contradicho.
+    if (lote.data.epoca && lote.data.epoca !== epoca) return c.json({ error: 'El servidor se restauró de un respaldo.', epoca }, 409);
     for (const ev of eventos) resultados.push(await aplicarV1(ev, { dispositivo, sincronizo }, rol, posiblesDuplicados));
-    return c.json({ protocolo: PROTOCOLO, epoca: await leerEpoca(), resultados, posiblesDuplicados });
+    return c.json({ protocolo: PROTOCOLO, epoca, resultados, posiblesDuplicados });
   }
   const body = Sync.safeParse(cuerpo);
   if (!body.success) return c.json({ error: body.error.issues }, 400);
@@ -1265,9 +1279,10 @@ app.get('/pacientes/:id', solo(...TODOS), sinUnionEnMedio(async (c) => {
 app.get('/pacientes/:id/consentimientos', solo(...COORD), async (c) => {
   const id = c.req.param('id');
   if (!(await valkey.hexists(K.paciente(id), 'id'))) return c.json({ error: 'no existe' }, 404);
-  const viva = await fichaViva(id);
-  await bitacora({ tipo: 'consentimiento-consultado', ...deQuien(viva, id), ...firma(c) });
-  return c.json(await leerConsentimientos(viva.id));
+  const leido = await leerSinUnion(async () => { const viva = await fichaViva(id); return { viva, firmas: await leerConsentimientos(viva.id) }; });
+  if (!leido) return UNIENDO();
+  await bitacora({ tipo: 'consentimiento-consultado', ...deQuien(leido.viva, id), ...firma(c) });
+  return c.json(leido.firmas);
 });
 
 // Cola de revisión para la coordinadora: ella decide, nunca el sistema solo.
@@ -1645,6 +1660,12 @@ const anotarEstudios = (id: string, comandos: (e: TEstudioGuardado, pacienteId: 
 });
 export async function preparar() {
   await comprobarLlave();
+  // Brigada: estudios cargados antes de tener etapa → mapa estudio→paciente y cola del patólogo.
+  await unaVez('patologia-v1', async () => {
+    await aCadaUna(await valkey.smembers(K.todas), async (id) => {
+      await anotarEstudios(id, async (e, suya) => [['hset', K.estudioPaciente, e.id, suya], ...(esDePatologia(e) ? [['zadd', K.patologia, 'NX', fechaMs(e.fecha), e.id]] : [])]);
+    });
+  });
   llave.confirmar();
   await unaVez('seguimiento-v1', async () => {
     await aCadaUna(await valkey.smembers(K.todas), async (id) => {
@@ -1656,12 +1677,6 @@ export async function preparar() {
       const p = await leerPaciente(id);
       if (!p || (p as Record<string, unknown>).fusionadaEn) return;
       const m = valkey.multi(); guardarVector(m, id, p); sinErrores(await m.exec());
-    });
-  });
-  // Brigada: estudios cargados antes de tener etapa → mapa estudio→paciente y cola del patólogo.
-  await unaVez('patologia-v1', async () => {
-    await aCadaUna(await valkey.smembers(K.todas), async (id) => {
-      await anotarEstudios(id, async (e, suya) => [['hset', K.estudioPaciente, e.id, suya], ...(esDePatologia(e) ? [['zadd', K.patologia, 'NX', fechaMs(e.fecha), e.id]] : [])]);
     });
   });
   // Comunidades guardadas con acento en la llave.
@@ -1940,7 +1955,7 @@ async function cambiarEstudio(id: string, fn: (e: TEstudioGuardado) => Partial<T
     const ok = await valkey.eval(SCRIPT_CAMBIAR_ESTUDIO, 1, K.estudios(u.pacienteId), u.crudo, nuevo, ...aplanar([['zrem', K.patologia, id], ...ademas(estudio)]));
     if (ok === 1) return { estudio };
   }
-  return { error: 'conflicto' };
+  return { error: 'conflicto', etapa: 'cambio' };
 }
 
 // Cola del patólogo: papanicolaous en laboratorio, el que más espera primero.
@@ -1971,6 +1986,7 @@ app.get('/patologia', solo('patologia', 'coordinacion'), sinUnionEnMedio(async (
 }));
 
 const Interpretacion = z.object({
+  pacienteId: z.string().min(1), // de quién era, según lo que estaba viendo
   resultado: z.enum(['normal', 'anormal']),
   clasificacion: z.string().trim().min(1).max(100).optional(),
   nota: z.string().max(500).optional(),
@@ -1978,7 +1994,7 @@ const Interpretacion = z.object({
 app.post('/estudios/:id/interpretacion', solo('patologia'), async (c) => {
   const body = Interpretacion.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: body.error.issues }, 400);
-  const { resultado, clasificacion, nota } = body.data;
+  const { pacienteId, resultado, clasificacion, nota } = body.data;
   // Quién interpreta y su cédula salen de la cuenta de patología.
   const patologo = quien(c), cedula = c.get('cuenta').cedula;
   const ahora = new Date().toISOString();
@@ -1986,6 +2002,7 @@ app.post('/estudios/:id/interpretacion', solo('patologia'), async (c) => {
   const regla = decidirSeguimiento({ tipo: 'papanicolaou', resultado, clasificacion });
   const r = await cambiarEstudio(c.req.param('id'), (e) => {
     if (e.tipo !== 'papanicolaou') return null; // para patología no existe
+    if (e.pacienteId !== pacienteId) return { conflicto: 'cambio' };
     if (e.etapa === 'interpretado' || e.etapa === 'avisado') return { conflicto: e.etapa };
     return {
       resultado, etapa: 'interpretado', interpretadoPor: patologo, interpretadoEn: ahora,
@@ -1998,6 +2015,7 @@ app.post('/estudios/:id/interpretacion', solo('patologia'), async (c) => {
   if ('error' in r) return r.error === 'no-existe'
     ? c.json({ error: 'no existe' }, 404)
     : r.error === 'llave' ? c.json({ error: 'Este estudio ya tiene una nota que la CLAVE_DATOS actual no puede abrir. No se guardó nada.' }, 503)
+    : r.etapa === 'cambio' ? c.json({ error: 'cambió mientras lo revisabas', motivo: 'cambio' }, 409)
     : c.json({ error: 'ya estaba interpretado', etapa: r.etapa }, 409);
   // El que ya tenía por lo que mandó el teléfono no se cierra solo: lo decide una persona.
   const seguimiento = (await valkey.zscore(K.seguimiento, r.estudio.id)) != null;
