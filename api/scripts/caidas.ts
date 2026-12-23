@@ -103,7 +103,7 @@ export async function correrCaidas(o: { url: string; caidas?: number; semilla?: 
   };
 
   // --- Enviar y matar
-  let hechas = 0, lotes = 0, duracion = 150;
+  let hechas = 0, lotes = 0, duracion = 150, sinCuenta = false;
   await levantar();
   const sesion = await fetch(`${base}/sesion`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(cuenta) });
   if (!sesion.ok) { await matar(); throw new Error(`no se pudo entrar (${sesion.status})`); }
@@ -117,7 +117,7 @@ export async function correrCaidas(o: { url: string; caidas?: number; semilla?: 
         const t0 = performance.now();
         let llego = false;
         const envio = fetch(`${base}/sync`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: cuerpo })
-          .then(async (x) => { const j = x.ok ? await x.json() as { aplicados: number; repetidos: number } : null; llego = true; return j; }, () => null);
+          .then(async (x) => { if (x.status === 401) sinCuenta = true; const j = x.ok ? await x.json() as { aplicados: number; repetidos: number } : null; llego = true; return j; }, () => null);
         // Uno de cada cuatro intentos se deja vivir, para medir cuánto tarda un lote.
         if (hechas < caidas && r() < 0.75) {
           await new Promise((ok) => setTimeout(ok, r() * duracion));
@@ -126,6 +126,7 @@ export async function correrCaidas(o: { url: string; caidas?: number; semilla?: 
           await levantar();
         }
         const j = await envio;
+        if (sinCuenta) throw new Error('la cuenta de la prueba desapareció: ¿otra prueba está usando la DB 6?');
         if (j && j.aplicados + j.repetidos === eventos.length) {
           if (!intento) duracion = Math.max(20, performance.now() - t0);
           break; // el teléfono borra su cola
