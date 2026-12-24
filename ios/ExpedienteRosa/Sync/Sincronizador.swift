@@ -278,7 +278,7 @@ final class Sincronizador {
         let r = try await api.pacientes(comunidad: comunidad, etag: previa?.etag)
         // Alguien salió mientras bajaba: ya no se guarda.
         guard api.token() == sesion else { throw ErrorSync.sesionVencida }
-        if let epoca = r.epoca { try todoONada { _ = try cambiarEpoca(a: epoca) } }
+        if let epoca = r.epoca, try todoONada({ try cambiarEpoca(a: epoca) }) { actualizarPendientes() }
         // La base cambió después de pedirla, o lo dice esta misma respuesta.
         guard pedida > cambioDeBase else { return try await bajar(comunidad: comunidad) }
         guard let lista = r.lista else { return previa?.pacientes ?? 0 }   // 304: nada cambió

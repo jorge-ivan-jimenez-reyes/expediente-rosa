@@ -316,6 +316,17 @@ final class PerdidaTests: XCTestCase {
         XCTAssertNil(try s.repositorio.visita(de: p, dia: .now))
     }
 
+    /// Lo recuperado se cuenta desde ese momento: con un cero, la brigada se va creyendo que ya mandó todo.
+    func testSiAlPrepararVuelveLaColaElContadorLoDice() async throws {
+        let s = try telefono("tel-este"), respaldo = servidor.base
+        try s.repositorio.alta(datos, firma: .demo, texto: .demo)
+        try await s.sincronizar()
+        XCTAssertEqual(s.pendientes, 0)
+        servidor.restaurar(respaldo)
+        try await s.prepararJornada(comunidad: "Prueba")
+        XCTAssertEqual(s.pendientes, 2)
+    }
+
     /// La paciente vino dos veces el mismo día: lo de la tarde va con la visita de la tarde.
     func testConDosVisitasElMismoDiaElEstudioVaConLaMasReciente() throws {
         let s = try telefono("tel-este"), p = try s.repositorio.alta(datos, firma: .demo, texto: .demo)
