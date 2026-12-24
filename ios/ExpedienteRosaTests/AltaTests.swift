@@ -6,14 +6,11 @@ import SwiftData
 @MainActor
 final class AltaTests: XCTestCase {
     private var completa: DatosAlta {
-        var d = DatosAlta(NuevaPaciente(nombre: "Herminia", apellidoPaterno: "Zacarías", edad: 47, comunidad: "Prueba"))
-        d.hayFirma = true
-        return d
+        DatosAlta(NuevaPaciente(nombre: "Herminia", apellidoPaterno: "Zacarías", edad: 47, comunidad: "Prueba"))
     }
 
     func testSinEdadFaltaLaEdad() {
         var d = DatosAlta(NuevaPaciente(nombre: "Herminia", apellidoPaterno: "Zacarías", comunidad: "Prueba"))
-        d.hayFirma = true
         XCTAssertEqual(d.faltan, ["edad"])
         d.edad = "65"
         XCTAssertEqual(d.faltan, [])
@@ -40,7 +37,7 @@ final class AltaTests: XCTestCase {
     func testElRepositorioTampocoGuardaSinEdadNiFecha() throws {
         let c = try ModelContainer(for: Schema(Esquema.modelos), configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         XCTAssertThrowsError(try Repositorio(contexto: c.mainContext).alta(
-            NuevaPaciente(nombre: "Herminia", apellidoPaterno: "Zacarías", comunidad: "Prueba"), firma: Data("f".utf8))) {
+            NuevaPaciente(nombre: "Herminia", apellidoPaterno: "Zacarías", comunidad: "Prueba"), firma: .demo, texto: .demo)) {
             XCTAssertEqual($0 as? Repositorio.Falla, .faltaEdad)
         }
     }

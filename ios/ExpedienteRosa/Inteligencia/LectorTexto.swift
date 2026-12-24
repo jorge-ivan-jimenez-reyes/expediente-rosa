@@ -6,9 +6,9 @@ import Vision
 /// OCR en el teléfono con Vision (sin red). Devuelve el texto por renglones, de arriba abajo,
 /// para que el modelo vea "Nombre: ... Edad: ..." en el mismo renglón como en el papel.
 enum LectorTexto {
-    /// Palabras de las hojas de EIRA que el corrector de Vision no conoce.
+    /// Palabras de las hojas de jornada que el corrector de Vision no conoce.
     static let palabrasPropias = ["mastografía", "mastografia", "papanicolaou", "ultrasonido", "BI-RADS",
-                                  "exploración", "tamizaje", "comunidad", "municipio", "folio", "EIRA"]
+                                  "exploración", "tamizaje", "comunidad", "municipio", "folio"]
 
     static func leer(_ imagen: CGImage, orientacion: CGImagePropertyOrientation? = nil) async throws -> String {
         var peticion = RecognizeTextRequest()

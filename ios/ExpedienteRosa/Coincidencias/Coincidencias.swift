@@ -2,8 +2,8 @@ import Foundation
 
 // Reconocer a una paciente que regresa aunque su nombre venga escrito distinto.
 // Puerto exacto de api/src/coincidencias.ts: si cambias uno, cambia el otro.
-// Este archivo solo usa Foundation (nada de SwiftData) para poder compilarlo y
-// probarlo aparte con swiftc. La parte que toca `Paciente` está en Coincidencias+Paciente.swift.
+// Este archivo y Modelo/Edad.swift solo usan Foundation (nada de SwiftData) para poder compilarlos y
+// probarlos aparte con swiftc. La parte que toca `Paciente` está en Coincidencias+Paciente.swift.
 
 /// Datos mínimos para comparar, igual que `DatosPaciente` en TS.
 struct DatosPaciente: Sendable, Hashable {
@@ -11,7 +11,8 @@ struct DatosPaciente: Sendable, Hashable {
     var apellidoPaterno: String
     var apellidoMaterno: String?
     var nacimiento: String?   // "YYYY-MM-DD"
-    var edad: Int?
+    var edad: Int?            // la que tenía en `edadEn`
+    var edadEn: String?       // nil en una búsqueda: es la de hoy
     var comunidad: String?
 }
 
@@ -129,17 +130,9 @@ enum Coincidencias {
 
     // MARK: año, llaves de bloque y comparar
 
-    /// Año de nacimiento: de la fecha si la hay, si no de la edad. `nil` donde TS da un valor falso (undefined, NaN, 0).
-    static func anio(_ p: DatosPaciente, hoy: Int = Calendar.current.component(.year, from: Date())) -> Int? {
-        let y: Int?
-        if let n = p.nacimiento, !n.isEmpty {
-            y = Int(String(n.prefix(4)).trimmingCharacters(in: .whitespaces))
-        } else if let e = p.edad {
-            y = hoy - e
-        } else {
-            y = nil
-        }
-        return y == 0 ? nil : y
+    /// Año estimado de nacimiento.
+    static func anio(_ p: DatosPaciente, hoy: String = Dia.hoy) -> Int? {
+        Edad.anioEstimado(nacimiento: p.nacimiento, edad: p.edad, edadEn: p.edadEn, hoy: hoy)
     }
 
     private static func primera(_ s: String) -> String {
@@ -155,6 +148,15 @@ enum Coincidencias {
         if !am.isEmpty { llaves.append("am:\(am.prefix(4))") }
         if let y { llaves.append("ap-anio:\(ap.prefix(3)):\(y)") }
         return llaves
+    }
+
+    /// Con las que se busca: también con los apellidos volteados, que es como los escribe quien los oye al revés.
+    static func llavesBusqueda(_ p: DatosPaciente) -> [String] {
+        guard let materno = p.apellidoMaterno, !materno.isEmpty else { return llavesBloque(p) }
+        var volteada = p
+        volteada.apellidoPaterno = materno; volteada.apellidoMaterno = p.apellidoPaterno
+        var vistas: Set<String> = []
+        return (llavesBloque(p) + llavesBloque(volteada)).filter { vistas.insert($0).inserted }
     }
 
     static func comparar(_ a: DatosPaciente, _ b: DatosPaciente) -> ResultadoCoincidencia {
@@ -175,7 +177,7 @@ enum Coincidencias {
         if sPat > 0.9 { razones.append("apellido paterno parecido") }
 
         let ya = anio(a), yb = anio(b)
-        if let na = a.nacimiento, !na.isEmpty, let nb = b.nacimiento, !nb.isEmpty, na == nb {
+        if ya != nil, let na = a.nacimiento, !na.isEmpty, na == b.nacimiento {
             puntaje += 0.15; razones.append("misma fecha de nacimiento")
         } else if let ya, let yb, abs(ya - yb) <= 1 {
             puntaje += 0.1; razones.append("misma edad (±1 año)")

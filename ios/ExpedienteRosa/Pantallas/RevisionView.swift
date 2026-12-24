@@ -12,6 +12,10 @@ struct RevisionView: View {
     @AppStorage("rol") private var rol: Rol = .enfermeria
     @State var seccion: Seccion = .duplicados
     @State private var pares: [ParDuplicado] = []
+    /// Cuántos hay en total y desde dónde sigue la lista. `siguiente` nil: ya están todos.
+    @State private var total = 0
+    @State private var siguiente: String?
+    @State private var masPares = false
     @State private var conflictos: [ConflictoDTO] = []
     @State private var seguimiento: [SeguimientoDTO] = []
     @State private var cargando = false
@@ -35,10 +39,15 @@ struct RevisionView: View {
                     }
                     switch seccion {
                     case .duplicados:
-                        ForEach(pares) { par in
+                        if total > 0 {
+                            Text(total == 1 ? "1 par por revisar" : "\(total) pares por revisar")
+                                .font(.nota).foregroundStyle(Tema.secundario).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        ForEach(porDecidir) { par in
                             TarjetaPar(par: par) { unir in Task { await resolver(par, unir: unir) } }
                                 .transition(.asymmetric(insertion: .opacity, removal: .move(edge: .leading).combined(with: .opacity)))
                         }
+                        if siguiente != nil { verMas }
                     case .conflictos:
                         ForEach(conflictos) { c in
                             TarjetaConflicto(conflicto: c) { aceptar in Task { await resolver(c, aceptar: aceptar) } }
@@ -78,9 +87,21 @@ struct RevisionView: View {
         }
     }
 
+    /// Un par que ya se decidió en otro aparato deja de proponerse en cuanto baja la decisión.
+    private var porDecidir: [ParDuplicado] { pares.filter { p in !sync.paresDecididos.contains(Set([p.a?.id, p.b?.id].compactMap { $0 })) } }
+
+    private var verMas: some View {
+        Button { Task { await cargarMas() } } label: {
+            Group { if masPares { ProgressView() } else { Text("Ver más") } }
+                .font(.seccion).frame(maxWidth: .infinity, minHeight: Tema.toque)
+        }
+        .buttonStyle(.glass).tint(Tema.rosa)
+        .disabled(masPares)
+    }
+
     private var vacio: Bool {
         switch seccion {
-        case .duplicados: pares.isEmpty
+        case .duplicados: porDecidir.isEmpty && siguiente == nil
         case .conflictos: conflictos.isEmpty
         case .seguimiento: seguimiento.isEmpty
         }
@@ -89,8 +110,8 @@ struct RevisionView: View {
     private var sinNada: some View {
         let texto: String = switch seccion {
         case .duplicados: "Aquí aparecen las pacientes que dos teléfonos registraron por separado."
-        case .conflictos: "Aquí aparecen las correcciones que chocaron con un cambio de otro teléfono."
-        case .seguimiento: "Ningún estudio anormal espera atención."
+        case .conflictos: "Aquí aparece lo que chocó con un registro o un cambio de otro teléfono."
+        case .seguimiento: rol == .enfermeria ? "Ninguna paciente espera que le avisen." : "Ningún estudio anormal espera atención."
         }
         return ContentUnavailableView {
             // La mascota no va en Seguimiento: ahí se habla de estudios anormales.
@@ -120,7 +141,9 @@ struct RevisionView: View {
         cargando = true; error = nil
         do {
             switch seccion {
-            case .duplicados: pares = try await sync.api.duplicados()
+            case .duplicados:
+                let p = try await sync.api.duplicados()
+                pares = p.pares; total = p.total; siguiente = p.siguiente
             case .conflictos: conflictos = try await sync.api.conflictos()
             case .seguimiento: seguimiento = try await sync.api.seguimiento()
             }
@@ -128,6 +151,33 @@ struct RevisionView: View {
             self.error = error.localizedDescription
         }
         cargando = false
+    }
+
+    /// La cola cambia mientras se revisa: un par que ya está en pantalla no se repite.
+    private func cargarMas() async {
+        guard let desde = siguiente, !masPares else { return }
+        masPares = true; error = nil
+        do {
+            let p = try await sync.api.duplicados(cursor: desde)
+            let ya = Set(pares.map(\.id))
+            pares += p.pares.filter { !ya.contains($0.id) }
+            total = p.total
+            siguiente = p.siguiente == desde ? nil : p.siguiente
+        } catch {
+            self.error = error.localizedDescription
+        }
+        masPares = false
+    }
+
+    /// Otra persona decidió antes: vale lo del servidor, se dice y se vuelve a leer.
+    private func fallo(_ e: any Error) async {
+        if case ErrorSync.rechazado(409, _) = e {
+            sync.aviso = e.localizedDescription
+            await cargar()
+            _ = try? await sync.sincronizar()
+        } else {
+            error = e.localizedDescription
+        }
     }
 
     private var enCaptura: Bool {
@@ -142,26 +192,28 @@ struct RevisionView: View {
         error = nil
         do {
             if !enCaptura { try await sync.api.resolver(par, unir: unir) }
-            withAnimation(Tema.resorte) { pares.removeAll { $0.id == par.id } }
+            withAnimation(Tema.resorte) { pares.removeAll { $0.id == par.id }; total = max(0, total - 1) }
             resueltos += 1
+            // La unión llega a este teléfono por el mismo camino que a los demás.
+            if !enCaptura { _ = try? await sync.sincronizar() }
         } catch {
-            self.error = error.localizedDescription
+            await fallo(error)
         }
     }
 
     private func resolver(_ c: ConflictoDTO, aceptar: Bool) async {
         error = nil
         do {
-            if !enCaptura { try await sync.api.resolverConflicto(id: c.id, aceptar: aceptar) }
+            if !enCaptura { try await sync.api.resolver(c, aceptar: aceptar) }
             withAnimation(Tema.resorte) { conflictos.removeAll { $0.id == c.id } }
             resueltos += 1
         } catch {
-            self.error = error.localizedDescription
+            await fallo(error)
         }
     }
 }
 
-/// Una corrección que llegó con una versión vieja: lo que hay hoy contra lo que propone.
+/// Algo que chocó: lo que hay hoy contra lo que se propone.
 struct TarjetaConflicto: View {
     var conflicto: ConflictoDTO
     var decidir: (Bool) -> Void
@@ -172,18 +224,35 @@ struct TarjetaConflicto: View {
             VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
                 Text(conflicto.paciente?.nombreCompleto ?? "Paciente no encontrada").font(.seccion)
                 Text(subtitulo).font(.nota).foregroundStyle(Tema.secundario)
+                Text(porQue).font(.nota)
+                ForEach(conflicto.avisos, id: \.self) {
+                    Label($0, systemImage: "exclamationmark.triangle.fill").font(.nota.weight(.semibold)).foregroundStyle(Tema.rojo)
+                }
             }
             VStack(spacing: Tema.Espacio.m) {
-                ForEach(conflicto.campos, id: \.campo) { c in
+                // Sin flecha cuando se agrega: no reemplaza a lo que estaba.
+                if conflicto.agregaRegistro {
+                    HStack(spacing: Tema.Espacio.s) {
+                        Text("Ya está").frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Llegó").foregroundStyle(Tema.rosa).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.nota.weight(.semibold))
+                    .accessibilityHidden(true)
+                }
+                ForEach(diferencias, id: \.campo) { c in
                     VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
                         Text(CampoPaciente.nombre(c.campo)).font(.nota).foregroundStyle(Tema.secundario)
                         HStack(alignment: .firstTextBaseline, spacing: Tema.Espacio.s) {
-                            Text(c.actual?.description ?? "—")
+                            Text(legible(c.campo, c.actual))
+                                .accessibilityLabel(conflicto.agregaRegistro ? "Ya está: \(legible(c.campo, c.actual))" : legible(c.campo, c.actual))
                                 .font(.cuerpo)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            Image(systemName: "arrow.right").font(.nota).foregroundStyle(Tema.secundario)
-                                .accessibilityLabel("cambia a")
-                            Text(c.propuesto?.description ?? "—")
+                            if !conflicto.agregaRegistro {
+                                Image(systemName: "arrow.right").font(.nota).foregroundStyle(Tema.secundario)
+                                    .accessibilityLabel("cambia a")
+                            }
+                            Text(propuesto(c))
+                                .accessibilityLabel(conflicto.agregaRegistro ? "Llegó: \(propuesto(c))" : propuesto(c))
                                 .font(.cuerpo.weight(.semibold)).foregroundStyle(Tema.rosa)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -195,45 +264,97 @@ struct TarjetaConflicto: View {
             .padding(.vertical, Tema.Espacio.xs)
             Renglon {
                 Button { decidir(false) } label: {
-                    Text("Rechazar").font(.seccion).frame(maxWidth: .infinity, minHeight: Tema.toque)
+                    Text(conflicto.agregaRegistro ? "No agregar" : "Rechazar").font(.seccion).frame(maxWidth: .infinity, minHeight: Tema.toque)
                 }
                 .buttonStyle(.glass)
                 .tint(Tema.rosa)
                 Button { confirmar = true } label: {
-                    Text("Aceptar").font(.seccion).frame(maxWidth: .infinity, minHeight: Tema.toque)
+                    Text(conflicto.agregaRegistro ? "Agregar" : "Aceptar").font(.seccion).frame(maxWidth: .infinity, minHeight: Tema.toque)
                 }
                 .buttonStyle(.glassProminent)
                 .tint(Tema.rosaRelleno)
                 .disabled(conflicto.paciente == nil)
-                .alert("¿Cambiar los datos de \(conflicto.paciente?.nombreCompleto ?? "la paciente")?", isPresented: $confirmar) {
+                .alert(pregunta, isPresented: $confirmar) {
                     Button("Cancelar", role: .cancel) {}
-                    Button("Aceptar el cambio") { decidir(true) }
+                    Button(conflicto.agregaRegistro ? "Agregar" : "Aceptar el cambio") { decidir(true) }
                 } message: {
-                    Text(cambios + "\nNo se puede deshacer desde aquí.")
+                    Text(cambios)
                 }
             }
         }
     }
 
+    /// En un estudio, visita o consentimiento no hay `campos`: se compara lo propuesto con lo que está.
+    private var diferencias: [ConflictoDTO.Campo] {
+        guard conflicto.agregaRegistro else { return conflicto.campos }
+        let nuevo = conflicto.propuesto?.valores ?? [:], hoy = conflicto.actual?.valores ?? [:]
+        return Set(nuevo.keys).union(hoy.keys).subtracting(["id", "pacienteId", "visitaId", "huellaTexto"]).sorted()
+            .filter { nuevo[$0] != hoy[$0] }
+            .map { .init(campo: $0, propuesto: nuevo[$0], actual: hoy[$0], alRecibir: nil) }
+    }
+
+    private func propuesto(_ c: ConflictoDTO.Campo) -> String {
+        c.propuesto == nil && !conflicto.agregaRegistro ? "No venía, se queda" : legible(c.campo, c.propuesto)
+    }
+
+    private func legible(_ campo: String, _ v: ValorCampo?) -> String {
+        guard let t = v?.description, !t.isEmpty else { return "—" }
+        switch campo {
+        case "tipo": return TipoEstudio(rawValue: t)?.nombre ?? t
+        case "resultado": return Resultado(rawValue: t)?.nombre ?? t
+        case "conducta": return Conducta(rawValue: t)?.nombre ?? t
+        case "fecha", "aceptado": return Fechas.leer(t)?.formatted(.dateTime.day().month(.abbreviated).year()) ?? t
+        default: return t
+        }
+    }
+
+    private var queEs: String {
+        switch conflicto.tipo {
+        case "estudio": "estudio"
+        case "visita": "visita"
+        case "consentimiento": "consentimiento"
+        case "alta": "alta"
+        default: "corrección"
+        }
+    }
+
+    private var pregunta: String {
+        let quien = conflicto.paciente?.nombreCompleto ?? "la paciente"
+        return conflicto.agregaRegistro ? "¿Agregar \(queEs == "visita" ? "esta visita" : "este \(queEs)") a \(quien)?" : "¿Cambiar los datos de \(quien)?"
+    }
+
+    private var porQue: String {
+        switch conflicto.motivo {
+        case "contenido-distinto" where conflicto.agregaRegistro: "Llegaron dos versiones del mismo registro (\(queEs)). Si agregas la que llegó, quedan las dos."
+        case "contenido-distinto": "Llegaron dos versiones de la misma \(queEs)."
+        case "ficha-unida": "Se corrigió una ficha que ya se había unido a esta, y los datos no coinciden."
+        case "paciente-no-existe": "El servidor no tiene a esta paciente."
+        default: "Otro teléfono cambió antes estos datos."
+        }
+    }
+
     private var cambios: String {
-        conflicto.campos.map { "\(CampoPaciente.nombre($0.campo)): \($0.actual?.description ?? "vacío") pasa a \($0.propuesto?.description ?? "vacío")." }
-            .joined(separator: "\n")
+        let avisos = conflicto.avisos.map { $0 + "\n" }.joined()
+        if conflicto.agregaRegistro { return avisos + "Se guarda como otro registro. El que ya estaba no cambia.\nNo se puede deshacer desde aquí." }
+        return avisos + conflicto.seCambian.map { "\(CampoPaciente.nombre($0.campo)): \($0.actual?.description ?? "vacío") pasa a \($0.propuesto?.description ?? "vacío")." }
+            .joined(separator: "\n") + "\nNo se puede deshacer desde aquí."
     }
 
     private var subtitulo: String {
         let cuando = Fechas.leer(conflicto.creado)?.formatted(.relative(presentation: .named)) ?? ""
-        return [conflicto.paciente?.folio, "lo cambió \(conflicto.autor)", cuando].compactMap { $0 }
+        return [conflicto.paciente?.folio, "lo mandó \(conflicto.autor)", cuando].compactMap { $0 }
             .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 
-/// Anormales sin atender, vencidos primero (el servidor ya los manda en ese orden).
+/// Anormales sin atender, vencidos primero (el servidor ya los manda en ese orden). A enfermería le llegan las
+/// pacientes por avisar, sin resultado.
 struct ListaSeguimiento: View {
     var filas: [SeguimientoDTO]
 
     var body: some View {
         Tarjeta(espacio: 0) {
-            Text("Sin atender").font(.seccion).padding(.bottom, Tema.Espacio.s)
+            Text(filas.contains { $0.fechaLimite != nil } ? "Sin atender" : "Por avisar").font(.seccion).padding(.bottom, Tema.Espacio.s)
             ForEach(Array(filas.enumerated()), id: \.element.id) { i, f in
                 if i > 0 { Divider() }
                 HStack(alignment: .center, spacing: Tema.Espacio.m) {
@@ -242,7 +363,7 @@ struct ListaSeguimiento: View {
                         Text(detalle(f)).font(.nota).foregroundStyle(Tema.secundario)
                     }
                     Spacer(minLength: Tema.Espacio.s)
-                    plazo(f)
+                    if let dias = f.diasRestantes { plazo(dias, vencido: f.vencido == true) }
                 }
                 .padding(.vertical, Tema.Espacio.m)
                 .accessibilityElement(children: .combine)
@@ -251,12 +372,12 @@ struct ListaSeguimiento: View {
     }
 
     private func detalle(_ f: SeguimientoDTO) -> String {
-        [TipoEstudio(rawValue: f.tipo)?.nombre ?? f.tipo, f.motivo, f.paciente.comunidad].compactMap { $0 }.joined(separator: " · ")
+        [TipoEstudio(rawValue: f.tipo)?.nombre ?? f.tipo, f.motivo, f.paciente.comunidad, f.avisadoEn == nil ? nil : "ya se le avisó"].compactMap { $0 }.joined(separator: " · ")
     }
 
-    private func plazo(_ f: SeguimientoDTO) -> some View {
-        let d = abs(f.diasRestantes)
-        return f.vencido
+    private func plazo(_ dias: Int, vencido: Bool) -> some View {
+        let d = abs(dias)
+        return vencido
             ? Chip(texto: "Venció hace \(d) d", icono: "exclamationmark.triangle.fill", color: Tema.rojo)
             : Chip(texto: "Faltan \(d) d", icono: "clock.fill", color: Tema.ambar)
     }
@@ -325,7 +446,7 @@ struct TarjetaPar: View {
 
     private static func edad(_ p: PacienteDTO) -> String {
         if let n = p.nacimiento, let f = FechasIA.fecha(n) { return f.formatted(.dateTime.day().month(.abbreviated).year()) }
-        return p.edad.map { "\($0) años" } ?? "—"
+        return Edad.mostrada(nacimiento: nil, edad: p.edad, edadEn: p.edadEn ?? String(p.creada.prefix(10))).map { "\($0) años" } ?? "—"
     }
 
     private func campo(_ valor: String, _ otro: String?) -> some View {

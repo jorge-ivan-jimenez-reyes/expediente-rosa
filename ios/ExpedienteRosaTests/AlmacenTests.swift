@@ -13,7 +13,7 @@ final class AlmacenTests: XCTestCase {
     }
 
     /// `almacen-v1.store` lo escribió la app de antes de `EsquemaV1`: una paciente, su visita, su estudio y tres eventos por mandar.
-    /// Si falla después de cambiar un modelo, ese cambio no migra solo: falta `EsquemaV2` y su paso en `PlanMigracion`.
+    /// Si falla después de cambiar un modelo, ese cambio no migra solo: falta congelar el esquema y su paso en `PlanMigracion`.
     func testAbreLoQueGuardoLaVersionAnterior() throws {
         let origen = try XCTUnwrap(Bundle(for: AlmacenTests.self).url(forResource: "almacen-v1", withExtension: "store"))
         let url = try carpeta().appending(path: "default.store")
@@ -26,7 +26,7 @@ final class AlmacenTests: XCTestCase {
         XCTAssertEqual(p.consentimientoFirmado, Data("trazo-ficticio".utf8))
         XCTAssertEqual(try contexto.fetchCount(FetchDescriptor<Estudio>()), 1)
         let cola = try contexto.fetch(FetchDescriptor<EventoPendiente>(sortBy: [SortDescriptor(\.creado)]))
-        XCTAssertEqual(cola.compactMap(Sincronizador.dto(de:)).map(\.tipo), ["alta", "visita", "estudio"])
+        XCTAssertEqual(cola.compactMap(\.dto).map(\.tipo), ["alta", "visita", "estudio"])
     }
 
     func testSiNoAbreLoDiceYNoTocaElArchivo() throws {

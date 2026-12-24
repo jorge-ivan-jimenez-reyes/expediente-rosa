@@ -23,7 +23,7 @@ Hilo (versión de Jorge): planear la visita en el panel → el teléfono se prep
 | 0:48–1:05 | Activar «Simular sin señal» (la mascota saca su nube) → Buscar → Escanear hoja → Ejemplo «Eulalia, marzo 2025» → Eulalia García Luna → «Es ella» | «En la sierra se va la señal y no pasa nada. La señora es Eulalia y trae su hoja de 2025. Rocío la escanea y la app la reconoce aunque venga escrita distinto. Rocío confirma; la app nunca une expedientes sola.» |
 | 1:05–1:18 | Expediente como Enfermería (candado) → rol Médico → BI-RADS 4 de 2025 → Agregar estudio → «Leer hoja» → «Hoja de hoy: Eulalia» → Guardar | «Rocío no ve resultados; el médico sí: un BI-RADS 4 de 2025 con una referencia que nunca se cerró. Le toma foto a la hoja de hoy, la app llena BI-RADS 4 y la referencia, y él revisa y guarda.» |
 | 1:18–1:33 | Jornada «pendientes» → apagar «Simular sin señal» → se sincroniza solo (mascota contenta) | «Vuelve la señal y la app sincroniza sola. Si se corta a la mitad, cada registro lleva una llave y Valkey no aplica dos veces el mismo. Eulalia entra sola a la lista de seguimiento.» |
-| 1:33–1:47 | Panel → Tablero → Patología → Asistente: «¿Qué pasó con Eulalia?» | «En la oficina, coordinación ve lo que trajo la brigada, el patólogo interpreta los papanicolaous, y el asistente, que también corre en esta Mac, resume el caso de Eulalia.» |
+| 1:33–1:47 | Panel → Tablero → Patología → Asistente: «¿Qué pasó con Eulalia?» | «En la oficina, coordinación ve lo que trajo la brigada, el patólogo interpreta los papanicolaous, y el asistente, que también corre en esta Mac, contesta con lo guardado de Eulalia.» |
 | 1:47–2:00 | Diapositiva «Lo que pidió EIRA» → cierre (mascota) | «Eso cubre lo que pidió EIRA: identificador estable, coincidencias que confirma una persona, captura sin señal, sincronización con conflictos, visitas aparte, roles y bitácora. El código es público, con licencia MIT.» |
 
 Unas 330 palabras: va justo. Si te pasas, corta primero la frase de privacidad (0:42) y luego la del asistente.
@@ -37,6 +37,6 @@ Unas 330 palabras: va justo. Si te pasas, corta primero la frase de privacidad (
 
 ## Plan B
 
-- Si Foundation Models no responde, la búsqueda muestra puntaje y razones igual; se omite la frase del modelo.
+- Si Foundation Models no responde, no cambia nada en la búsqueda ni en el historial: las razones salen del motor que compara y el resumen es una plantilla. Las hojas se leen con reglas.
 - Si el iPhone no llega a la API: simulador en la Mac + «Simular sin señal» en Jornada.
 - Si falla iOS: terminal con `curl` a `/api/buscar?nombre=Eulalia&apellidoPaterno=Garsia&apellidoMaterno=Luna&edad=67` y el panel web.

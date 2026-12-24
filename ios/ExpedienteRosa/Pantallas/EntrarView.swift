@@ -3,18 +3,18 @@ import SwiftUI
 /// Entrar con la cuenta de cada quien. La primera vez necesita señal; después la sesión dura
 /// 7 días y se renueva sola cada vez que el teléfono sincroniza.
 struct EntrarView: View {
-    /// Volver a entrar a media jornada: ya hay nombre de usuario y se puede cerrar sin entrar.
+    /// Volver a entrar a media jornada, con la app abierta debajo: solo la misma cuenta.
     var reentrar = false
     var alEntrar: () -> Void
 
     @Environment(Sincronizador.self) private var sync
-    @Environment(\.dismiss) private var cerrar
     @AppStorage("login") private var loginGuardado = ""
     @State private var usuario = ""
     @State private var contrasena = ""
     @State private var verContrasena = false
     @State private var entrando = false
     @State private var error: String?
+    @State private var otraCuenta = false
     @State private var fallos = 0
     @FocusState private var foco: Campo?
     private enum Campo { case usuario, contrasena }
@@ -33,7 +33,7 @@ struct EntrarView: View {
                     .padding(.top, Tema.Espacio.l)
 
                     if !sync.enLinea {
-                        Label(reentrar ? "Sin señal. Puedes seguir capturando y entrar cuando vuelva."
+                        Label(reentrar ? "Para entrar necesitas señal. Lo capturado no se pierde."
                                        : "Para entrar la primera vez necesitas señal. Hazlo antes de salir a la comunidad.",
                               systemImage: "wifi.slash")
                             .font(.nota).foregroundStyle(Tema.ambar)
@@ -46,6 +46,7 @@ struct EntrarView: View {
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .submitLabel(.next)
+                                .disabled(reentrar)
                                 .focused($foco, equals: .usuario)
                                 .onSubmit { foco = .contrasena }
                         }
@@ -69,7 +70,7 @@ struct EntrarView: View {
                         }
                     }
 
-                    if let error {
+                    if let error = error ?? sync.servidorAjeno.map({ ErrorSync.otroServidor($0) }).map({ "\($0.localizedDescription) \($0.queHacer)" }) {
                         Label(error, systemImage: "exclamationmark.circle.fill")
                             .font(.nota).foregroundStyle(Tema.rojo)
                             .transition(.opacity)
@@ -78,7 +79,12 @@ struct EntrarView: View {
                     BotonPrincipal(titulo: entrando ? "Entrando…" : "Entrar", icono: "arrow.right.circle") {
                         Task { await entrar() }
                     }
-                    .disabled(entrando || usuario.isEmpty || contrasena.isEmpty || !sync.enLinea)
+                    .disabled(entrando || sync.servidorAjeno != nil || usuario.isEmpty || contrasena.isEmpty || !sync.enLinea)
+
+                    if reentrar {
+                        Button("Entrar con otra cuenta") { otraCuenta = true }
+                            .frame(maxWidth: .infinity, minHeight: Tema.toque).tint(Tema.rosa)
+                    }
 
                     Text("¿No puedes entrar? Pídele a coordinación que te cambie la contraseña.")
                         .font(.nota).foregroundStyle(Tema.secundario)
@@ -89,10 +95,11 @@ struct EntrarView: View {
             }
             .background(Tema.fondo)
             .scrollDismissesKeyboard(.interactively)
-            .toolbar {
-                if reentrar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Ahora no") { cerrar() } }
-                }
+            .alert("¿Entrar con otra cuenta?", isPresented: $otraCuenta) {
+                Button("Cancelar", role: .cancel) {}
+                Button("Otra cuenta", role: .destructive) { sync.olvidarSesion(); loginGuardado = "" }
+            } message: {
+                Text("Se borra del teléfono lo que ya se mandó y lo que estaba a medio escribir. Lo que falta mandar se queda guardado.")
             }
             .sensoryFeedback(.error, trigger: fallos)
         }
@@ -119,15 +126,8 @@ struct EntrarView: View {
         error = nil; entrando = true
         defer { entrando = false }
         do {
-            let r = try await sync.api.entrar(usuario: usuario.trimmingCharacters(in: .whitespaces), contrasena: contrasena)
-            guard r.cuenta.rolApp != nil else {
-                await sync.api.salir()
-                throw ErrorSync.noEntro("Tu cuenta es de patología: entra desde el panel en la computadora.")
-            }
-            Sesion.guardar(token: r.token, cuenta: r.cuenta)
-            loginGuardado = r.cuenta.login
+            try await sync.entrar(usuario: usuario.trimmingCharacters(in: .whitespaces), contrasena: contrasena, reentrar: reentrar)
             contrasena = ""
-            sync.necesitaEntrar = false
             alEntrar()
             // Al entrar desde cero lo hace `Pestanas` cuando aparece.
             if reentrar { await sync.ponerAlDia() }
@@ -189,7 +189,7 @@ struct MenuCuenta: View {
         let token = api.token()
         api.token = { token }
         Task { [api] in await api.salir() }
-        Sesion.borrar()
+        sync.olvidarSesion()
         login = ""   // ContentView vuelve a Entrar y borra lo sincronizado
     }
 }

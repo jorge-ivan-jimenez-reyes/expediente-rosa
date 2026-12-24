@@ -1,8 +1,8 @@
 import SwiftUI
 import PhotosUI
 
-/// Hojas de papel de jornadas pasadas → expediente. Vision lee, Foundation Models
-/// ordena, la enfermera revisa. Nada sale del teléfono.
+/// Hojas de papel de jornadas pasadas → expediente. Vision lee, Foundation Models separa los datos de la
+/// paciente, las reglas sacan los estudios y la enfermera revisa. Nada sale del teléfono.
 struct EscanearView: View {
     var alConfirmar: (NuevaPaciente) -> Void
 
@@ -64,8 +64,16 @@ struct EscanearView: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cerrar") { cerrar() } } }
             .safeAreaInset(edge: .bottom) {
                 if let p = hoja?.paciente {
-                    BotonPrincipal(titulo: "Buscar paciente", icono: "magnifyingglass") { alConfirmar(p) }
-                        .padding(.horizontal, Tema.Espacio.l).padding(.bottom, Tema.Espacio.s)
+                    VStack(alignment: .leading, spacing: Tema.Espacio.s) {
+                        if let falta = hoja?.noSeGuarda {
+                            Label(falta, systemImage: "exclamationmark.triangle.fill")
+                                .font(.nota).foregroundStyle(Tema.ambar)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        BotonPrincipal(titulo: "Buscar paciente", icono: "magnifyingglass") { alConfirmar(p) }
+                    }
+                    .padding(.horizontal, Tema.Espacio.l).padding(.vertical, Tema.Espacio.s)
+                    .background(.bar)
                 }
             }
             .onChange(of: foto) { _, nueva in Task { await cargar(nueva) } }
@@ -99,10 +107,10 @@ struct EscanearView: View {
                 .buttonStyle(.glass)
                 #if DEBUG
                 Menu {
-                    // Primero las hojas reales de EIRA, llenadas con datos ficticios.
-                    Button("Eulalia, marzo 2025 (EIRA)") { usarEjemplo("eulalia-p1", "jpg") }
-                    Button("Revisión mamaria (EIRA)") { usarEjemplo("eira-mamaria-1", "jpg") }
-                    Button("Citología (EIRA)") { usarEjemplo("eira-citologia", "jpg") }
+                    // Primero formatos de papel reales, llenados con datos ficticios.
+                    Button("Eulalia, marzo 2025") { usarEjemplo("eulalia-p1", "jpg") }
+                    Button("Revisión mamaria") { usarEjemplo("formato-mamaria-1", "jpg") }
+                    Button("Citología") { usarEjemplo("formato-citologia", "jpg") }
                     ForEach(1...3, id: \.self) { i in
                         Button("Hoja \(i)") { usarEjemplo("hoja\(i)", "png") }
                     }
@@ -115,37 +123,57 @@ struct EscanearView: View {
             .tint(Tema.rosa)
             .font(.seccion)
             if !Inteligencia.disponible {
-                Text("Este teléfono no tiene IA: llena los datos a mano con el texto leído.")
+                Text("Este teléfono no tiene IA: en hojas de otro formato, llena los datos a mano con el texto leído.")
                     .font(.nota).foregroundStyle(Tema.secundario)
             }
         }
     }
 
     @ViewBuilder private func resultado(_ h: HojaLeida) -> some View {
-        if let p = h.paciente {
-            Tarjeta {
-                Label("Revisa lo leído", systemImage: "apple.intelligence")
-                    .font(.seccion)
-                    .labelStyle(EtiquetaIA())
+        Tarjeta {
+            Label("Revisa lo leído", systemImage: h.conModelo ? "apple.intelligence" : "doc.viewfinder")
+                .font(.seccion)
+                .labelStyle(EtiquetaIA())
+            if let p = h.paciente {
                 VStack(alignment: .leading, spacing: Tema.Espacio.s) {
-                    fila("Nombre", [p.nombre, p.apellidoPaterno, p.apellidoMaterno].compactMap { $0 }.joined(separator: " "))
+                    fila("Nombre", [p.nombre, p.apellidoPaterno, p.apellidoMaterno].compactMap { $0?.nilSiVacio }.joined(separator: " "))
                     fila("Nacimiento", p.nacimiento.flatMap(FechasIA.fecha).map { $0.formatted(.dateTime.day().month(.abbreviated).year()) }
-                         ?? p.edad.map { "\($0) años" } ?? "—")
-                    fila("Comunidad", p.comunidad.isEmpty ? "—" : p.comunidad)
+                         ?? p.edad.map { "\($0) años" } ?? "")
+                    fila("Comunidad", p.comunidad)
+                    if let m = p.municipio { fila("Municipio", m) }
                 }
-                if !h.estudios.isEmpty {
-                    Divider()
-                    ForEach(Array(h.estudios.enumerated()), id: \.offset) { _, e in
-                        HStack {
-                            Text(e.tipo.nombre).font(.cuerpo)
-                            Spacer()
-                            Chip(texto: e.resultado.nombre, icono: Tema.icono(e.resultado), color: Tema.color(e.resultado))
+            } else {
+                sinLeer("Paciente sin leer")
+            }
+            if !h.estudios.isEmpty {
+                Divider()
+                ForEach(Array(h.estudios.enumerated()), id: \.offset) { _, e in
+                    VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
+                        Text(e.tipo.nombre).font(.cuerpo)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: Tema.Espacio.s) { chips(e) }
+                            VStack(alignment: .leading, spacing: Tema.Espacio.xs) { chips(e) }
                         }
+                        Text("Dice: «\(e.renglon)»").font(.nota).foregroundStyle(Tema.secundario)
                     }
+                    .accessibilityElement(children: .combine)
                 }
             }
-            .transition(.opacity)
         }
+        .transition(.opacity)
+    }
+
+    @ViewBuilder private func chips(_ e: EstudioDeHoja) -> some View {
+        if let f = e.fecha { Text(f.formatted(.dateTime.day().month(.abbreviated).year())).font(.nota) } else { sinLeer("Fecha sin leer") }
+        if let r = e.resultado {
+            Chip(texto: r.nombre, icono: Tema.icono(r), color: Tema.color(r))
+        } else {
+            sinLeer("Resultado sin leer")
+        }
+    }
+
+    private func sinLeer(_ texto: String) -> some View {
+        Chip(texto: texto, icono: "exclamationmark.triangle.fill", color: Tema.ambar)
     }
 
     private func textoLeido(_ h: HojaLeida) -> some View {
@@ -167,12 +195,12 @@ struct EscanearView: View {
     private func fila(_ etiqueta: String, _ valor: String) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: Tema.Espacio.m) {
-                Text(etiqueta).font(.nota).foregroundStyle(Tema.secundario).frame(width: 96, alignment: .leading)
-                Text(valor).font(.cuerpo)
+                Text(etiqueta).font(.nota).foregroundStyle(Tema.secundario).fixedSize().frame(minWidth: 96, alignment: .leading)
+                if valor.isEmpty { sinLeer("Sin leer") } else { Text(valor).font(.cuerpo) }
             }
             VStack(alignment: .leading, spacing: Tema.Espacio.xs) {
                 Text(etiqueta).font(.nota).foregroundStyle(Tema.secundario)
-                Text(valor).font(.cuerpo)
+                if valor.isEmpty { sinLeer("Sin leer") } else { Text(valor).font(.cuerpo) }
             }
         }
     }
