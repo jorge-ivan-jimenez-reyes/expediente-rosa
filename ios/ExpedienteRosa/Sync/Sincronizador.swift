@@ -885,7 +885,9 @@ final class Sincronizador {
             let altas = try repo.altasEnCola()
             let esperan = Set(repo.cola(soloRechazados: true).filter { $0.motivo == "paciente-pendiente" }.compactMap(\.pacienteId))
             revisar = try contexto.fetch(FetchDescriptor<Paciente>())
-                .filter { ($0.porRevisar || $0.noEsta || esperan.contains($0.id)) && !altas.contains($0.id) }.map(\.id)
+                .filter { ($0.porRevisar || $0.noEsta || esperan.contains($0.id)) && !altas.contains($0.id) }
+                // Con poca señal no se llega a todas: primero las que tienen algo esperando y al final las que ya se sabe que no están.
+                .sorted { ($0.noEsta ? 2 : esperan.contains($0.id) ? 0 : 1) < ($1.noEsta ? 2 : esperan.contains($1.id) ? 0 : 1) }.map(\.id)
         } catch { fallaDecisiones = error.localizedDescription; return }
         for id in revisar {
             do {

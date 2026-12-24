@@ -28,14 +28,18 @@ extension Coincidencias {
     /// Si con lo escrito se puede volver a registrar, con su mismo id, a una paciente que el servidor perdió: no contradice
     /// nada de lo que había. Una homónima se quedaría con sus estudios. La regla está en SPEC.md, «Época».
     static func puedeSerElla(_ escrita: Paciente, guardada: Paciente) -> Bool {
-        func soloNombre(_ p: Paciente) -> DatosPaciente { DatosPaciente(nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno) }
-        let suya = soloNombre(guardada), dicha = soloNombre(escrita)
-        var volteada = dicha
-        if let materno = dicha.apellidoMaterno?.nilSiVacio { volteada.apellidoPaterno = materno; volteada.apellidoMaterno = dicha.apellidoPaterno }
-        guard [dicha, volteada].contains(where: { comparar($0, suya).puntaje >= 0.64 }) else { return false }
+        func suena(_ s: String?) -> String { normalizar(s ?? "").split(separator: " ").map { fonetica(String($0)) }.joined(separator: " ") }
+        let materno = suena(guardada.apellidoMaterno), paterno = suena(guardada.apellidoPaterno)
+        let otroMaterno = suena(escrita.apellidoMaterno), otroPaterno = suena(escrita.apellidoPaterno)
+        let seLlamaIgual = suena(guardada.nombre) == suena(escrita.nombre)
+            && ((paterno == otroPaterno && (materno.isEmpty || materno == otroMaterno)) || (paterno == otroMaterno && materno == otroPaterno))
+        guard seLlamaIgual else { return false }
         if let a = anio(DatosPaciente(escrita)), let b = anio(DatosPaciente(guardada)), abs(a - b) > 1 { return false }
-        if let a = escrita.nacimiento, let b = guardada.nacimiento, a != b { return false }
-        return [\Paciente.idExterno, \.entidadNacimiento].allSatisfy { guardada[keyPath: $0] == nil || escrita[keyPath: $0] == guardada[keyPath: $0] }
+        // Agregar lo que faltaba sí; cambiar o borrar lo que ya se sabía, no.
+        return [\Paciente.nacimiento, \.idExterno, \.entidadNacimiento].allSatisfy { campo in
+            guard let antes = guardada[keyPath: campo]?.limpio.nilSiVacio else { return true }
+            return antes.lowercased() == escrita[keyPath: campo]?.limpio.lowercased()
+        }
     }
 
     /// Candidatas con puntaje ≥ `umbral` (0.82 por omisión), de mayor a menor.

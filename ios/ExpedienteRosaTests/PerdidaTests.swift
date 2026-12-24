@@ -222,6 +222,49 @@ final class PerdidaTests: XCTestCase {
         XCTAssertEqual(servidor.base.pacientes[p.id]?["municipio"] as? String, "Tuxpan")
     }
 
+    // MARK: Décima ronda
+
+    /// La visita la bajó de otro teléfono y el servidor también la perdió: el estudio de hoy no puede colgar de ella.
+    func testElEstudioDeHoyNoCuelgaDeUnaVisitaQueElServidorPerdio() async throws {
+        let respaldo = servidor.base
+        let otro = try telefono("tel-otro"), s = try telefono("tel-este")
+        let suya = try otro.repositorio.alta(datos, firma: .demo, texto: .demo)
+        let vieja = try otro.repositorio.registrarVisita(suya).id
+        try await otro.sincronizar()
+        try await s.prepararJornada(comunidad: "Prueba")
+        try await s.sincronizar()
+        let p = try XCTUnwrap(s.repositorio.pacientes().first)
+        XCTAssertEqual(s.repositorio.visitas(de: p).map(\.id), [vieja])
+        servidor.restaurar(respaldo)
+        try await s.sincronizar()
+        try s.repositorio.alta(NuevaPaciente(p), firma: .demo, texto: .demo, deNuevo: p)
+        let e = try s.repositorio.agregarEstudio(NuevoEstudio(tipo: .mastografia), a: p)
+        XCTAssertNotEqual(e.visitaId, vieja)
+        try await s.sincronizar()
+        XCTAssertEqual(s.pendientes, 0)
+        XCTAssertNotNil(servidor.base.registros[try XCTUnwrap(e.visitaId)])
+    }
+
+    /// Con una señal que solo alcanza para una consulta, en cada vuelta se avanza: las que ya se sabe que no están van al final.
+    func testConPocaSenalSeAcabaDePreguntarPorTodas() async throws {
+        let s = try telefono("tel-este"), otro = try telefono("tel-otro")
+        for i in 1...4 { try otro.repositorio.alta(NuevaPaciente(nombre: "Ana \(i)", apellidoPaterno: "Ficticia", edad: 40, comunidad: "Prueba"), firma: .demo, texto: .demo) }
+        try await otro.sincronizar()
+        try await s.prepararJornada(comunidad: "Prueba")
+        try await s.sincronizar()
+        servidor.restaurar(.init())
+        for _ in 1...5 {
+            var quedan = 1
+            servidor.estorbo = { ruta, codigo, cuerpo in
+                guard ruta.hasPrefix("pacientes/") else { return (codigo, cuerpo) }
+                quedan -= 1
+                return quedan >= 0 ? (codigo, cuerpo) : (-1, "")
+            }
+            try await s.sincronizar()
+        }
+        XCTAssertEqual(s.repositorio.pacientes().map(\.noEsta), [true, true, true, true])
+    }
+
     // MARK: 6. No se borra
 
     func testLaFichaMarcadaSigueEnElTelefonoYDespuesDeCerrarLaApp() async throws {
