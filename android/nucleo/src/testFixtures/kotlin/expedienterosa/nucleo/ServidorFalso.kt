@@ -87,6 +87,7 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
         if (perderRespuesta(pedido)) return
         val bytes = cuerpo.toByteArray()
         x.responseHeaders.add("Content-Type", "application/json")
+        if (x.requestURI.path.startsWith("/api/pacientes")) x.responseHeaders.add("X-Epoca", epoca)
         x.sendResponseHeaders(codigo, if (bytes.isEmpty() || codigo == 304) -1 else bytes.size.toLong())
         if (bytes.isNotEmpty() && codigo != 304) x.responseBody.write(bytes)
     }

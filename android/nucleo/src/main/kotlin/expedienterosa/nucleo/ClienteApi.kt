@@ -17,7 +17,8 @@ interface Secretos {
 }
 
 /** Pacientes que bajaron. [ilegibles] son las que esta versión no pudo leer: la bajada no se da por completa. */
-data class Bajada(val pacientes: List<PacienteRemota>, val ilegibles: Int, val etag: String?)
+/** [pacientes] es `null` si nada cambió desde el ETag que se mandó. [epoca] dice de qué base es. */
+data class Bajada(val pacientes: List<PacienteRemota>?, val ilegibles: Int, val etag: String?, val epoca: String?)
 
 /**
  * Cliente HTTP de la API. Bloquea; se llama fuera del hilo principal. Lanza [Falla].
@@ -41,7 +42,7 @@ class ClienteApi(
     @Serializable private data class Versiones(val a: Int, val b: Int)
     @Serializable private data class Resolver(val a: String, val b: String, val decision: String, val versiones: Versiones)
 
-    private class Respuesta(val codigo: Int, val cuerpo: ByteArray, val etag: String?)
+    private class Respuesta(val codigo: Int, val cuerpo: ByteArray, val etag: String?, val epoca: String?)
 
     fun entrar(usuario: String, contrasena: String): Entrada {
         val r = pedir("POST", "/sesion", JsonContrato.encodeToString(Credenciales(usuario, contrasena)), sesion = false)
@@ -76,14 +77,13 @@ class ClienteApi(
         return leer(RespuestaSync.serializer(), r)
     }
 
-    /** `null` si nada cambió desde [etag]. */
-    fun pacientes(comunidad: String, etag: String?): Bajada? {
+    fun pacientes(comunidad: String, etag: String?): Bajada {
         val r = pedir("GET", "/pacientes?comunidad=${codificar(comunidad)}", etag = etag)
-        if (r.codigo == 304) return null
+        if (r.codigo == 304) return Bajada(null, 0, etag, r.epoca)
         // Una por una: una ficha con un dato que esta versión no entiende no deja sin las demás.
         val lista = leer(JsonArray.serializer(), r)
         val leidas = lista.mapNotNull { runCatching { JsonContrato.decodeFromJsonElement(PacienteRemota.serializer(), it) }.getOrNull() }
-        return Bajada(leidas, lista.size - leidas.size, r.etag)
+        return Bajada(leidas, lista.size - leidas.size, r.etag, r.epoca)
     }
 
     fun paciente(id: String): PacienteRemota = leer(PacienteRemota.serializer(), pedir("GET", "/pacientes/${codificar(id)}"))
@@ -163,7 +163,7 @@ class ClienteApi(
                 if (metodo == "POST" && ruta == "/sesion" && codigo == 200) recordarAparato(c)
                 if (codigo == 401 && sesion && token != null) alVencer(token)
                 val datos = (if (codigo >= 400) c.errorStream else c.inputStream)?.use { it.readBytes() } ?: ByteArray(0)
-                return Respuesta(codigo, datos, c.getHeaderField("ETag"))
+                return Respuesta(codigo, datos, c.getHeaderField("ETag"), c.getHeaderField("X-Epoca"))
             } finally {
                 c.disconnect()
             }

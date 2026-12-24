@@ -50,8 +50,6 @@ class Sincronizador(
         val limpia = comunidad.trim()
         if (limpia.isEmpty()) throw DatoInvalido("Escribe la comunidad.")
         val token = token()
-        // Sin saber de qué base es lo que se baja, después no se nota que la restauraron.
-        if (almacen.ajuste(Ajuste.EPOCA) == null) bajarDecisiones(token)
         val cuantas = bajarComunidad(limpia, token)
         almacen.ponerAjuste(Ajuste.COMUNIDAD, limpia)
         cuantas
@@ -191,8 +189,10 @@ class Sincronizador(
         val llave = Ajuste.PREPARADA + claveComunidad(comunidad)
         val anterior = almacen.leer<Preparacion>(llave)
         val bajada = api.pacientes(comunidad, anterior?.etag)
+        // Es de otra base: el ETag de antes se olvidó y se pide completa.
+        if (guardar(token) { almacen.registrarEpoca(bajada.epoca) }) return bajarComunidad(comunidad, token)
         return guardar(token) {
-            val nueva = if (bajada == null) {
+            val nueva = if (bajada.pacientes == null) {
                 checkNotNull(anterior).copy(cuando = reloj.millis())
             } else {
                 val entera = importar(bajada.pacientes) && bajada.ilegibles == 0

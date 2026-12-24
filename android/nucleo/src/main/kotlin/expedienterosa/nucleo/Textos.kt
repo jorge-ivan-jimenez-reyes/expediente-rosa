@@ -2,6 +2,7 @@ package expedienterosa.nucleo
 
 import java.text.Normalizer
 import java.time.Clock
+import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -24,6 +25,10 @@ fun diaDe(texto: String?, zona: ZoneId): LocalDate? {
     return runCatching { LocalDate.parse(texto) }.getOrNull()
         ?: runCatching { OffsetDateTime.parse(texto).atZoneSameInstant(zona).toLocalDate() }.getOrNull()
 }
+
+/** Para ordenar. Una fecha sin hora cuenta como el inicio de ese día. */
+fun instanteDe(texto: String?, zona: ZoneId): Instant? =
+    runCatching { OffsetDateTime.parse(texto).toInstant() }.getOrNull() ?: diaDe(texto, zona)?.atStartOfDay(zona)?.toInstant()
 
 /**
  * Por qué un registro no se mandó y qué hacer, con las palabras de quien captura. [deOtra] es quien

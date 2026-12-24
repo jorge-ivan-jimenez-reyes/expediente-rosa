@@ -213,10 +213,33 @@ class SincronizadorTest {
         val restaurar = servidor.respaldo()
         val vieja = otro.captura.visita(f.id).id
         otro.sync.ponerAlDia()
+        servidor.enVezDe = { if (it.ruta.startsWith("/decisiones")) 503 to "{}" else null } // solo alcanzó la señal para la lista
         enfermera.sync.prepararComunidad("Comunidad Ficticia")
+        servidor.enVezDe = { null }
         restaurar()
         enfermera.sync.ponerAlDia()
         assertNotEquals(vieja, enfermera.captura.visita(f.id).id)
+    }
+
+    @Test fun `preparar la comunidad ya nota que la base es otra`() {
+        val otro = Telefono("medico")
+        val f = otro.alta()
+        otro.sync.ponerAlDia()
+        val restaurar = servidor.respaldo()
+        val vieja = otro.captura.visita(f.id).id
+        otro.sync.ponerAlDia()
+        enfermera.sync.prepararComunidad("Comunidad Ficticia")
+        enfermera.sync.ponerAlDia()
+        restaurar()
+        enfermera.sync.prepararComunidad("Comunidad Ficticia")
+        assertNotEquals(vieja, enfermera.captura.visita(f.id).id)
+    }
+
+    @Test fun `una visita con fecha sin hora no impide guardar el estudio`() {
+        val f = enfermera.alta()
+        val conHora = enfermera.captura.visita(f.id)
+        enfermera.almacen.guardar(conHora.copy(id = "00000000-0000-4000-8000-000000000001", fecha = "2026-12-23"))
+        assertEquals(conHora.id, enfermera.captura.visita(f.id).id)
     }
 
     @Test fun `con dos visitas el mismo día, el estudio va con la más reciente`() {

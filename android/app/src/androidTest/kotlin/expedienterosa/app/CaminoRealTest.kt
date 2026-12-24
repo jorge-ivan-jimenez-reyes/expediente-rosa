@@ -93,7 +93,7 @@ class CaminoRealTest {
         }
         val api = ClienteApi(BuildConfig.API_URL, secretos, permitirHttp = BuildConfig.PERMITE_HTTP)
         secretos.guardar(ClienteApi.TOKEN, api.entrar(datos.getString("usuario")!!, datos.getString("contrasena")!!).token)
-        val suyas = api.pacientes("Comunidad Ficticia", null)!!.pacientes.filter { it.apellidoPaterno == marca }
+        val suyas = api.pacientes("Comunidad Ficticia", null).pacientes!!.filter { it.apellidoPaterno == marca }
         assertEquals(1, suyas.size)
         assertEquals(1, suyas.single().visitas.size)
         assertTrue("falta la firma en el servidor", suyas.single().firmaGuardada)
