@@ -50,6 +50,17 @@ it('si nada cambió, la bajada de la comunidad no manda las fichas otra vez', as
   expect(await tres.json()).toHaveLength(3);
 });
 
+// Una lista bajada antes de restaurar un respaldo no se distingue de una de después: la respuesta lo tiene que decir, también si nada cambió.
+it('la lista y la ficha dicen de qué base son', async () => {
+  const { epoca } = await (await app.request('/api/decisiones')).json(), lista = await app.request('/api/pacientes?comunidad=Tuxpan');
+  expect(epoca).toBeTruthy();
+  expect(lista.headers.get('x-epoca')).toBe(epoca);
+  const igual = await app.request('/api/pacientes?comunidad=Tuxpan', { headers: { 'if-none-match': lista.headers.get('etag')! } });
+  expect([igual.status, igual.headers.get('x-epoca'), igual.headers.get('cache-control')]).toEqual([304, epoca, 'no-store']);
+  const [{ id }] = await lista.json();
+  expect((await app.request(`/api/pacientes/${id}`)).headers.get('x-epoca')).toBe(epoca);
+});
+
 it('sin sesión no hay 304: no confirma que la copia de alguien sigue vigente', async () => {
   const etag = (await app.request('/api/pacientes?comunidad=Tuxpan')).headers.get('etag')!;
   expect((await raiz.request('/api/pacientes?comunidad=Tuxpan', { headers: { 'if-none-match': etag } })).status).toBe(401);

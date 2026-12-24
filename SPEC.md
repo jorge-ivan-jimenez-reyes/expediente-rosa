@@ -113,13 +113,13 @@ Al unir, cada estudio, visita y consentimiento que se mueve guarda `fichaOrigina
 
 ### Época
 
-`epoca` identifica a la base. Nace al azar y cambia al restaurar un respaldo. Viene en `POST /sync` con `protocolo: 1` y en `GET /decisiones`. Un respaldo restaurado no tiene lo que llegó después de hacerse, así que:
+`epoca` identifica a la base. Nace al azar y cambia al restaurar un respaldo. Viene en `POST /sync` con `protocolo: 1`, en `GET /decisiones` y en la cabecera `X-Epoca` de `GET /pacientes` y `GET /pacientes/:id`, también en un 304. Un respaldo restaurado no tiene lo que llegó después de hacerse, así que:
 
 - El teléfono conserva 7 días los eventos ya confirmados.
 - El teléfono manda en `POST /sync` la `epoca` que conoce. Si la base ya es otra, contesta 409 `{ error, epoca }` y no aplica ningún evento. Es opcional: sin ella se aplica todo, como en un teléfono nuevo.
 - Si `epoca` cambia, vuelve a poner esos eventos en la cola, antes de lo que falta por mandar y en el orden en que se capturaron, olvida su cursor y sus `ETag`, y baja todo de nuevo. El servidor contesta `repetido` a lo que sí tenía.
 - Mientras quede algo en la cola no borra ninguna ficha porque el servidor no la conozca.
-- Aprende la `epoca` antes de su primera descarga: si no, después no nota que lo que bajó era de otra base. Lo que falta en una lista solo se borra si se sabe que es de la base de siempre.
+- Antes de guardar una lista compara su `X-Epoca`. Si es otra, hace lo de arriba y la vuelve a pedir: así lo que falta en una lista nunca se borra por venir de otra base.
 - Lo que bajó de otro teléfono queda en duda hasta que vuelva a bajar: a una visita así no se le cuelga un estudio nuevo.
 - Al salir de la cuenta los confirmados se borran con lo demás.
 - A una paciente que dio de alta otro teléfono y el servidor perdió, se le puede volver a registrar con su mismo `id` y `folio` y una firma nueva; lo que esperaba en la cola entra con esa alta. Solo si lo escrito no contradice ni borra lo que había: nombre y apellidos suenan igual (la misma normalización y fonética que las coincidencias, palabra por palabra, también con los apellidos volteados), el año de nacimiento no cambia por más de uno, la fecha es la misma, y siguen iguales el `idExterno` y la entidad, sin contar mayúsculas. Agregar lo que faltaba sí se puede. Lo que la organización ya no pregunta se queda como estaba. Si no, no se guarda: una homónima se quedaría con los estudios de otra. Un dato que estaba mal se corrige después. Casos: `contrato/casos-volver-a-registrar.json`.
