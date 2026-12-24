@@ -28,9 +28,14 @@ data class EventoGuardado(
     val conflictoId: String? = null,
     val motivo: String? = null,
     val reintentable: Boolean = false,
+    /** Login de quien lo capturó. */
+    val cuenta: String? = null,
+    /** Salió hacia el servidor y no se sabe que lo haya rechazado: ya no se cambia, o se perdería su respuesta. */
+    val enviado: Boolean = false,
 )
 
 /** Una paciente en el teléfono. */
+@Serializable
 data class Ficha(
     val paciente: Paciente,
     /** La última del servidor que se conoce: las correcciones viajan con ella. */
@@ -43,14 +48,46 @@ data class Ficha(
 
 /** Cuándo se bajó una comunidad. Sin [etag] hay que volver a bajarla. */
 @Serializable
-data class Preparacion(val comunidad: String, val pacientes: Int, val cuando: Long, val etag: String? = null)
+data class Preparacion(
+    val comunidad: String,
+    val pacientes: Int,
+    val cuando: Long,
+    val etag: String? = null,
+    /** Las que mandó el servidor y esta versión no pudo leer: no están en el teléfono. */
+    val faltan: Int = 0,
+)
 
 /** Llaves de [Almacen.ajuste]. */
 object Ajuste {
     const val EPOCA = "epoca"
+    /** Cuántos eventos van por envío, si el último se cortó por tiempo. */
+    const val TAMANO_LOTE = "tamano-lote"
     const val CURSOR = "cursor-decisiones"
     /** Fichas que hay que pedir una por una: la que quedó de una unión o la que tuvo un conflicto. */
     const val POR_PEDIR = "por-pedir"
+    /** Estudios y visitas que bajaron antes de que el servidor restaurara un respaldo y no han vuelto a bajar. */
+    const val POR_CONCILIAR = "por-conciliar"
+    /** Fichas que bajaron antes de que el servidor restaurara un respaldo y no ha vuelto a mandar. */
+    const val FICHAS_POR_CONCILIAR = "fichas-por-conciliar"
+    /** De esas, las que el servidor dijo que no tiene: no se les captura nada nuevo. */
+    const val NO_ESTAN = "no-estan"
+    /** Papanicolaous con lectura que se subieron con una cuenta de enfermería: el servidor los dejó pendientes. */
+    const val POR_CONFIRMAR = "por-confirmar"
+    /** De esos, los que a esta cuenta le falta leer: la que capturó y la que subió. Le sigue el login. */
+    const val AVISAR = "avisar:"
+    /** De qué paciente es cada uno de los por confirmar. Solo ids: el nombre se baja con los permisos de quien abre el aviso. */
+    const val PACIENTE_POR_CONFIRMAR = "paciente-por-confirmar"
+    /**
+     * De esos, los que se sabe de quién son por una unión del servidor. Si restauran un respaldo se olvida de quién eran,
+     * y mientras no se vuelva a saber, la pantalla dice que se está comprobando.
+     */
+    const val AVISOS_REDIRIGIDOS = "avisos-redirigidos"
+    /** Los que apuntó una versión que no decía a quién avisar: le salen a cada cuenta hasta que los lea. */
+    const val AVISOS_HEREDADOS = "avisos-heredados"
+    /** De esos, los que ya leyó una cuenta. Le sigue el login. */
+    const val AVISOS_LEIDOS = "avisos-leidos:"
+    /** Quién usa el teléfono. No es secreto: el token va aparte, cifrado. */
+    const val CUENTA = "cuenta"
     const val ORGANIZACION = "organizacion"
     /** En base64, para mostrarlo sin señal. */
     const val LOGO = "logo"
@@ -62,6 +99,8 @@ object Ajuste {
     const val DISPOSITIVO = "dispositivo"
     /** Alguien salió y falta borrar lo que ya está en el servidor. */
     const val POR_BORRAR = "por-borrar"
+    /** El servidor ya no aceptó la sesión: los resultados no se ven hasta volver a entrar. */
+    const val VENCIDA = "sesion-vencida"
 }
 
 /**
@@ -79,7 +118,7 @@ interface Almacen {
     /** `PENDIENTE`, del más viejo al más nuevo, después de ese lugar de la cola. */
     fun porMandar(maximo: Int, despuesDe: Long): List<EventoGuardado>
     fun eventos(vararg estados: EstadoEvento): List<EventoGuardado>
-    /** Actualiza estado, motivo, conflicto y fecha; el JSON no se toca. Si ya no está, no hace nada. */
+    /** Actualiza estado, motivo, conflicto, fecha y si ya salió; el JSON no se toca. Si ya no está, no hace nada. */
     fun marcar(evento: EventoGuardado)
     fun reencolarConfirmados()
     fun borrarConfirmados(antesDe: Long)
@@ -90,6 +129,8 @@ interface Almacen {
     fun olvidarUniones()
     fun guardar(estudio: EstudioLocal)
     fun guardar(visita: Visita)
+    fun estudios(): List<EstudioLocal>
+    fun visitas(): List<Visita>
     fun visitas(pacientes: Collection<String>): List<Visita>
     /** Quita fichas, estudios y visitas que no estén en estas listas, y los eventos confirmados. */
     fun conservarSolo(fichas: Set<String>, registros: Set<String>)
@@ -105,9 +146,40 @@ inline fun <reified T> Almacen.leer(llave: String): T? =
 
 inline fun <reified T> Almacen.escribir(llave: String, valor: T) = ponerAjuste(llave, JsonContrato.encodeToString(valor))
 
+internal fun Almacen.conjunto(llave: String): Set<String> = leer<Set<String>>(llave).orEmpty()
+
+internal fun Almacen.agregarA(llave: String, ids: Collection<String>) = escribir(llave, conjunto(llave) + ids)
+
+internal fun Almacen.quitarDe(llave: String, ids: Set<String>) {
+    val hay = conjunto(llave)
+    if (hay.any { it in ids }) escribir(llave, hay - ids)
+}
+
+/** Una sola vez, al abrir: aparta los avisos que no dicen de quién son. Si el estudio sigue aquí, se sabe de qué paciente es. */
+fun Almacen.heredarAvisos() = enTransaccion {
+    if (ajuste(Ajuste.AVISOS_HEREDADOS) != null) return@enTransaccion
+    val conDuenia = ajustes(Ajuste.AVISAR).keys.flatMapTo(mutableSetOf()) { conjunto(it) }
+    val heredados = conjunto(Ajuste.POR_CONFIRMAR) - conDuenia
+    escribir(Ajuste.AVISOS_HEREDADOS, heredados)
+    val porConfirmar = conjunto(Ajuste.POR_CONFIRMAR)
+    val deEstudio = estudios().filter { it.id in porConfirmar }.associate { it.id to it.pacienteId }
+    apuntarPacientes(deEstudio)
+    agregarA(Ajuste.AVISOS_REDIRIGIDOS, deEstudio.keys) // pudo bajar ya unida a otra: no se sabe
+}
+
+/** La cuenta [login] ya leyó que [estudios] están por confirmar. */
+fun Almacen.enterado(login: String, estudios: Set<String>) = enTransaccion {
+    // La pantalla ya no ofrece quitar los que se están comprobando, pero pudo cambiar la base mientras se tocaba el botón.
+    val seSabe = estudios - (conjunto(Ajuste.AVISOS_REDIRIGIDOS) - leer<Map<String, String>>(Ajuste.PACIENTE_POR_CONFIRMAR).orEmpty().keys)
+    quitarDe(Ajuste.AVISAR + login, seSabe)
+    agregarA(Ajuste.AVISOS_LEIDOS + login, conjunto(Ajuste.AVISOS_HEREDADOS) intersect seSabe)
+}
+
+internal fun Almacen.apuntarPacientes(deEstudio: Map<String, String>) =
+    escribir(Ajuste.PACIENTE_POR_CONFIRMAR, leer<Map<String, String>>(Ajuste.PACIENTE_POR_CONFIRMAR).orEmpty() + deEstudio)
+
 /** Agrega fichas por pedir una por una. */
-internal fun Almacen.pedirDespues(id: String) =
-    escribir(Ajuste.POR_PEDIR, (leer<Set<String>>(Ajuste.POR_PEDIR) ?: emptySet()) + id)
+internal fun Almacen.pedirDespues(id: String) = agregarA(Ajuste.POR_PEDIR, listOf(id))
 
 /** A qué ficha viva lleva cada una, siguiendo las uniones. */
 object Uniones {

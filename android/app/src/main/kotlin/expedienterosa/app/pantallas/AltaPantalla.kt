@@ -65,9 +65,12 @@ import expedienterosa.nucleo.Ficha
 import expedienterosa.nucleo.Firma
 import expedienterosa.nucleo.NuevaPaciente
 import expedienterosa.nucleo.Organizacion
+import expedienterosa.nucleo.TextoConsentimiento
 import expedienterosa.nucleo.hoy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -81,7 +84,10 @@ data class BorradorAlta(
     val trazos: List<List<List<Float>>> = emptyList(),
     /** Con qué texto firmó: si cambia, la firma ya no vale. */
     val huella: String? = null,
+    val version: String? = null,
 ) {
+    fun firmoCon(texto: TextoConsentimiento?) = huella == texto?.huella && version == texto?.version
+
     fun firma() = Firma.de(metodo, trazos.map { t -> t.map { (x, y) -> x to y } })
 }
 
@@ -95,11 +101,44 @@ class AltaModelo(private val telefono: Telefono, guardado: SavedStateHandle, ini
     val borrador get() = escrito.valor
     private val _estado = MutableStateFlow(EstadoGuardar<Ficha>())
     val estado: StateFlow<EstadoGuardar<Ficha>> = _estado
+    /** La que el servidor perdió y se vuelve a registrar. */
+    val deNuevo = inicial.deNuevo
 
-    fun escribir(datos: NuevaPaciente) = escrito.poner(borrador.copy(datos = datos))
-    fun trazo(puntos: List<List<Float>>, metodo: String, organizacion: Organizacion) =
-        escrito.poner(borrador.copy(trazos = borrador.trazos + listOf(puntos), metodo = metodo, huella = organizacion.consentimiento?.huella))
-    fun borrarFirma() = escrito.poner(borrador.copy(trazos = emptyList(), huella = null))
+    init {
+        if (deNuevo != null && borrador == BorradorAlta()) viewModelScope.launch {
+            telefono.fichas.first().todas.firstOrNull { it.id == deNuevo }?.let { escrito.poner(BorradorAlta(it.paciente.formulario(telefono))) }
+        }
+    }
+
+    fun escribir(datos: NuevaPaciente) {
+        val antes = borrador.datos
+        escrito.poner(borrador.copy(datos = datos))
+        if (!datos.esLaMismaQue(antes)) volverAFirmar("Cambiaron los datos de la paciente: tiene que volver a firmar.")
+    }
+
+    fun trazo(puntos: List<List<Float>>, metodo: String, organizacion: Organizacion) {
+        val texto = organizacion.consentimiento
+        if (revisarTexto(texto)) return
+        // Lo que no cabe en el contrato no se dibuja: lo guardado tiene que ser la firma que la paciente vio.
+        if (borrador.trazos.size >= Firma.MAXIMO_TRAZOS) return avisar("La firma tiene demasiados trazos. Bórrala y vuelve a firmar.")
+        escrito.poner(borrador.copy(trazos = borrador.trazos + listOf(puntos), metodo = metodo, huella = texto?.huella, version = texto?.version))
+        avisar(null)
+    }
+
+    fun borrarFirma() = escrito.poner(borrador.copy(trazos = emptyList(), huella = null, version = null))
+
+    /** Una firma tomada con otro texto se borra entera. Devuelve si pasó. */
+    fun revisarTexto(texto: TextoConsentimiento?): Boolean =
+        !borrador.firmoCon(texto) && volverAFirmar("El texto de consentimiento cambió. Léelo otra vez y vuelve a firmar.")
+
+    private fun volverAFirmar(porQue: String): Boolean {
+        if (borrador.trazos.isEmpty()) return false
+        borrarFirma()
+        avisar(porQue)
+        return true
+    }
+
+    private fun avisar(texto: String?) = _estado.update { if (it.guardando || it.listo != null) it else EstadoGuardar(error = texto) }
 
     fun faltan(b: BorradorAlta, organizacion: Organizacion): List<String> =
         b.datos.faltan(organizacion, telefono.reloj.hoy()) + listOfNotNull("firma".takeIf { !b.firma().sirve })
@@ -108,14 +147,10 @@ class AltaModelo(private val telefono: Telefono, guardado: SavedStateHandle, ini
         if (_estado.value.guardando || _estado.value.listo != null) return
         val b = borrador
         if (faltan(b, organizacion).isNotEmpty()) return
-        if (b.huella != organizacion.consentimiento?.huella) {
-            borrarFirma()
-            _estado.value = EstadoGuardar(error = "El texto de consentimiento cambió. Léelo otra vez y vuelve a firmar.")
-            return
-        }
+        if (revisarTexto(organizacion.consentimiento)) return
         _estado.value = EstadoGuardar(guardando = true)
         viewModelScope.launch {
-            _estado.value = intentar { telefono.capturar { alta(b.datos, organizacion, b.firma()) } }
+            _estado.value = intentar { telefono.capturar { alta(b.datos, organizacion, b.firma(), deNuevo) } }
         }
     }
 }
@@ -153,7 +188,7 @@ fun AltaPantalla(modelo: AltaModelo, contexto: Contexto, atras: () -> Unit, guar
     val foco = LocalFocusManager.current
     Scaffold(
         containerColor = rosa.fondo,
-        topBar = { BarraDetalle("Nueva paciente", salir) },
+        topBar = { BarraDetalle(if (modelo.deNuevo == null) "Nueva paciente" else "Volver a registrar", salir) },
         bottomBar = {
             if (organizacion?.consentimiento != null) AccionAbajo {
                 estado.error?.let { Aviso(it) }
@@ -176,17 +211,22 @@ fun AltaPantalla(modelo: AltaModelo, contexto: Contexto, atras: () -> Unit, guar
                     Text("Este teléfono todavía no tiene el texto que la paciente firma. Conéctate y toca «Sincronizar» en Jornada.", style = Letra.cuerpo)
                 }
             } else {
+                if (modelo.deNuevo != null) Aviso("Confirma con ella que estos son sus datos y pídele que firme otra vez.", rosa.ambar, R.drawable.ic_pendiente)
                 Tarjeta(Modifier.widthIn(max = ANCHO)) { DatosAlta(b.datos, organizacion, modelo::escribir) }
-                Tarjeta(Modifier.widthIn(max = ANCHO)) {
-                    val texto = organizacion.consentimiento!!
-                    Seccion(texto.titulo)
-                    if (texto.ficticio) Aviso("Texto de prueba: no sirve como consentimiento real.", rosa.ambar)
-                    for (p in texto.parrafos) Text(p, style = Letra.cuerpo)
-                    CuadroFirma(b, { puntos, metodo -> modelo.trazo(puntos, metodo, organizacion) }, modelo::borrarFirma)
-                }
+                Consentir(modelo, organizacion, organizacion.consentimiento!!)
             }
         }
     }
+}
+
+/** El texto y el recuadro para firmar. También sale al corregir un alta que nunca entró. */
+@Composable
+fun Consentir(modelo: AltaModelo, organizacion: Organizacion, texto: TextoConsentimiento) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
+    Seccion(texto.titulo)
+    if (texto.ficticio) Aviso("Texto de prueba: no sirve como consentimiento real.", rosa.ambar)
+    for (p in texto.parrafos) Text(p, style = Letra.cuerpo)
+    LaunchedEffect(texto) { modelo.revisarTexto(texto) }
+    CuadroFirma(modelo.borrador, texto, { puntos, metodo -> modelo.trazo(puntos, metodo, organizacion) }, modelo::borrarFirma)
 }
 
 @Composable
@@ -217,7 +257,7 @@ fun CampoConfigurable(titulo: String, uso: expedienterosa.nucleo.Campo, valor: S
 }
 
 @Composable
-private fun CuadroFirma(b: BorradorAlta, trazo: (List<List<Float>>, String) -> Unit, borrar: () -> Unit) {
+private fun CuadroFirma(b: BorradorAlta, texto: TextoConsentimiento, trazo: (List<List<Float>>, String) -> Unit, borrar: () -> Unit) {
     val tinta = rosa.texto
     val forma = RoundedCornerShape(12.dp)
     var vivo by remember { mutableStateOf<List<List<Float>>>(emptyList()) }
@@ -229,7 +269,9 @@ private fun CuadroFirma(b: BorradorAlta, trazo: (List<List<Float>>, String) -> U
             .semantics { contentDescription = if (b.firma().sirve) "Firma capturada" else "Espacio para la firma de la paciente" },
     ) {
         Canvas(
-            Modifier.fillMaxSize().pointerInput(Unit) {
+            // Si el texto cambia a medio trazo, ese trazo se tira.
+            Modifier.fillMaxSize().pointerInput(texto) {
+                vivo = emptyList()
                 // Los dos ejes con la misma escala, como pide el contrato: así la firma no se estira al verla en otro lado.
                 val lado = maxOf(size.width, size.height).toFloat()
                 fun punto(o: Offset) = listOf(o.x.coerceIn(0f, size.width.toFloat()) / lado, o.y.coerceIn(0f, size.height.toFloat()) / lado)

@@ -34,6 +34,8 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
     val url get() = "http://127.0.0.1:${http.address.port}/api"
 
     var epoca = "epoca-1"
+    /** Contesta 409 si el teléfono manda otra época. Uno viejo ignora el campo. */
+    var revisaEpoca = true
     var pacientes = linkedMapOf<String, JsonObject>()
     var registros = linkedMapOf<String, JsonObject>()
     private var llaves = mutableMapOf<String, Guardado>()
@@ -85,6 +87,7 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
         if (perderRespuesta(pedido)) return
         val bytes = cuerpo.toByteArray()
         x.responseHeaders.add("Content-Type", "application/json")
+        if (x.requestURI.path.startsWith("/api/pacientes")) x.responseHeaders.add("X-Epoca", epoca)
         x.sendResponseHeaders(codigo, if (bytes.isEmpty() || codigo == 304) -1 else bytes.size.toLong())
         if (bytes.isNotEmpty() && codigo != 304) x.responseBody.write(bytes)
     }
@@ -100,7 +103,7 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
         fun coordinacion() = cuenta.rol == "coordinacion"
         return when {
             ruta == "/sesion" -> 200 to """{"ok":true}""".also { sesiones.remove(token) }
-            ruta == "/sync" -> sincronizar(p.texto)
+            ruta == "/sync" -> sincronizar(p.texto, cuenta)
             ruta == "/pacientes" -> {
                 val clave = claveComunidad(consulta["comunidad"].orEmpty())
                 val lista = JsonArray(pacientes.values.filter { "fusionadaEn" !in it && claveComunidad(it.texto("comunidad")!!) == clave }.map { completa(it, cuenta) }).toString()
@@ -146,6 +149,10 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
 
     fun resolver(o: JsonObject): Pair<Int, String> {
         val a = o.texto("a")!!; val b = o.texto("b")!!; val unir = o.texto("decision") == "unir"
+        val vistas = o["versiones"]?.jsonObject
+        if (vistas != null && listOf("a" to a, "b" to b).any { (cual, id) -> vistas[cual]!!.jsonPrimitive.int != pacientes[id]!!["version"]!!.jsonPrimitive.int }) {
+            return 409 to """{"error":"Una de las dos fichas cambió desde que la viste. Revísalas otra vez."}"""
+        }
         if (pacientes[a]?.contains("fusionadaEn") == true || pacientes[b]?.contains("fusionadaEn") == true) return 409 to """{"error":"Una de las dos fichas ya se había unido."}"""
         decidir(if (unir) "unir" else "separar", a, b)
         pares.removeAll { setOf(it.a?.id, it.b?.id) == setOf(a, b) }
@@ -174,10 +181,21 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
         )
     }
 
-    private fun sincronizar(texto: String): Pair<Int, String> {
+    private fun sincronizar(texto: String, cuenta: Cuenta): Pair<Int, String> {
         val peticion = runCatching { JsonContrato.parseToJsonElement(texto).jsonObject }.getOrNull() ?: return 400 to """{"error":"no es JSON"}"""
         if (peticion["protocolo"]?.jsonPrimitive?.intOrNull != PROTOCOLO) return 426 to """{"error":"Actualiza","minimo":1,"maximo":1}"""
-        val resultados = peticion["eventos"]!!.jsonArray.map { aplicar(it.jsonObject) }
+        if (revisaEpoca && peticion.texto("epoca").let { it != null && it != epoca }) return 409 to """{"error":"La base es otra.","epoca":"$epoca"}"""
+        val resultados = peticion["eventos"]!!.jsonArray.map { it.jsonObject }.map { evento ->
+            val r = aplicar(evento)
+            // Lo que enfermería afirma de un papanicolaou queda por confirmar.
+            val e = evento["estudio"]?.jsonObject?.takeIf { it.texto("tipo") == "papanicolaou" && cuenta.rol == "enfermeria" }
+            val afirma = e != null && (e.texto("resultado") ?: "pendiente") != "pendiente"
+            // Como dice el SPEC: entra pendiente y en laboratorio, y lo que afirmaba queda aparte.
+            if (afirma && r.texto("estado") == "aplicado") registros.computeIfPresent(e!!.texto("id")!!) { _, g ->
+                JsonObject(g - setOf("clasificacion", "conducta", "nota") + mapOf("resultado" to JsonPrimitive("pendiente"), "etapa" to JsonPrimitive("en-laboratorio")))
+            }
+            if (afirma && r.texto("estado") in setOf("aplicado", "repetido")) JsonObject(r + ("porConfirmar" to JsonPrimitive(true))) else r
+        }
         return 200 to buildJsonObject {
             put("protocolo", 1); put("epoca", epoca)
             put("resultados", JsonArray(resultados)); put("posiblesDuplicados", buildJsonArray { })
@@ -210,8 +228,10 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
             while (true) viva = pacientes[viva]?.texto("fusionadaEn") ?: break
             val redirigido = if (viva == nombrada) emptyArray() else arrayOf<Pair<String, JsonElement>>("redirigidoA" to JsonPrimitive(viva))
             if (tipo == "actualizacion") {
-                val version = pacientes[nombrada]!!["version"]!!.jsonPrimitive.int
-                if (dato["versionBase"]!!.jsonPrimitive.int != version) conflicto() else {
+                val hoy = pacientes[nombrada]!!
+                // Tras restaurar un respaldo, la misma versión puede ser otra historia: manda lo que se tenía a la vista.
+                val cambioDesdeQueSeVio = dato["visto"]?.jsonObject?.let { visto -> (dato["campos"]!!.jsonObject.keys - "edadEn").any { hoy.loQueDice(it) != visto.loQueDice(it) } } == true
+                if (dato["versionBase"]!!.jsonPrimitive.int != hoy["version"]!!.jsonPrimitive.int || cambioDesdeQueSeVio) conflicto() else {
                     for (id in setOf(nombrada, viva)) pacientes[id] = JsonObject(pacientes[id]!! + dato["campos"]!!.jsonObject + ("version" to JsonPrimitive(pacientes[id]!!["version"]!!.jsonPrimitive.int + 1)))
                     resultado("aplicado", *redirigido)
                 }
@@ -237,12 +257,16 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
             "paciente" to EDITABLES + setOf("id", "folio", "consentimiento", "creadaPor", "creada"),
             "estudio" to setOf("id", "pacienteId", "tipo", "fecha", "resultado", "nota", "registradoPor", "visitaId", "clasificacion", "conducta", "etapa"),
             "visita" to setOf("id", "pacienteId", "fecha", "comunidad", "motivo", "registradaPor", "estado", "jornada"),
-            "actualizacion" to setOf("pacienteId", "campos", "versionBase", "autor"),
+            "actualizacion" to setOf("pacienteId", "campos", "versionBase", "visto", "autor"),
             "consentimiento" to setOf("id", "pacienteId", "version", "huellaTexto", "aceptado", "registradoPor", "firma"),
         )
         private val DIA = Regex("\\d{4}-\\d{2}-\\d{2}")
 
         private fun JsonObject.texto(campo: String): String? = (this[campo] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+        /** La edad se compara por el año en que nació: la misma, preguntada otro día, no es otro dato. */
+        private fun JsonObject.loQueDice(campo: String): Any? =
+            if (campo == "edad") (this["edad"] as? JsonPrimitive)?.intOrNull?.let { (texto("edadEn")?.take(4)?.toInt() ?: 0) - it } else texto(campo)?.ifEmpty { null }
 
         /** Las reglas del contrato que se pueden revisar sin mirar la base. */
         fun motivoDeRechazo(evento: JsonObject): String? {
@@ -251,7 +275,7 @@ class ServidorFalso(puerto: Int = 0) : AutoCloseable {
             (evento.keys - setOf("llave", "tipo", nombre)).firstOrNull()?.let { return "campo-desconocido:$it" }
             (dato.keys - CAMPOS.getValue(nombre)).firstOrNull()?.let { return "campo-desconocido:$it" }
             val editables = if (nombre == "actualizacion") dato["campos"]!!.jsonObject else dato
-            if (nombre == "actualizacion") (editables.keys - EDITABLES).firstOrNull()?.let { return "campo-desconocido:$it" }
+            if (nombre == "actualizacion") (editables.keys + (dato["visto"]?.jsonObject?.keys.orEmpty()) - EDITABLES).firstOrNull()?.let { return "campo-desconocido:$it" }
             for (campo in listOf("edadEn", "nacimiento")) editables.texto(campo)?.let { if (!DIA.matches(it)) return "dato-invalido:$nombre.$campo" }
             if (nombre == "consentimiento") {
                 if (!Regex("[0-9a-f]{64}").matches(dato.texto("huellaTexto").orEmpty())) return "dato-invalido:consentimiento.huellaTexto"

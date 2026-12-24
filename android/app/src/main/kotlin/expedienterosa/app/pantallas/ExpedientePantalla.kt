@@ -64,6 +64,8 @@ data class EstadoExpediente(
     val cola: List<EnCola> = emptyList(),
     val hoy: LocalDate = LocalDate.MIN,
     val vinoHoy: Boolean = false,
+    /** Lo que bajó antes de restaurar un respaldo y no ha vuelto: puede ser de otra paciente. */
+    val porConciliar: List<String> = emptyList(),
 )
 
 class ExpedienteModelo(private val telefono: Telefono, private val id: String) : ViewModel() {
@@ -73,12 +75,16 @@ class ExpedienteModelo(private val telefono: Telefono, private val id: String) :
     @OptIn(ExperimentalCoroutinesApi::class)
     val estado: StateFlow<EstadoExpediente> = telefono.fichas.flatMapLatest { fichas ->
         val juntas = fichas.juntas(id)
-        combine(t.verVisitas(juntas), t.verEstudios(juntas), t.verCola()) { visitas, estudios, cola ->
+        combine(t.verVisitas(juntas), t.verEstudios(juntas), t.verCola(), telefono.contexto) { todasVisitas, todosEstudios, cola, contexto ->
+            val (visitasEnDuda, visitas) = todasVisitas.partition { it.visita.id in contexto.porConciliar }
+            val (estudiosEnDuda, estudios) = todosEstudios.partition { it.estudio.id in contexto.porConciliar }
             val hoy = telefono.reloj.hoy()
             val zona = telefono.reloj.zone
             EstadoExpediente(
                 false, fichas.viva(id), agruparVisitas(visitas.map { it.visita }, estudios.map { it.estudio }, zona),
                 cola.filter { it.pacienteId in juntas }, hoy, visitas.any { diaDe(it.visita.fecha, zona) == hoy },
+                visitasEnDuda.map { "Visita" to it.visita.fecha }.plus(estudiosEnDuda.map { nombreTipo(it.estudio.tipo) to it.estudio.fecha })
+                    .map { (que, cuando) -> "$que · ${diaDe(cuando, zona)?.larga() ?: "sin fecha"}" },
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EstadoExpediente())
@@ -102,7 +108,7 @@ fun LocalDate.larga(): String = format(FECHA)
 @Composable
 fun ExpedientePantalla(
     modelo: ExpedienteModelo, contexto: Contexto, avisos: SnackbarHostState, atras: () -> Unit,
-    editar: (String) -> Unit, agregarEstudio: (String) -> Unit, avisar: (String) -> Unit,
+    editar: (String) -> Unit, agregarEstudio: (String) -> Unit, volverARegistrar: (String) -> Unit, avisar: (String) -> Unit,
 ) {
     val e by modelo.estado.collectAsStateWithLifecycle()
     val guardar by modelo.guardar.collectAsStateWithLifecycle()
@@ -110,17 +116,20 @@ fun ExpedientePantalla(
     val ficha = e.ficha
     val rol = contexto.rol
     // Un alta que el servidor no aceptó la arregla quien la capturó, sea del rol que sea: todavía no es una corrección.
-    val altaMala = e.cola.any { it.tipo == "alta" && it.rechazada && !it.reintentable }
+    val noEsta = ficha?.id in contexto.noEstan
+    val altaMala = e.cola.firstOrNull { it.altaMala }
+    val corrige = if (altaMala == null) rol.corrigeDatos else !altaMala.esDeOtra(contexto.cuenta?.login)
     Scaffold(
         containerColor = rosa.fondo,
         snackbarHost = { SnackbarHost(avisos) }, // aquí y no en la raíz: así no tapa el botón de abajo
         topBar = {
             BarraDetalle("Expediente", atras) {
-                if (ficha != null && (rol.corrigeDatos || altaMala)) TextButton({ editar(ficha.id) }) { Text("Editar datos") }
+                if (ficha != null && !noEsta && corrige) TextButton({ editar(ficha.id) }) { Text("Editar datos") }
             }
         },
         bottomBar = {
-            if (ficha != null && (rol.registraVisitas || rol.agregaEstudios)) AccionAbajo {
+            if (ficha != null && noEsta) AccionAbajo { BotonPrincipal("Volver a registrarla", { volverARegistrar(ficha.id) }, icono = R.drawable.ic_nueva) }
+            if (ficha != null && !noEsta && (rol.registraVisitas || rol.agregaEstudios)) AccionAbajo {
                 guardar.error?.let { Aviso(it) }
                 if (rol.registraVisitas) BotonPrincipal(
                     if (e.vinoHoy) "Visita de hoy registrada" else "Registrar visita", modelo::registrarVisita,
@@ -134,8 +143,11 @@ fun ExpedientePantalla(
             when {
                 ficha != null -> {
                     Encabezado(ficha, contexto, e.hoy)
-                    if (e.cola.isNotEmpty()) SinMandar(e.cola)
-                    Visitas(e, rol.veResultados)
+                    if (noEsta) Perdida(ficha.paciente.nombreCompleto, e.cola.count { it.falta })
+                    else if (ficha.id in contexto.fichasPorConciliar) Aviso("El servidor volvió a un respaldo y no ha vuelto a mandar a esta paciente. Confirma con ella que son sus datos.", rosa.ambar, R.drawable.ic_pendiente)
+                    if (e.cola.isNotEmpty()) SinMandar(e.cola, ficha.paciente.creadaPor, contexto.cuenta?.login, noEsta)
+                    if (e.porConciliar.isNotEmpty()) PorConciliar(e.porConciliar)
+                    Visitas(e, contexto)
                 }
                 !e.cargando -> Nota("Esta paciente ya no está en el teléfono. Búscala otra vez.")
             }
@@ -155,19 +167,40 @@ private fun Encabezado(f: Ficha, contexto: Contexto, hoy: LocalDate) = Column(Mo
     Nota(listOfNotNull(p.folio, firmo).joinToString(" · "))
 }
 
+/** No se borra ni se le captura encima: la salida es volver a registrarla, y lo que esperaba entra con esa alta. */
 @Composable
-private fun SinMandar(cola: List<EnCola>) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
-    Seccion("Sin mandar")
-    val esperan = cola.count { it.falta && !it.rechazada }
-    if (esperan > 0) Aviso(if (esperan == 1) "1 registro se manda cuando haya señal." else "$esperan registros se mandan cuando haya señal.", rosa.ambar, R.drawable.ic_pendiente)
-    for (r in cola.filter { it.rechazada }) Aviso("${nombreEvento(r.tipo)}: ${explicarRechazo(r.motivo, r.tipo)}")
-    if (cola.any { it.conflictoId != null }) Aviso("Una corrección espera a coordinación: alguien cambió antes esos datos.", rosa.ambar, R.drawable.ic_pendiente)
+private fun Perdida(nombre: String, sinMandar: Int) = Column(Modifier.widthIn(max = ANCHO).fillMaxWidth(), Arrangement.spacedBy(Espacio.s)) {
+    Aviso("El servidor volvió a un respaldo y ya no tiene a esta paciente.")
+    val falta = when (sinMandar) {
+        0 -> "Para capturarle algo"
+        1 -> "1 registro suyo no se puede mandar todavía. Para que llegue"
+        else -> "$sinMandar registros suyos no se pueden mandar todavía. Para que lleguen"
+    }
+    Text("$falta, vuelve a registrar a $nombre: confirma con ella sus datos y pídele su firma.", color = rosa.texto, style = Letra.cuerpo)
 }
 
 @Composable
-private fun Visitas(e: EstadoExpediente, veResultados: Boolean) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
+private fun SinMandar(cola: List<EnCola>, capturo: String, login: String?, perdida: Boolean) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
+    Seccion("Sin mandar")
+    val esperan = cola.count { it.falta && !it.rechazada }
+    if (esperan > 0) Aviso(if (esperan == 1) "1 registro se manda cuando haya señal." else "$esperan registros se mandan cuando haya señal.", rosa.ambar, R.drawable.ic_pendiente)
+    for (r in cola.filter { it.rechazada }) Aviso("${nombreEvento(r.tipo)}: ${explicarRechazo(r.motivo, r.tipo, capturo.takeIf { r.esDeOtra(login) }, perdida)}")
+    if (cola.any { it.conflictoId != null }) Aviso("Algo de esta paciente espera a coordinación: en el servidor ya había otra cosa.", rosa.ambar, R.drawable.ic_pendiente)
+}
+
+@Composable
+private fun PorConciliar(registros: List<String>) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
+    Seccion("Por conciliar")
+    Aviso("El servidor volvió a un respaldo y esto no ha vuelto a bajar. Puede ser de otra paciente: avisa a coordinación antes de usarlo.", rosa.ambar, R.drawable.ic_pendiente)
+    for (r in registros) Text(r, style = Letra.cuerpo)
+}
+
+@Composable
+private fun Visitas(e: EstadoExpediente, contexto: Contexto) = Tarjeta(Modifier.widthIn(max = ANCHO)) {
     Seccion("Visitas")
-    if (!veResultados && e.grupos.any { it.estudios.isNotEmpty() }) Etiqueta("Resultados: solo médico", icono = R.drawable.ic_candado)
+    if (!contexto.veResultados && e.grupos.any { it.estudios.isNotEmpty() }) {
+        Etiqueta(if (contexto.rol.veResultados) "Vuelve a entrar para ver los resultados" else "Resultados: solo médico", icono = R.drawable.ic_candado)
+    }
     if (e.grupos.isEmpty()) Text("Primera visita", color = rosa.secundario, style = Letra.cuerpo)
     e.grupos.forEachIndexed { i, g ->
         if (i > 0) HorizontalDivider()
@@ -177,7 +210,7 @@ private fun Visitas(e: EstadoExpediente, veResultados: Boolean) = Tarjeta(Modifi
                 g.comunidad?.let { Nota(it) }
             }
             if (g.estudios.isEmpty()) Nota("Sin estudios todavía")
-            for (estudio in g.estudios) FilaEstudio(estudio, veResultados)
+            for (estudio in g.estudios) FilaEstudio(estudio, contexto.veResultados, estudio.id in contexto.porConfirmar)
         }
     }
 }
@@ -185,10 +218,10 @@ private fun Visitas(e: EstadoExpediente, veResultados: Boolean) = Tarjeta(Modifi
 /** La etapa la ven todos; el resultado, solo quien tiene permiso. Un dato que no bajó se dice, no se supone. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FilaEstudio(e: EstudioLocal, veResultado: Boolean) = Column(
+private fun FilaEstudio(e: EstudioLocal, veResultado: Boolean, porConfirmar: Boolean) = Column(
     Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, Arrangement.spacedBy(Espacio.xs),
 ) {
-    Text(TipoEstudio.entries.firstOrNull { it.codigo == e.tipo }?.nombre ?: e.tipo, style = Letra.cuerpo)
+    Text(nombreTipo(e.tipo), style = Letra.cuerpo)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(Espacio.s), verticalArrangement = Arrangement.spacedBy(Espacio.xs)) {
         if (veResultado) {
             val (texto, color, icono) = when (e.resultado) {
@@ -201,6 +234,7 @@ private fun FilaEstudio(e: EstudioLocal, veResultado: Boolean) = Column(
             Etiqueta(texto, color, icono)
         }
         e.etapa?.let { etapa -> Etiqueta(Etapa.entries.firstOrNull { it.codigo == etapa }?.nombre ?: etapa) }
+        if (porConfirmar) Etiqueta("Por confirmar", rosa.ambar, R.drawable.ic_pendiente)
     }
     if (veResultado) {
         val conducta = e.conducta?.let { c -> Conducta.entries.firstOrNull { it.codigo == c }?.nombre ?: c }
@@ -209,5 +243,7 @@ private fun FilaEstudio(e: EstudioLocal, veResultado: Boolean) = Column(
         e.nota?.let { Nota(it) }
     }
 }
+
+private fun nombreTipo(codigo: String) = TipoEstudio.entries.firstOrNull { it.codigo == codigo }?.nombre ?: codigo
 
 private data class Resultado(val texto: String, val color: Color, val icono: Int)

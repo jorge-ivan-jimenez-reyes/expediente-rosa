@@ -46,7 +46,7 @@ class ColaEventosTest {
     private val almacen = AlmacenEnMemoria()
     private val servidor = Contestador()
     private val reloj = RelojDePrueba()
-    private val cola = ColaEventos(almacen, "telefono-1", reloj, servidor::recibir)
+    private val cola = ColaEventos(almacen, "telefono-1", reloj, enviar = servidor::recibir)
 
     private fun json(llave: String) = JsonContrato.encodeToString<Evento>(
         Evento.DeVisita(llave, Visita("visita-$llave", "paciente-0001", "2026-11-21", "Comunidad Ficticia", registradaPor = "enfermeria-1")),
@@ -172,6 +172,81 @@ class ColaEventosTest {
         assertEquals(listOf(100, 100, 50), servidor.lotes.map { it.size })
     }
 
+    @Test fun `si un envío se corta por tiempo, el siguiente intento manda la mitad y vuelve a crecer`() {
+        encolar(*Array(250) { "e$it" })
+        var tope = 30 // más que eso no lo contesta a tiempo
+        servidor.enElEnvio = { n, normal ->
+            if (servidor.lotes[n - 1].size > tope) throw Falla(TipoFalla.SIN_SERVIDOR, causa = java.net.SocketTimeoutException()) else normal()
+        }
+        repeat(2) { assertEquals(TipoFalla.SIN_SERVIDOR, cola.sincronizar().interrupcion?.tipo) }
+        assertEquals(listOf(100, 50), servidor.lotes.map { it.size })
+        // Otra vuelta, aunque la app se haya cerrado: 25 pasa, y 50 todavía no.
+        val otra = ColaEventos(almacen, "telefono-1", reloj, enviar = servidor::recibir)
+        otra.sincronizar()
+        assertEquals(listOf(25, 50), servidor.lotes.drop(2).map { it.size })
+        tope = 100
+        assertNull(otra.sincronizar().interrupcion)
+        assertEquals(listOf(25, 50, 100, 50), servidor.lotes.drop(4).map { it.size })
+        assertEquals(250, servidor.aplicados.distinct().size)
+        // Nunca menos de uno, y quedarse sin señal no lo achica.
+        encolar("x")
+        tope = 0
+        repeat(3) { otra.sincronizar() }
+        servidor.enElEnvio = { _, _ -> throw Falla(TipoFalla.SIN_SERVIDOR) }
+        otra.sincronizar()
+        servidor.enElEnvio = { _, normal -> normal() }
+        assertEquals(1, otra.sincronizar().aplicados)
+    }
+
+    /** Más de [tope] eventos por envío no los contesta a tiempo. */
+    private fun conexionQueAguanta(tope: Int) {
+        servidor.enElEnvio = { n, normal ->
+            if (servidor.lotes[n - 1].size > tope) throw Falla(TipoFalla.SIN_SERVIDOR, causa = java.net.SocketTimeoutException()) else normal()
+        }
+    }
+
+    @Test fun `con rechazados al principio y mala conexión, lo demás sí avanza`() {
+        encolar(*Array(25) { "malo$it" }, *Array(100) { "bueno$it" })
+        servidor.resultado = { if (it.startsWith("malo")) rechazo(it, "dato-invalido:visita.fecha", false) else null }
+        conexionQueAguanta(30)
+        repeat(12) { cola.sincronizar() }
+        assertEquals(List(100) { "bueno$it" }, servidor.aplicados)
+        assertEquals(List(25) { "malo$it" }, pendientes())
+    }
+
+    @Test fun `lo rechazado en definitiva se intenta después de lo demás`() {
+        encolar("mala", "a")
+        servidor.resultado = { if (it == "mala") rechazo(it, "dato-invalido:visita.fecha", false) else null }
+        cola.sincronizar()
+        encolar("b", "c")
+        servidor.lotes.clear()
+        cola.sincronizar()
+        assertEquals(listOf(listOf("b", "c"), listOf("mala")), servidor.lotes)
+    }
+
+    @Test fun `el lote no crece si con ese tamaño no salió nada de la cola`() {
+        encolar(*Array(60) { "malo$it" })
+        servidor.resultado = { rechazo(it, "dato-invalido:visita.fecha", false) }
+        almacen.escribir(Ajuste.TAMANO_LOTE, 25)
+        cola.sincronizar()
+        assertEquals(listOf(25, 25, 10), servidor.lotes.map { it.size })
+    }
+
+    @Test fun `lo que depende de un alta o de una corrección rechazadas no se les adelanta`() {
+        fun de(paciente: String, llave: String, tipo: String) = almacen.agregar(EventoGuardado(llave, json(llave), tipo, paciente, creado = reloj.millis()))
+        de("p1", "alta-1", "alta"); de("p1", "visita-1", "visita")
+        de("p2", "correccion-2a", "actualizacion")
+        val malas = setOf("alta-1", "correccion-2a")
+        servidor.resultado = { if (it in malas) rechazo(it, "dato-invalido:x", false) else if (it == "visita-1") rechazo(it, "paciente-pendiente", true) else null }
+        cola.sincronizar()
+        de("p2", "correccion-2b", "actualizacion"); de("p2", "visita-2", "visita")
+        servidor.resultado = { null } // el servidor se actualizó y ya las acepta
+        servidor.aplicados.clear()
+        cola.sincronizar()
+        assertEquals(listOf("visita-2", "alta-1", "visita-1", "correccion-2a", "correccion-2b"), servidor.aplicados)
+        assertEquals(emptyList<String>(), pendientes())
+    }
+
     @Test fun `las firmas largas se reparten para no pasar de 2 MB, y no se salta ninguna`() {
         val firma = List(5) { t -> List(1000) { listOf(0.1234, (it % 1000) / 1000.0 + t * 0.0001) } }
         val llaves = (1..60).map { "c$it" }
@@ -217,6 +292,19 @@ class ColaEventosTest {
         assertEquals(emptyList<String>(), pendientes())
         assertNull(almacen.ajuste(Ajuste.CURSOR))
         assertNull(almacen.leer<Preparacion>(Ajuste.PREPARADA + "x")!!.etag)
+    }
+
+    @Test fun `si la base cambia mientras van uno por uno, se empieza otra vez por la primera`() {
+        encolar("a")
+        cola.sincronizar()
+        encolar("b", "c")
+        servidor.enElEnvio = { n, normal ->
+            if (n == 2) throw Falla(TipoFalla.NO_SE_ACEPTO)
+            if (n == 3) { servidor.epoca = "epoca-2"; servidor.aplicados.clear() }
+            normal()
+        }
+        assertNull(cola.sincronizar().interrupcion)
+        assertEquals(listOf("b", "a", "c"), servidor.aplicados)
     }
 
     @Test fun `lo que dependía de un alta perdida entra en la misma vuelta`() {

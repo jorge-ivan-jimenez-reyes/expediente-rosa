@@ -23,7 +23,7 @@ class AlmacenRoom(private val base: Base) : Almacen {
     override fun porMandar(maximo: Int, despuesDe: Long) = t.porMandar(maximo, despuesDe).map { it.evento() }
     override fun eventos(vararg estados: EstadoEvento) = t.eventos(estados.toList()).map { it.evento() }
     override fun marcar(evento: EventoGuardado) =
-        t.marcar(evento.llave, evento.estado, evento.confirmado, evento.conflictoId, evento.motivo, evento.reintentable)
+        t.marcar(evento.llave, evento.estado, evento.confirmado, evento.conflictoId, evento.motivo, evento.reintentable, evento.enviado)
     override fun reencolarConfirmados() = t.reencolar()
     override fun borrarConfirmados(antesDe: Long) = t.borrarConfirmados(antesDe)
 
@@ -33,6 +33,8 @@ class AlmacenRoom(private val base: Base) : Almacen {
     override fun olvidarUniones() = t.olvidarUniones()
     override fun guardar(estudio: EstudioLocal) = t.poner(FilaEstudio(estudio))
     override fun guardar(visita: Visita) = t.poner(FilaVisita(visita))
+    override fun estudios() = t.estudios().map { it.estudio }
+    override fun visitas() = t.visitas().map { it.visita }
     override fun visitas(pacientes: Collection<String>) = t.visitas(pacientes.toList()).map { it.visita }
 
     // Una por una: SQLite de Android 8 no acepta más de 999 valores en una lista.

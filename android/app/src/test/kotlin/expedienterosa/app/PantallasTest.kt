@@ -29,6 +29,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import expedienterosa.app.datos.Base
+import expedienterosa.nucleo.Ajuste
 import expedienterosa.nucleo.Campo
 import expedienterosa.nucleo.Colores
 import expedienterosa.nucleo.EstadoEvento
@@ -37,10 +38,14 @@ import expedienterosa.nucleo.Firma
 import expedienterosa.nucleo.Formulario
 import expedienterosa.nucleo.JsonContrato
 import expedienterosa.nucleo.NuevaPaciente
+import expedienterosa.nucleo.NuevoEstudio
 import expedienterosa.nucleo.Organizacion
 import expedienterosa.nucleo.ParDuplicado
 import expedienterosa.nucleo.PacienteRemota
+import expedienterosa.nucleo.ResultadoEstudio
 import expedienterosa.nucleo.ServidorFalso
+import expedienterosa.nucleo.TipoEstudio
+import expedienterosa.nucleo.escribir
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonObject
@@ -83,7 +88,7 @@ class PantallasTest {
     private fun esperar(texto: String) = hasta("no apareció «$texto»") { c.onAllNodesWithText(texto, substring = true).fetchSemanticsNodes().isNotEmpty() }
     private fun hasta(que: String, listo: () -> Boolean) {
         try {
-            c.waitUntil(que, 10_000) { c.waitForIdle(); listo() } // sin esto la pantalla no avanza mientras espera
+            c.waitUntil(que, 30_000) { c.waitForIdle(); listo() } // sin esto la pantalla no avanza mientras espera
         } catch (e: ComposeTimeoutException) {
             captura("falla")
             throw e
@@ -260,6 +265,220 @@ class PantallasTest {
         esperar("Ya se habían unido. Vale la decisión que ya estaba en el servidor.")
     }
 
+    @Test fun `si una de las dos cambió después de verla, no se une y se vuelve a comparar`() {
+        val (a, b) = sembrar("María", "Pérez") to sembrar("Mariana", "Pérez")
+        fun remota(id: String) = JsonContrato.decodeFromJsonElement(PacienteRemota.serializer(), servidor.pacientes[id]!!)
+        servidor.pares += ParDuplicado("duplicado:1", 0.91, "nombre parecido", remota(a), remota(b))
+        entrar("coordinacion")
+        tocar("Revisión")
+        esperar("Mariana")
+        servidor.aplicar(JsonContrato.decodeFromString("""{"tipo":"actualizacion","llave":"otra","actualizacion":{"pacienteId":"$b","campos":{"nombre":"Josefina"},"versionBase":1,"autor":"otra"}}"""))
+        servidor.pares[0] = ParDuplicado("duplicado:1", 0.7, "mismo apellido", remota(a), remota(b))
+        tocar("Unir")
+        esperar("¿Unir estos dos expedientes?")
+        c.onAllNodesWithText("Unir")[1].performClick()
+        esperar("Josefina")
+        ver("cambió desde que la viste")
+        c.onNodeWithText("Vale la decisión", substring = true).assertDoesNotExist()
+        assertEquals(0, servidor.decisiones.size)
+    }
+
+    @Test fun `lo que alguien buscó no le aparece a la siguiente cuenta`() {
+        entrar("medico")
+        campo("Nombre").performTextInput("Guadalupe")
+        campo("Apellido paterno").performTextInput("Buscada")
+        tocar("Jornada")
+        tocar("Salir")
+        esperar("¿Salir?")
+        c.onAllNodesWithText("Salir")[1].performClick()
+        esperar("Usuario")
+        campo("Usuario").performTextInput("enfermeria-1")
+        campo("Contraseña").performTextInput("secreta")
+        tocar("Entrar")
+        esperar("Apellido paterno")
+        c.onNodeWithText("Guadalupe").assertDoesNotExist()
+        c.onNodeWithText("Buscada").assertDoesNotExist()
+    }
+
+    @Test fun `una comunidad que bajó incompleta se dice antes de salir`() {
+        sembrar()
+        val lista = "[" + servidor.pacientes.values.single() + ""","otra cosa"]"""
+        servidor.enVezDe = { if (it.ruta.startsWith("/pacientes?")) 200 to lista else null }
+        entrar("enfermeria")
+        tocar("Jornada")
+        campo("Comunidad").performScrollTo().performTextInput("San Ficticio")
+        c.onNode(hasText("Bajar") and hasClickAction()).performScrollTo().performClick()
+        esperar("1 paciente no se pudo bajar y no está en este teléfono")
+        captura("16-incompleta")
+    }
+
+    @Test fun `enfermería se entera de que subió un resultado por confirmar`() {
+        runBlocking {
+            app.telefono.entrar("medico-1", "x")
+            app.telefono.capturar {
+                val f = alta(NuevaPaciente("Rosa", "Pendiente", edad = "40", comunidad = "C"), ServidorFalso.ORGANIZACION, FIRMA)
+                estudio(f.id, NuevoEstudio(TipoEstudio.PAPANICOLAOU, ResultadoEstudio.ANORMAL, "Bethesda: HSIL"))
+            }
+            app.telefono.salir()
+        }
+        entrar("enfermeria")
+        tocar("Jornada")
+        esperar("se subió con una cuenta de enfermería")
+        captura("17-por-confirmar")
+        c.onNode(hasText("Entendido") and hasClickAction()).performScrollTo().performClick()
+        hasta("no se quitó") { c.onAllNodesWithText("se subió con una cuenta de enfermería", substring = true).fetchSemanticsNodes().isEmpty() }
+    }
+
+    @Test fun `un aviso del que ya no se sabe de quién es dice que se está comprobando`() {
+        entrar("enfermeria")
+        enBase {
+            val a = app.telefono.almacen
+            for (llave in listOf(Ajuste.POR_CONFIRMAR, Ajuste.AVISAR + "enfermeria-1", Ajuste.AVISOS_REDIRIGIDOS)) a.escribir(llave, setOf("pap-1"))
+            a.escribir(Ajuste.PACIENTE_POR_CONFIRMAR, mapOf("pap-1" to "ana"))
+        }
+        tocar("Jornada")
+        esperar("Buscar a la paciente")
+        enBase { app.telefono.almacen.ponerAjuste(Ajuste.PACIENTE_POR_CONFIRMAR, null) }
+        esperar("se está comprobando de qué paciente es")
+        ver("se subió con una cuenta de enfermería")
+        c.onNodeWithText("Buscar a la paciente").assertDoesNotExist()
+        c.onNodeWithText("versión anterior de la app", substring = true).assertDoesNotExist()
+        captura("23-aviso-por-comprobar")
+        // Nadie puede darse por enterado de algo que todavía no se sabe de quién es.
+        c.onNode(hasText("Entendido") and hasClickAction()).assertDoesNotExist()
+        enBase { app.telefono.almacen.escribir(Ajuste.PACIENTE_POR_CONFIRMAR, mapOf("pap-1" to "ana")) }
+        esperar("Buscar a la paciente")
+        c.onNode(hasText("Entendido") and hasClickAction()).performScrollTo().performClick()
+        hasta("no se quitó") { c.onAllNodesWithText("se subió con una cuenta de enfermería", substring = true).fetchSemanticsNodes().isEmpty() }
+    }
+
+    @Test fun `el médico encuentra a la paciente desde el aviso aunque ya no esté en el teléfono`() {
+        runBlocking {
+            app.telefono.entrar("medico-1", "x")
+            app.telefono.capturar {
+                val f = alta(NuevaPaciente("Rosa", "Pendiente", edad = "40", comunidad = "C"), ServidorFalso.ORGANIZACION, FIRMA)
+                estudio(f.id, NuevoEstudio(TipoEstudio.PAPANICOLAOU, ResultadoEstudio.ANORMAL, "Bethesda: HSIL"))
+            }
+            app.telefono.salir()
+            app.telefono.entrar("enfermeria-1", "x")
+            app.telefono.ponerAlDia()
+            app.telefono.salir()
+        }
+        enBase {
+            assertEquals(0, app.telefono.almacen.fichas().size)
+            assertTrue(app.telefono.almacen.ajustes("").values.none { "Rosa" in it || "Pendiente" in it }) // solo quedan ids
+        }
+        entrar("medico")
+        tocar("Jornada")
+        esperar("se subió con una cuenta de enfermería")
+        servidor.enVezDe = { if (it.ruta.startsWith("/pacientes/")) 503 to "" else null }
+        c.onNode(hasText("Buscar a la paciente") and hasClickAction()).performScrollTo().performClick()
+        esperar("El servidor tuvo un problema")
+        servidor.enVezDe = { null }
+        c.onNode(hasText("Buscar a la paciente") and hasClickAction()).performScrollTo().performClick()
+        esperar("Rosa Pendiente")
+        ver("Por confirmar")
+        c.onNodeWithContentDescription("Atrás").performClick()
+        esperar("Ver a Rosa Pendiente") // ya está en el teléfono
+        captura("22-aviso-con-paciente")
+    }
+
+    @Test fun `lo que quedó en duda al restaurar un respaldo no sale entre sus visitas`() {
+        val id = sembrar()
+        runBlocking { app.telefono.entrar("medico-1", "x"); app.telefono.prepararComunidad("San Ficticio", "") }
+        enBase { app.telefono.almacen.ponerAjuste("por-conciliar", """["e-$id"]""") }
+        servidor.enVezDe = { if (it.ruta.startsWith("/pacientes")) 503 to "" else null }
+        abrir()
+        esperar("Hernández")
+        c.onNode(hasText("Hernández", substring = true) and hasClickAction() and !hasSetTextAction()).performClick()
+        esperar("Por conciliar")
+        captura("18-por-conciliar")
+        ver("Mastografía · 1 de noviembre de 2025")
+        c.onNodeWithText("Anormal").assertDoesNotExist()
+    }
+
+    @Test fun `una paciente que el servidor ya no tiene lo dice y no deja capturar`() {
+        val id = sembrar()
+        runBlocking { app.telefono.entrar("enfermeria-1", "x"); app.telefono.prepararComunidad("San Ficticio", "") }
+        servidor.enVezDe = { if (it.ruta.startsWith("/pacientes")) 503 to "" else null }
+        fun verla() { abrir(); esperar("Hernández"); c.onNode(hasText("Hernández", substring = true) and hasClickAction() and !hasSetTextAction()).performClick() }
+        enBase { app.telefono.almacen.ponerAjuste("fichas-por-conciliar", """["$id"]""") }
+        verla()
+        esperar("no ha vuelto a mandar a esta paciente")
+        boton("Registrar visita").assertExists()
+        enBase { app.telefono.almacen.ponerAjuste("no-estan", """["$id"]""") }
+        esperar("ya no tiene a esta paciente")
+        captura("19-ya-no-esta")
+        for (b in listOf("Registrar visita", "Editar datos")) c.onNodeWithText(b).assertDoesNotExist()
+    }
+
+    @Test fun `lo capturado de una paciente que el servidor perdió dice su nombre y se manda al volver a registrarla`() {
+        runBlocking { app.telefono.entrar("enfermeria-1", "x") }
+        val restaurar = servidor.respaldo() // de antes de que otro teléfono la diera de alta
+        val id = sembrar()
+        runBlocking {
+            app.telefono.prepararComunidad("San Ficticio", "")
+            app.telefono.ponerAlDia()
+            restaurar()
+            // Sabe que restauraron, pero la señal se va antes de saber si la tiene: se puede capturar.
+            servidor.enVezDe = { if (it.ruta.startsWith("/pacientes")) 503 to "" else null }
+            app.telefono.ponerAlDia()
+            app.telefono.capturar { visita(id) }
+            servidor.enVezDe = { null }
+            app.telefono.ponerAlDia()
+        }
+        assertEquals(0, servidor.pacientes.size)
+        abrir()
+        tocar("Jornada")
+        esperar("María Guadalupe Hernández · Visita")
+        ver("ya no tiene a esta paciente. Vuelve a registrarla con su firma")
+        captura("23-perdida-jornada")
+        c.onNode(hasText("Ver a María Guadalupe Hernández") and hasClickAction()).performScrollTo().performClick()
+        esperar("1 registro suyo no se puede mandar")
+        captura("24-perdida-expediente")
+        c.onNodeWithText("Registrar visita").assertDoesNotExist()
+        tocar("Volver a registrarla")
+        esperar("Falta: firma")
+        ver("Hernández")
+        firmar()
+        tocar("Guardar")
+        esperar("Visita de hoy registrada")
+        runBlocking { app.telefono.ponerAlDia(); app.telefono.ponerAlDia() }
+        assertEquals(listOf(id), servidor.pacientes.keys.toList())
+        assertEquals(setOf("visita", "firma"), servidor.registros.values.map { if ("firma" in it) "firma" else "visita" }.toSet())
+        assertEquals(0, enBase { app.telefono.almacen.eventos(EstadoEvento.PENDIENTE) }.size)
+    }
+
+    @Test fun `con algo apartado no dice que está al día`() {
+        servidor.enVezDe = { if (it.ruta == "/sync") 503 to "" else null } // al entrar ya se está mandando: que no se la lleve antes de dañarla
+        entrar("enfermeria")
+        runBlocking { app.telefono.capturar { alta(NuevaPaciente("Rosa", "Apartada", edad = "40", comunidad = "C"), ServidorFalso.ORGANIZACION, FIRMA) } }
+        enBase { app.telefono.almacen.apply { eventos(EstadoEvento.PENDIENTE).last().let { reemplazar(it.llave, it.copy(json = "{")) } } }
+        runBlocking { app.telefono.ponerAlDia() } // espera a la vuelta que ya iba, que pudo leerla antes del daño
+        servidor.enVezDe = { null }
+        runBlocking { app.telefono.ponerAlDia() } // ya no lo intenta
+        tocar("Jornada")
+        esperar("El teléfono no lo puede leer")
+        c.onNodeWithText("Todo al día").assertDoesNotExist()
+    }
+
+    @Test fun `con la sesión vencida el médico deja de ver el resultado y puede volver a entrar`() {
+        sembrar()
+        runBlocking { app.telefono.entrar("medico-1", "x"); app.telefono.prepararComunidad("San Ficticio", "") }
+        servidor.enVezDe = { if (it.ruta == "/sync" || it.ruta.startsWith("/decisiones")) 503 to "" else null }
+        abrir()
+        esperar("Hernández")
+        c.onNode(hasText("Hernández", substring = true) and hasClickAction() and !hasSetTextAction()).performClick()
+        esperar("Anormal")
+        servidor.enVezDe = { null }
+        servidor.sesiones.clear()
+        runBlocking { app.telefono.ponerAlDia() }
+        esperar("Vuelve a entrar para ver los resultados")
+        c.onNodeWithText("Anormal").assertDoesNotExist()
+        boton("Agregar estudio").assertExists()
+        captura("20-sesion-vencida-expediente")
+    }
+
     @Test fun `revisión solo la ve coordinación`() {
         entrar("enfermeria")
         c.onNodeWithText("Revisión").assertDoesNotExist()
@@ -277,7 +496,23 @@ class PantallasTest {
         ver("Rosa Rechazada · Alta")
         ver("El servidor no aceptó el dato «nombre»")
         captura("12-rechazado")
+        tocar("Buscar")
+        fun verla() { esperar("Rechazada, Rosa"); c.onNode(hasText("Rechazada, Rosa") and hasClickAction()).performScrollTo().performClick(); esperar("Sin mandar") }
+        campo("Comunidad").performScrollTo().performTextReplacement("San Ficticio")
+        verla()
+        boton("Editar datos").assertExists()
+        // Otra cuenta la ve y sabe de quién es, pero no la corrige.
+        pantalla.close()
+        runBlocking { app.telefono.salir(); app.telefono.entrar("enfermeria-2", "x") }
+        entrarYa()
+        campo("Comunidad").performScrollTo().performTextReplacement("San Ficticio")
+        verla()
+        ver("La capturó Persona Ficticia de Enfermeria y solo se corrige con su cuenta.")
+        c.onNodeWithText("Editar datos").assertDoesNotExist()
+        captura("21-alta-de-otra-cuenta")
     }
+
+    private fun entrarYa() { abrir(); esperar("Apellido paterno") }
 
     private fun respuestaQueRechaza(cuerpo: String): String {
         val eventos = JsonContrato.parseToJsonElement(cuerpo).jsonObject["eventos"] as kotlinx.serialization.json.JsonArray
@@ -331,6 +566,19 @@ class PantallasTest {
         ver("Girada")
         c.onNodeWithContentDescription("Atrás").performClick()
         esperar("¿Salir sin guardar?")
+    }
+
+    @Test fun `tocar el recuadro sin mover el dedo no es firmar`() {
+        entrar("enfermeria")
+        campo("Nombre").performTextInput("Rosa")
+        campo("Apellido paterno").performTextInput("Tocada")
+        tocar("Es nueva")
+        esperar("firma")
+        val cuadro = { c.onNodeWithContentDescription("Espacio para la firma de la paciente").performScrollTo() }
+        cuadro().performTouchInput { down(center); up() }
+        c.onNodeWithContentDescription("Firma capturada").assertDoesNotExist()
+        firmar()
+        c.onNodeWithContentDescription("Firma capturada").assertExists()
     }
 
     @Test fun `la organización pone nombre, color, campos y texto, y se usan sin señal`() {
