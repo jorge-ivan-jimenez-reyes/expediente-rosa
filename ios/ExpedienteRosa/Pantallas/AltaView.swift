@@ -4,7 +4,12 @@ import SwiftUI
 /// salud piden consentimiento expreso y por escrito).
 struct AltaView: View {
     var inicial: NuevaPaciente
+    /// La que el servidor perdió y se vuelve a registrar.
+    var deNuevo: Paciente?
     var alGuardar: (Paciente) -> Void
+
+    init(inicial: NuevaPaciente, alGuardar: @escaping (Paciente) -> Void) { self.inicial = inicial; self.alGuardar = alGuardar }
+    init(deNuevo p: Paciente, alGuardar: @escaping (Paciente) -> Void) { inicial = NuevaPaciente(p); deNuevo = p; self.alGuardar = alGuardar }
 
     @Environment(Sincronizador.self) private var sync
     @Environment(\.dismiss) private var cerrar
@@ -28,7 +33,8 @@ struct AltaView: View {
                 VStack(spacing: Tema.Espacio.l) {
                     HStack(spacing: Tema.Espacio.m) {
                         Mascota(estado: .saluda, tamano: 52)
-                        Text("Primera visita. Pedimos lo mínimo: nombre, edad, comunidad y su firma.")
+                        Text(deNuevo == nil ? "Primera visita. Pedimos lo mínimo: nombre, edad, comunidad y su firma."
+                             : "El servidor volvió a un respaldo y ya no la tiene. Confirma con ella que estos son sus datos y pídele que firme otra vez.")
                             .font(.footnote).foregroundStyle(Tema.secundario)
                         Spacer(minLength: 0)
                     }
@@ -90,7 +96,7 @@ struct AltaView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .background(Tema.fondo)
-            .navigationTitle("Nueva paciente")
+            .navigationTitle(deNuevo == nil ? "Nueva paciente" : "Volver a registrar")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { cerrar() } }
@@ -138,7 +144,7 @@ struct AltaView: View {
         guard listo, let firma = captura.firma, let texto else { return }
         let p = captura.datos.paciente
         do {
-            let nueva = try sync.repositorio.alta(p, firma: firma, texto: texto)
+            let nueva = try sync.repositorio.alta(p, firma: firma, texto: texto, deNuevo: deNuevo)
             withAnimation(Tema.resorteLogro) { guardada = true }
             Task {
                 try? await Task.sleep(for: .milliseconds(900))

@@ -209,6 +209,28 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(otra.repositorio.pacientes(comunidad: comunidad).filter { $0.fusionadaEn == nil }.map(\.id), [queda])
     }
 
+    /// Para el servidor, una ficha que perdió al restaurarse y una que nunca tuvo son lo mismo: contesta 404. Sin tocar la base.
+    func testVolverARegistrarContraLaAPI() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["API_PRUEBAS"] == nil, "sin API_PRUEBAS")
+        try await entrarAlReal()
+        let s = Sincronizador(contexto: try nuevoContexto(), api: real, autor: "tel-d", vigilarRed: false)
+        await s.bajarOrganizacion()
+        let texto = try XCTUnwrap(s.organizacion.consentimiento)
+        let id = UUID().uuidString, comunidad = "Prueba-XCTest-\(id.prefix(6))"
+        try s.importar([Paciente(id: id, nombre: "Leocadia", apellidoPaterno: "Xolalpa", edad: 52, edadEn: Dia.hoy, comunidad: comunidad, consentimiento: .now, creadaPor: "otro").dto])
+        let p = try XCTUnwrap(try s.uniones.ficha(id)), folio = p.folio
+        try s.repositorio.agregarEstudio(NuevoEstudio(tipo: .mastografia), a: p)
+        try await s.sincronizar()
+        XCTAssertEqual(s.rechazados.map(\.motivo), ["paciente-pendiente", "paciente-pendiente"]); XCTAssertTrue(p.noEsta)
+
+        try s.repositorio.alta(NuevaPaciente(p), firma: firma, texto: texto, deNuevo: p)
+        try await s.sincronizar()
+        XCTAssertEqual(s.pendientes, 0); XCTAssertNil(s.fallaDecisiones); XCTAssertFalse(p.noEsta)
+        let suyas = try await real.pacientes(comunidad: comunidad).lista ?? []
+        XCTAssertEqual(suyas.map(\.id), [id]); XCTAssertEqual(suyas.first?.folio, folio)
+        XCTAssertEqual(suyas.first?.estudios?.count, 1); XCTAssertEqual(suyas.first?.visitas?.count, 1); XCTAssertEqual(suyas.first?.firmaGuardada, true)
+    }
+
     /// Otro contenido con el mismo id queda en conflicto, y un dato que el servidor no acepta se queda en la cola.
     func testConflictoYRechazoContraLaAPI() async throws {
         try XCTSkipIf(ProcessInfo.processInfo.environment["API_PRUEBAS"] == nil, "sin API_PRUEBAS")

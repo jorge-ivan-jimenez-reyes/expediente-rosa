@@ -25,6 +25,19 @@ extension DatosPaciente {
 }
 
 extension Coincidencias {
+    /// Si con lo escrito se puede volver a registrar, con su mismo id, a una paciente que el servidor perdió: no contradice
+    /// nada de lo que había. Una homónima se quedaría con sus estudios. La regla está en SPEC.md, «Época».
+    static func puedeSerElla(_ escrita: Paciente, guardada: Paciente) -> Bool {
+        func soloNombre(_ p: Paciente) -> DatosPaciente { DatosPaciente(nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno) }
+        let suya = soloNombre(guardada), dicha = soloNombre(escrita)
+        var volteada = dicha
+        if let materno = dicha.apellidoMaterno?.nilSiVacio { volteada.apellidoPaterno = materno; volteada.apellidoMaterno = dicha.apellidoPaterno }
+        guard [dicha, volteada].contains(where: { comparar($0, suya).puntaje >= 0.64 }) else { return false }
+        if let a = anio(DatosPaciente(escrita)), let b = anio(DatosPaciente(guardada)), abs(a - b) > 1 { return false }
+        if let a = escrita.nacimiento, let b = guardada.nacimiento, a != b { return false }
+        return [\Paciente.idExterno, \.entidadNacimiento].allSatisfy { guardada[keyPath: $0] == nil || escrita[keyPath: $0] == guardada[keyPath: $0] }
+    }
+
     /// Candidatas con puntaje ≥ `umbral` (0.82 por omisión), de mayor a menor.
     /// Solo compara contra pacientes que comparten alguna llave de bloque y que no fueron fusionadas en otra.
     static func buscar(_ q: NuevaPaciente, en pacientes: [Paciente], umbral: Double = UMBRAL_POSIBLE) -> [Candidata] {

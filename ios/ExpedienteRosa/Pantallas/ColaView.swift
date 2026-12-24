@@ -5,13 +5,14 @@ struct ColaView: View {
     @Environment(Sincronizador.self) private var sync
     @State private var corregir: EnCola?
     @State private var descartar: EnCola?
+    @State private var registrar: Paciente?
     @State private var error: String?
 
     var body: some View {
         // `cambiosCola` hace que se vuelva a leer cuando algo se manda o se corrige.
         let cola = sync.cambiosCola >= 0 ? sync.repositorio.cola() : []
-        let atorados = cola.filter { $0.motivo != nil && !$0.reintentable }
-        let esperan = cola.filter { $0.motivo != nil && $0.reintentable }
+        let atorados = cola.filter { $0.motivo != nil && (!$0.reintentable || $0.noEsta) }
+        let esperan = cola.filter { $0.motivo != nil && $0.reintentable && !$0.noEsta }
         let siguen = cola.filter { $0.motivo == nil }
         ScrollView {
             VStack(alignment: .leading, spacing: Tema.Espacio.l) {
@@ -49,6 +50,7 @@ struct ColaView: View {
             }
         }
         .sheet(item: $corregir) { CorregirView(registro: $0) }
+        .sheet(item: $registrar) { AltaView(deNuevo: $0) { _ in registrar = nil } }
         .alert("¿Descartar este registro?", isPresented: Binding { descartar != nil } set: { if !$0 { descartar = nil } }, presenting: descartar) { r in
             Button("Cancelar", role: .cancel) {}
             Button("Descartar", role: .destructive) {
@@ -80,7 +82,7 @@ struct ColaView: View {
                     .font(.nota).foregroundStyle(Tema.secundario)
                 ForEach(sync.perdidos) { r in
                     let quien = sync.nombre(de: r) ?? "Paciente que no está en este teléfono"
-                    let iguales = sync.perdidos.count { $0.pacienteId == r.pacienteId && Dia.texto($0.fecha) == Dia.texto(r.fecha) }
+                    let iguales = sync.delMismoDia(que: r)
                     Divider()
                     VStack(alignment: .leading, spacing: 2) {
                         Text(quien).font(.cuerpo.weight(.semibold))
@@ -137,6 +139,10 @@ struct ColaView: View {
     }
 
     @ViewBuilder private func botones(_ r: EnCola) -> some View {
+        if r.noEsta {
+            Button("Volver a registrarla") { registrar = r.pacienteId.flatMap { try? sync.uniones.ficha($0) } }.frame(minHeight: Tema.toque)
+                .accessibilityHint("Abre el alta con los datos de \(r.quien)")
+        }
         if puedeCorregir(r) {
             Button(r.tipo == "consentimiento" ? "Volver a firmar" : "Corregir") { corregir = r }.frame(minHeight: Tema.toque)
                 .accessibilityHint("\(r.que) de \(r.quien)")

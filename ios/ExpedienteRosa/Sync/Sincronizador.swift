@@ -44,6 +44,12 @@ final class Sincronizador {
     var perdidos: [ReciboEstudio] { recibosQueFaltan.filter(meToca) }
     private var recibosQueFaltan: [ReciboEstudio] = []
     private func meToca(_ r: ReciboEstudio) -> Bool { r.falta && r.puedeVerlo(Config.login, coordina: Config.coordina) }
+    /// Cuántos estudios suyos de ese día hay que volver a registrar: solo los que ya se comprobó que faltan. 0 si este no.
+    func delMismoDia(que r: ReciboEstudio) -> Int {
+        let comprobados = perdidos.filter { !$0.porRevisar && !$0.enConflicto }
+        guard comprobados.contains(where: { $0.id == r.id }) else { return 0 }
+        return comprobados.count { $0.pacienteId == r.pacienteId && Dia.texto($0.fecha) == Dia.texto(r.fecha) }
+    }
     /// Sube cada vez que cambia la cola, para que las pantallas la vuelvan a leer.
     private(set) var cambiosCola = 0
     /// Por qué no se pudieron bajar las uniones y separaciones. nil si salió bien.
@@ -208,6 +214,7 @@ final class Sincronizador {
         }
         await revisarRecibos()
         await rebajar()
+        await revisarFichas()
         return total
     }
 
@@ -424,6 +431,7 @@ final class Sincronizador {
             }
             // Lo que manda el servidor gana; la firma (solo en el teléfono) no se toca.
             escrita[d.id] = pedida
+            p.porRevisar = false; p.noEsta = false
             p.folio = d.folio
             if let hay = d.firmaGuardada { p.firmaGuardada = hay }
             if !conCambios.contains(d.id) {
@@ -625,7 +633,10 @@ final class Sincronizador {
                 continue
             }
             ev?.confirmadoEn = .now
-            if let id = dto.pacienteId { escrita[id] = marcar() }
+            if let id = dto.pacienteId {
+                escrita[id] = marcar()
+                if let p = try uniones.ficha(id) { p.porRevisar = false; p.noEsta = false }
+            }
             if dto.consentimiento != nil, x.estado != .conflicto { try dto.pacienteId.flatMap(uniones.ficha)?.firmaGuardada = true }
             ev?.motivo = nil
             if x.porConfirmar == true { suma.porConfirmar += 1 }
@@ -736,6 +747,7 @@ final class Sincronizador {
             try uniones.soltarTodas()
             for ev in try contexto.fetch(FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.confirmadoEn != nil })) { ev.confirmadoEn = nil; ev.turno = 0 }
             for r in try contexto.fetch(FetchDescriptor<ReciboEstudio>()) { r.porRevisar = true }
+            for p in try contexto.fetch(FetchDescriptor<Paciente>()) { p.porRevisar = true; p.noEsta = false }
             e.cursor = nil; e.pares = nil
         }
         // Al final: si algo de arriba falla, la siguiente vez se ve otra vez que la época es otra y se repite todo.
@@ -861,6 +873,41 @@ final class Sincronizador {
             sigue = p.fusionadaEn
         }
         return false
+    }
+
+    /// Después de restaurarse, pregunta por las fichas que no volvieron a bajar, por las que esperan un alta que no está en
+    /// este teléfono y otra vez por las que ya no tenía, por si alguien más las volvió a mandar. Solo un 404 dice que no
+    /// está; con cualquier otra falla se queda como estaba y se intenta en la siguiente.
+    private func revisarFichas() async {
+        let sesion = api.token(), base = cambioDeBase, repo = repositorioDeLectura
+        let revisar: [String]
+        do {
+            let altas = try repo.altasEnCola()
+            let esperan = Set(repo.cola(soloRechazados: true).filter { $0.motivo == "paciente-pendiente" }.compactMap(\.pacienteId))
+            revisar = try contexto.fetch(FetchDescriptor<Paciente>())
+                .filter { ($0.porRevisar || $0.noEsta || esperan.contains($0.id)) && !altas.contains($0.id) }.map(\.id)
+        } catch { fallaDecisiones = error.localizedDescription; return }
+        for id in revisar {
+            do {
+                let pedida = marcar(), suya = try await api.paciente(id: id)
+                guard api.token() == sesion, cambioDeBase == base else { return }
+                try todoONada {
+                    if let suya {
+                        guard suya.id == id else { throw ErrorSync.respuestaIncompleta }
+                        _ = try meter([suya], pedida: pedida)
+                    } else if escrita[id, default: 0] <= pedida, try !repo.altasEnCola().contains(id), let p = try uniones.ficha(id) {
+                        // Mientras contestaba pudieron volver a registrarla.
+                        p.porRevisar = false; p.noEsta = true
+                    }
+                }
+            } catch {
+                fallaDecisiones = error.localizedDescription
+                switch error as? ErrorSync {
+                case .tardo?, .sinConexion?: return
+                default: guard api.token() == sesion, enLinea else { return }
+                }
+            }
+        }
     }
 
     private static func perdio(_ n: Int) -> String {

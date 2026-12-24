@@ -5,13 +5,13 @@ import SwiftData
 
 /// Forma de lo guardado en el teléfono. Para cambiar un modelo: se congela la versión actual en su propio archivo
 /// (como `EsquemaV1`), se agrega la siguiente y el paso de una a otra en `PlanMigracion.stages`.
-enum EsquemaV5: VersionedSchema {
-    static let versionIdentifier = Schema.Version(5, 0, 0)
+enum EsquemaV6: VersionedSchema {
+    static let versionIdentifier = Schema.Version(6, 0, 0)
     static var models: [any PersistentModel.Type] { Esquema.modelos }
 }
 
 enum PlanMigracion: SchemaMigrationPlan {
-    static var schemas: [any VersionedSchema.Type] { [EsquemaV1.self, EsquemaV2.self, EsquemaV2ConFirma.self, EsquemaV3.self, EsquemaV4.self, EsquemaV5.self] }
+    static var schemas: [any VersionedSchema.Type] { [EsquemaV1.self, EsquemaV2.self, EsquemaV2ConFirma.self, EsquemaV3.self, EsquemaV4.self, EsquemaV5.self, EsquemaV6.self] }
     /// Solo agrega y quita campos y cambia un nombre: la hace SwiftData sin código nuestro que pueda fallar a la mitad.
     /// Lo que está en la cola se traduce al leerlo (`EventoPendiente.dto`), así que el archivo no se reescribe.
     static var stages: [MigrationStage] { [
@@ -20,6 +20,7 @@ enum PlanMigracion: SchemaMigrationPlan {
         .lightweight(fromVersion: EsquemaV2ConFirma.self, toVersion: EsquemaV3.self),
         .lightweight(fromVersion: EsquemaV3.self, toVersion: EsquemaV4.self),
         .lightweight(fromVersion: EsquemaV4.self, toVersion: EsquemaV5.self),
+        .lightweight(fromVersion: EsquemaV5.self, toVersion: EsquemaV6.self),
     ] }
 }
 
@@ -52,7 +53,7 @@ final class Almacen {
             return
         }
         do {
-            contenedor = try ModelContainer(for: Schema(versionedSchema: EsquemaV5.self), migrationPlan: PlanMigracion.self,
+            contenedor = try ModelContainer(for: Schema(versionedSchema: EsquemaV6.self), migrationPlan: PlanMigracion.self,
                                             configurations: ModelConfiguration(url: url))
             falla = nil
             proteger()

@@ -60,6 +60,11 @@ final class Paciente {
     /// Campos, separados por comas, que muestran algo que el servidor no aceptó y de los que no se sabe qué decían antes.
     /// Se quita al volver a bajar la ficha.
     var sinAceptar: String?
+    /// El servidor se restauró y todavía no ha vuelto a decir si la tiene. Mientras, se le puede capturar.
+    var porRevisar: Bool = false
+    /// Ya contestó que no la tiene y su alta no está en este teléfono: hay que volver a registrarla. Vale hasta que
+    /// aparezca o cambie la época.
+    var noEsta: Bool = false
 
     init(id: String = UUID().uuidString, folio: String = Paciente.nuevoFolio(), nombre: String, apellidoPaterno: String,
          apellidoMaterno: String? = nil, nacimiento: String? = nil, edad: Int? = nil, edadEn: String? = nil, comunidad: String, municipio: String? = nil,

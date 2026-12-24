@@ -12,6 +12,7 @@ struct ExpedienteView: View {
     @AppStorage("rol") private var rol: Rol = .enfermeria
     @State private var agregar = false
     @State private var editar = false
+    @State private var registrar = false
     @State private var visitaGuardada = 0
     @State private var error: String?
 
@@ -46,6 +47,7 @@ struct ExpedienteView: View {
                 encabezado
                 if let campos = paciente.sinAceptar { sinAceptar(campos) }
                 if paciente.fusionadaEn != nil { unida }
+                if paciente.noEsta { perdida }
                 porMandar
                 if veResultados && !estudios.isEmpty {
                     Tarjeta(espacio: Tema.Espacio.s) {
@@ -65,6 +67,8 @@ struct ExpedienteView: View {
             Group {
                 if paciente.fusionadaEn != nil {
                     EmptyView()   // lo nuevo se captura en la ficha que quedó
+                } else if paciente.noEsta {
+                    BotonPrincipal(titulo: "Volver a registrarla", icono: "signature") { registrar = true }
                 } else if rol == .medico {
                     BotonPrincipal(titulo: "Agregar estudio", icono: "plus") { agregar = true }
                 } else if rol == .enfermeria && !vinoHoy {
@@ -74,12 +78,13 @@ struct ExpedienteView: View {
             .padding(.horizontal, Tema.Espacio.l).padding(.bottom, Tema.Espacio.s)
         }
         .toolbar {
-            if rol == .enfermeria, paciente.fusionadaEn == nil {
+            if rol == .enfermeria, paciente.fusionadaEn == nil, !paciente.noEsta {
                 ToolbarItem(placement: .topBarTrailing) { Button("Editar datos") { editar = true } }
             }
         }
         .sheet(isPresented: $agregar) { AgregarEstudioView(paciente: paciente) }
         .sheet(isPresented: $editar) { EditarDatosView(paciente: paciente) }
+        .sheet(isPresented: $registrar) { AltaView(deNuevo: paciente) { _ in registrar = false } }
         .sensoryFeedback(.success, trigger: visitaGuardada)
         .noSeGuardo($error)
         #if DEBUG
@@ -128,6 +133,15 @@ struct ExpedienteView: View {
         return Tarjeta(espacio: Tema.Espacio.s) {
             Label("Por confirmar: \(nombres)", systemImage: "exclamationmark.triangle.fill").font(.seccion).foregroundStyle(Tema.ambar)
             Text("El servidor no aceptó este cambio y el teléfono no guardó lo que decía antes. Pregúntale a la paciente. Con señal, la ficha vuelve a mostrar lo que tiene el servidor.")
+                .font(.nota).foregroundStyle(Tema.secundario)
+        }
+    }
+
+    /// Lo capturado sigue aquí, pero no tiene a dónde llegar hasta que haya otra alta con su firma.
+    private var perdida: some View {
+        Tarjeta(espacio: Tema.Espacio.s) {
+            Label("El servidor ya no tiene a \(paciente.nombreCompleto)", systemImage: "exclamationmark.triangle.fill").font(.seccion).foregroundStyle(Tema.rojo)
+            Text("Volvió a un respaldo de antes de su alta. Para capturarle algo, y para que llegue lo que falta mandar, vuelve a registrarla: confirma con ella sus datos y pídele su firma. Conserva su folio.")
                 .font(.nota).foregroundStyle(Tema.secundario)
         }
     }

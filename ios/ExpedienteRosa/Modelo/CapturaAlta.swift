@@ -25,6 +25,14 @@ private extension DatosAlta {
     }
 }
 
+extension NuevaPaciente {
+    /// Lo que se sabe de una ficha, para volver a registrarla. La edad es la de hoy.
+    init(_ p: Paciente) {
+        self.init(nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno, nacimiento: p.nacimiento,
+                  edad: p.edadActual, comunidad: p.comunidad, municipio: p.municipio, entidadNacimiento: p.entidadNacimiento, idExterno: p.idExterno)
+    }
+}
+
 /// Lo que leyó la hoja, ya como texto de los campos de la búsqueda.
 struct DatosHoja: Equatable {
     var nombre, paterno, materno, edad, comunidad: String

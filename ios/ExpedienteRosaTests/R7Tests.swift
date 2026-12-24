@@ -358,6 +358,20 @@ final class R7Tests: XCTestCase {
         XCTAssertTrue(otra.perdidos.isEmpty)
     }
 
+    /// «Registra los N» manda a capturar de nuevo: solo cuenta lo que ya se comprobó que falta.
+    func test3SoloSeCuentanJuntosLosQueYaSeComproboQueFaltan() throws {
+        let c = try almacen(), dia = Date.now
+        for (id, porRevisar, enConflicto) in [("e-1", false, false), ("e-2", true, false), ("e-3", false, true), ("e-4", false, false)] {
+            let r = ReciboEstudio(id: id, pacienteId: "p-1", folio: "ER-p-1", fecha: dia, capturo: "medica-1", subio: nil, enConflicto: enConflicto)
+            r.falta = true; r.porRevisar = porRevisar
+            c.mainContext.insert(r)
+        }
+        try c.mainContext.save()
+        let s = try telefono(c)
+        XCTAssertEqual(s.perdidos.count, 4)
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: s.perdidos.map { ($0.id, s.delMismoDia(que: $0)) }), ["e-1": 2, "e-2": 0, "e-3": 0, "e-4": 2])
+    }
+
     // MARK: 4. El servidor no contesta
 
     func test4SiElServidorNoContestaSeDejaLaPasadaYLaSiguienteEmpiezaPorOtro() async throws {

@@ -18,6 +18,8 @@ struct EnCola: Identifiable, Equatable, Sendable {
     var reintentable: Bool
     /// El alta de su paciente también está en la cola.
     var conAltaEnCola = false
+    /// El servidor perdió a su paciente: sale cuando se vuelva a registrar.
+    var noEsta = false
 
     /// Por qué no se mandó, en palabras de quien captura. El servidor nunca manda el valor, solo el campo.
     @MainActor var porQue: String? {
@@ -29,7 +31,9 @@ struct EnCola: Identifiable, Equatable, Sendable {
         case "dato-invalido" where ruta.contains("firma"): return "La firma no se pudo leer. Hay que volver a firmar."
         case "dato-invalido": return "«\(Self.campo(ruta))» no es válido."
         case "paciente-pendiente":
-            return conAltaEnCola ? "Espera a que llegue el alta de la paciente." : "El servidor no tiene a esta paciente."
+            if conAltaEnCola { return "Espera a que llegue el alta de la paciente." }
+            return noEsta ? "El servidor volvió a un respaldo y ya no tiene a \(quien). Vuelve a registrarla con su firma y esto se manda solo."
+                          : "El servidor no tiene a esta paciente."
         case "error-interno", MotivoRechazo.peticionRechazada.rawValue: return "El servidor no lo pudo guardar. Se vuelve a intentar solo."
         case MotivoRechazo.pesaDeMas.rawValue: return "Pesa más de lo que el servidor acepta."
         case MotivoRechazo.ilegible.rawValue: return "El teléfono no lo pudo leer."
@@ -56,14 +60,13 @@ extension Repositorio {
             : FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.confirmadoEn == nil }, sortBy: [SortDescriptor(\.creado)])
         let eventos = (try? contexto.fetch(d)) ?? []
         guard !eventos.isEmpty else { return [] }
-        let altas = Set(((try? contexto.fetch(FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.confirmadoEn == nil && $0.tipo == "alta" }))) ?? [])
-            .compactMap { $0.dto?.pacienteId })
+        let altas = (try? altasEnCola()) ?? []
         return eventos.map { ev in
             let dto = ev.dto, id = dto?.pacienteId
             let ficha = id.flatMap { try? Uniones(contexto: contexto).ficha($0) }
             let quien = ficha?.nombreCompleto ?? dto?.paciente.map { [$0.nombre, $0.apellidoPaterno].joined(separator: " ") }
             return EnCola(id: ev.llave, tipo: ev.tipo, quien: quien ?? "Sin nombre", que: Self.que(ev.tipo, dto), creado: ev.creado, pacienteId: id,
-                          motivo: ev.motivo, reintentable: ev.reintentable, conAltaEnCola: ev.tipo != "alta" && id.map(altas.contains) == true)
+                          motivo: ev.motivo, reintentable: ev.reintentable, conAltaEnCola: ev.tipo != "alta" && id.map(altas.contains) == true, noEsta: ficha?.noEsta == true)
         }
     }
 
@@ -71,6 +74,11 @@ extension Repositorio {
     func cola(de p: Paciente) -> [EnCola] {
         let ids = (try? Uniones(contexto: contexto).fichas(de: p.id)) ?? [p.id]
         return cola().filter { $0.pacienteId.map(ids.contains) == true }
+    }
+
+    /// Las pacientes cuya alta sigue en este teléfono: falta que entre.
+    func altasEnCola() throws -> Set<String> {
+        Set(try contexto.fetch(FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.confirmadoEn == nil && $0.tipo == "alta" })).compactMap { $0.dto?.pacienteId })
     }
 
     private static func que(_ tipo: String, _ dto: EventoDTO?) -> String {

@@ -8,6 +8,7 @@ struct Repositorio {
     enum Falla: LocalizedError, Equatable {
         case sinFirma, sinTexto, faltaNombre, faltaComunidad, faltaEdad, falta(String), nacimientoInvalido, edadInvalida, notaLarga
         case sinCambios, campoNoEditable(String), campoVacio(String), motivoLargo, clasificacionLarga, visitaConEstudios
+        case noEsta(String), yaEsta, pareceOtra
         var errorDescription: String? {
             switch self {
             case .sinFirma: "Sin firma de consentimiento no se puede guardar."
@@ -25,6 +26,9 @@ struct Repositorio {
             case .motivoLargo: "El motivo no puede pasar de 200 caracteres."
             case .clasificacionLarga: "La clasificación no puede pasar de 100 caracteres."
             case .visitaConEstudios: "Hay estudios de esa visita. Corrígela o descarta antes esos estudios."
+            case .noEsta(let quien): "El servidor volvió a un respaldo y ya no tiene a \(quien). Vuelve a registrarla con su firma."
+            case .yaEsta: "El servidor ya tiene a esta paciente. No hace falta registrarla otra vez."
+            case .pareceOtra: "Estos datos parecen de otra persona. Si es ella, deja el dato como estaba y corrígelo después de guardar. Si no es ella, cancela y regístrala como nueva."
             }
         }
     }
@@ -71,8 +75,12 @@ struct Repositorio {
 
     /// Guarda la paciente y encola "alta" y "consentimiento", con el texto que se le mostró. Valida lo mismo que la API
     /// para que la cola nunca se atore.
+    /// `deNuevo`: una ficha que el servidor perdió al volver a un respaldo. Conserva su id y su folio, así que lo que
+    /// esperaba en la cola entra con esta alta. Si el teléfono que la dio de alta la vuelve a mandar, el servidor ve el
+    /// mismo id con otro contenido y decide coordinación: no quedan dos.
     @discardableResult
-    func alta(_ p: NuevaPaciente, firma: FirmaCapturada, texto: TextoConsentimiento) throws -> Paciente {
+    func alta(_ p: NuevaPaciente, firma: FirmaCapturada, texto: TextoConsentimiento, deNuevo ficha: Paciente? = nil) throws -> Paciente {
+        if let ficha, !ficha.noEsta { throw Falla.yaEsta }
         guard texto.sirve else { throw Falla.sinTexto }
         guard firma.vale else { throw Falla.sinFirma }
         let nombre = p.nombre.limpio, paterno = p.apellidoPaterno.limpio, comunidad = p.comunidad.limpio
@@ -82,25 +90,39 @@ struct Repositorio {
         if let nacimiento, FechasIA.normalizar(nacimiento) != nacimiento { throw Falla.nacimientoInvalido }
         if let edad = p.edad, !(0...120).contains(edad) { throw Falla.edadInvalida }
         guard nacimiento != nil || p.edad != nil else { throw Falla.faltaEdad }
-        let municipio = p.municipio?.limpio.nilSiVacio, entidad = p.entidadNacimiento?.limpio.nilSiVacio, externo = p.idExterno?.limpio.nilSiVacio
+        // Lo que este formulario no enseña nadie lo cambió: se queda como estaba.
+        let municipio = p.municipio?.limpio.nilSiVacio ?? (formulario.municipio == .oculto ? ficha?.municipio : nil)
+        let entidad = p.entidadNacimiento?.limpio.nilSiVacio ?? (formulario.entidadNacimiento == .oculto ? ficha?.entidadNacimiento : nil)
+        let externo = p.idExterno?.limpio.nilSiVacio ?? (formulario.idExterno == .oculto ? ficha?.idExterno : nil)
         for (campo, regla, valor) in [("municipio", formulario.municipio, municipio), ("entidadNacimiento", formulario.entidadNacimiento, entidad),
                                       ("idExterno", formulario.idExterno, externo)] where regla == .obligatorio && valor == nil {
             throw Falla.falta(CampoPaciente.enFrase(campo))
         }
 
         let ahora = Date.now
-        let paciente = Paciente(nombre: nombre, apellidoPaterno: paterno,
+        let paciente = Paciente(id: ficha?.id ?? UUID().uuidString, folio: ficha?.folio.nilSiVacio ?? Paciente.nuevoFolio(), nombre: nombre, apellidoPaterno: paterno,
                                 apellidoMaterno: p.apellidoMaterno?.limpio.nilSiVacio,
                                 nacimiento: nacimiento, edad: p.edad, edadEn: p.edad == nil ? nil : Dia.texto(ahora), comunidad: comunidad,
                                 municipio: municipio,
                                 consentimiento: ahora, consentimientoFirmado: firma.dibujo, creadaPor: autor, creada: ahora)
         paciente.entidadNacimiento = entidad
         paciente.idExterno = externo
-        try guardar([paciente], [
+        if let ficha, !Coincidencias.puedeSerElla(paciente, guardada: ficha) { throw Falla.pareceOtra }
+        let eventos = [
             EventoPendiente(tipo: "alta", payload: try JSONEncoder().encode(paciente.dto)),
             EventoPendiente(tipo: "consentimiento", payload: try JSONEncoder().encode(consentimiento(de: paciente.id, firma: firma, texto: texto, aceptado: ahora))),
-        ])
-        return paciente
+        ]
+        guard let ficha else { try guardar([paciente], eventos); return paciente }
+        do {
+            ficha.restaurar(paciente.instantanea)
+            ficha.folio = paciente.folio; ficha.creadaPor = autor; ficha.creada = ahora
+            ficha.consentimiento = ahora; ficha.consentimientoFirmado = firma.dibujo; ficha.firmaGuardada = nil
+            ficha.version = 1; ficha.sinAceptar = nil; ficha.noEsta = false; ficha.porRevisar = false
+            // Una corrección de antes ya está en lo que acaba de firmar, o la paciente dijo otra cosa: no sale después a pisarlo.
+            for (ev, _) in try correccionesPendientes(de: ficha) { contexto.delete(ev) }
+            try guardar([], eventos)
+        } catch { contexto.rollback(); throw error }
+        return ficha
     }
 
     func consentimiento(de pacienteId: String, firma: FirmaCapturada, texto: TextoConsentimiento, aceptado: Date) -> ConsentimientoDTO {
@@ -116,6 +138,7 @@ struct Repositorio {
     @discardableResult
     func agregarEstudio(_ e: NuevoEstudio, a ficha: Paciente) throws -> Estudio {
         let p = viva(de: ficha), origen = p.id == ficha.id ? nil : ficha.id
+        if p.noEsta { throw Falla.noEsta(p.nombreCompleto) }
         let (nota, clasificacion) = try textos(de: e)
 
         var registros: [any PersistentModel] = []
@@ -156,6 +179,7 @@ struct Repositorio {
     @discardableResult
     func registrarVisita(_ ficha: Paciente, motivo: String? = nil) throws -> Visita {
         let p = viva(de: ficha), origen = p.id == ficha.id ? nil : ficha.id
+        if p.noEsta { throw Falla.noEsta(p.nombreCompleto) }
         let motivo = motivo?.limpio.nilSiVacio
         if let motivo, motivo.count > 200 { throw Falla.motivoLargo }
         if let ya = try visita(de: p, dia: .now, origen: origen) { return ya }
@@ -181,6 +205,7 @@ struct Repositorio {
     /// Si el servidor no aceptó su alta, se corrige el alta. En una ficha que ya se unió se manda con el id que se
     /// tenía en pantalla: el servidor sabe a cuál va y si choca.
     func actualizar(_ p: Paciente, campos: [String: ValorCampo], desde: EdicionDatos? = nil) throws {
+        if p.noEsta { throw Falla.noEsta(p.nombreCompleto) }
         var limpios: [String: ValorCampo] = [:]
         for (k, v) in campos {
             guard Self.camposEditables.contains(k) else { throw Falla.campoNoEditable(k) }
@@ -204,7 +229,7 @@ struct Repositorio {
         if limpios["edad"] != nil { limpios["edadEn"] = .texto(Dia.hoy) }   // la edad siempre va con su fecha
         if let ev = try altaRechazada(de: p) { return try corregirAlta(ev, p, limpios) }
 
-        let ultima = try correccionPendiente(de: p), previa = ultima.flatMap {
+        let ultima = try correccionesPendientes(de: p).first, previa = ultima.flatMap {
             !$0.evento.enviado && esMio($0.evento, autor: $0.dto.autor) && ($0.dto.visto != nil || $0.evento.motivo != nil) ? $0 : nil
         }
         let sinCambiar = desde.map { d in limpios.keys.allSatisfy { d.vistos[$0] == .some(p.valor($0)) } } ?? true
@@ -242,14 +267,11 @@ struct Repositorio {
     /// Lo capturó quien está usando el teléfono. El nombre solo cuenta si de ninguno se sabe la cuenta.
     func esMio(_ ev: EventoPendiente, autor suyo: String?) -> Bool { ev.login == nil && login == nil ? suyo == autor : ev.login == login }
 
-    /// La última por mandar, de quien sea.
-    private func correccionPendiente(de p: Paciente) throws -> (evento: EventoPendiente, dto: ActualizacionDTO)? {
+    /// Las que faltan por mandar, de quien sean, la última primero.
+    private func correccionesPendientes(de p: Paciente) throws -> [(evento: EventoPendiente, dto: ActualizacionDTO)] {
         let d = FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.tipo == "actualizacion" && $0.confirmadoEn == nil },
                                                  sortBy: [SortDescriptor(\.creado, order: .reverse)])
-        for ev in try contexto.fetch(d) {
-            if let a = ev.dto?.actualizacion, a.pacienteId == p.id { return (ev, a) }
-        }
-        return nil
+        return try contexto.fetch(d).compactMap { ev in ev.dto?.actualizacion.flatMap { $0.pacienteId == p.id ? (ev, $0) : nil } }
     }
 
     /// Visitas de la paciente, la más reciente primero.
