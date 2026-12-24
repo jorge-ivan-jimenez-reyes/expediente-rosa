@@ -245,6 +245,44 @@ final class PerdidaTests: XCTestCase {
         XCTAssertNotNil(servidor.base.registros[try XCTUnwrap(e.visitaId)])
     }
 
+    /// Un estudio que ya esperaba conserva su visita al volver a registrarla: dice en qué jornada fue.
+    func testVolverARegistrarNoBorraLaVisitaDeUnEstudioQueEspera() async throws {
+        let respaldo = servidor.base
+        let otro = try telefono("tel-otro"), s = try telefono("tel-este")
+        let vieja = try otro.repositorio.registrarVisita(try otro.repositorio.alta(datos, firma: .demo, texto: .demo)).id
+        try await otro.sincronizar()
+        try await s.prepararJornada(comunidad: "Prueba")
+        try await s.sincronizar()
+        let p = try XCTUnwrap(s.repositorio.pacientes().first)
+        let e = try s.repositorio.agregarEstudio(NuevoEstudio(tipo: .papanicolaou), a: p)
+        XCTAssertEqual(e.visitaId, vieja)
+        servidor.restaurar(respaldo)
+        try await s.sincronizar()
+        try s.repositorio.alta(NuevaPaciente(p), firma: .demo, texto: .demo, deNuevo: p)
+        XCTAssertEqual(s.repositorio.visitas(de: p).map(\.id), [vieja])
+    }
+
+    /// El respaldo sí tiene a la paciente, pero no la visita que registró otro teléfono después.
+    func testSiSoloSePerdioLaVisitaElEstudioDeHoyLlevaOtraYLaViejaVuelveAServirSiReaparece() async throws {
+        let otro = try telefono("tel-otro"), s = try telefono("tel-este")
+        let suya = try otro.repositorio.alta(datos, firma: .demo, texto: .demo)
+        try await otro.sincronizar()
+        let respaldo = servidor.base
+        let vieja = try otro.repositorio.registrarVisita(suya).id
+        try await otro.sincronizar()
+        try await s.prepararJornada(comunidad: "Prueba")
+        try await s.sincronizar()
+        let p = try XCTUnwrap(s.repositorio.pacientes().first)
+        XCTAssertEqual(try s.repositorio.visita(de: p, dia: .now)?.id, vieja)
+        servidor.restaurar(respaldo)
+        try await s.sincronizar()
+        XCTAssertFalse(p.noEsta)
+        XCTAssertNil(try s.repositorio.visita(de: p, dia: .now))
+        try await otro.sincronizar()   // quien la registró la vuelve a mandar
+        try await s.prepararJornada(comunidad: "Prueba")
+        XCTAssertEqual(try s.repositorio.visita(de: p, dia: .now)?.id, vieja)
+    }
+
     /// Con una señal que solo alcanza para una consulta, en cada vuelta se avanza: las que ya se sabe que no están van al final.
     func testConPocaSenalSeAcabaDePreguntarPorTodas() async throws {
         let s = try telefono("tel-este"), otro = try telefono("tel-otro")

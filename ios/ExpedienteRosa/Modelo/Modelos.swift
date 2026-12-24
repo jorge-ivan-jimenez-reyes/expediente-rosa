@@ -152,6 +152,8 @@ final class Visita {
     var jornada: String? = nil
     /// De qué ficha venía antes de una unión, para poder deshacerla.
     var fichaOriginal: String? = nil
+    /// La capturó otro teléfono y el servidor se restauró: hasta que vuelva a bajar no se le cuelga un estudio.
+    var porRevisar: Bool = false
 
     init(id: String = UUID().uuidString, pacienteId: String, fecha: Date = .now, comunidad: String,
          motivo: String? = nil, registradaPor: String, estado: String? = nil, jornada: String? = nil) {

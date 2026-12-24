@@ -120,9 +120,6 @@ struct Repositorio {
             ficha.version = 1; ficha.sinAceptar = nil; ficha.noEsta = false; ficha.porRevisar = false
             // Una corrección de antes ya está en lo que acaba de firmar, o la paciente dijo otra cosa: no sale después a pisarlo.
             for (ev, _) in try correccionesPendientes(de: ficha) { contexto.delete(ev) }
-            // Las visitas que se bajaron se perdieron con ella: un estudio de hoy no puede colgar de una que el servidor no tiene.
-            let porMandar = Set(try contexto.fetch(FetchDescriptor<EventoPendiente>(predicate: #Predicate { $0.tipo == "visita" })).compactMap { $0.dto?.visita?.id })
-            for v in visitas(de: ficha) where !porMandar.contains(v.id) { contexto.delete(v) }
             try guardar([], eventos)
         } catch { contexto.rollback(); throw error }
         return ficha
@@ -292,7 +289,7 @@ struct Repositorio {
         let inicio = cal.startOfDay(for: dia)
         guard let fin = cal.date(byAdding: .day, value: 1, to: inicio) else { return nil }
         let id = p.id
-        let d = FetchDescriptor<Visita>(predicate: #Predicate { $0.pacienteId == id && $0.fecha >= inicio && $0.fecha < fin && $0.fichaOriginal == origen },
+        let d = FetchDescriptor<Visita>(predicate: #Predicate { $0.pacienteId == id && $0.fecha >= inicio && $0.fecha < fin && $0.fichaOriginal == origen && !$0.porRevisar },
                                         sortBy: [SortDescriptor(\.fecha)])
         return try contexto.fetch(d).first
     }

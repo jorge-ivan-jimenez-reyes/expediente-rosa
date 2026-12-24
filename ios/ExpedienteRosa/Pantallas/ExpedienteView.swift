@@ -23,7 +23,7 @@ struct ExpedienteView: View {
         _visitas = Query(filter: #Predicate<Visita> { $0.pacienteId == id }, sort: \Visita.fecha, order: .reverse)
     }
 
-    private var vinoHoy: Bool { visitas.contains { Calendar.current.isDateInToday($0.fecha) } }
+    private var vinoHoy: Bool { visitas.contains { !$0.porRevisar && Calendar.current.isDateInToday($0.fecha) } }
 
     /// Estudios agrupados por visita (fecha + comunidad). Los estudios viejos sin visita se agrupan por día.
     private var grupos: [GrupoVisita] {
