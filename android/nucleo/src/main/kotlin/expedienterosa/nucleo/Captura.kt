@@ -109,18 +109,15 @@ class Captura(
             edadEn = if (datos.sabeFecha) null else hoy.toString(),
             comunidad = datos.comunidad.trim(),
             // Un campo que esta organización no usa no viaja, aunque se haya escrito antes de cambiar la configuración.
-            municipio = datos.municipio.limpio().takeIf { formulario.municipio != Campo.OCULTO },
-            entidadNacimiento = datos.entidadNacimiento.limpio().takeIf { formulario.entidadNacimiento != Campo.OCULTO },
-            idExterno = datos.idExterno.limpio().takeIf { formulario.idExterno != Campo.OCULTO },
+            // Si vuelve a registrarse conserva el que ya tenía: nadie lo cambió.
+            municipio = if (formulario.municipio == Campo.OCULTO) perdida?.paciente?.municipio else datos.municipio.limpio(),
+            entidadNacimiento = if (formulario.entidadNacimiento == Campo.OCULTO) perdida?.paciente?.entidadNacimiento else datos.entidadNacimiento.limpio(),
+            idExterno = if (formulario.idExterno == Campo.OCULTO) perdida?.paciente?.idExterno else datos.idExterno.limpio(),
             consentimiento = ahora,
             creadaPor = quien,
             creada = ahora,
         )
-        // Lo que esta organización ya no pregunta no se compara.
-        val antes = perdida?.paciente?.let { p ->
-            p.copy(idExterno = p.idExterno.takeIf { formulario.idExterno != Campo.OCULTO }, entidadNacimiento = p.entidadNacimiento.takeIf { formulario.entidadNacimiento != Campo.OCULTO })
-        }
-        if (antes != null && !puedeSerElla(antes, paciente)) {
+        if (perdida != null && !puedeSerElla(perdida.paciente, paciente)) {
             throw DatoInvalido("Estos datos parecen de otra persona. Si es ella, déjalos como estaban y corrígelos después. Si no, regístrala como nueva.")
         }
         val consentimiento = Consentimiento(nuevoId(), paciente.id, texto.version, texto.huella, ahora, quien, firma)

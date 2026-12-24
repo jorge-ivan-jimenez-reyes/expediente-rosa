@@ -175,14 +175,15 @@ fun Paciente.paraComparar() = DatosPaciente(nombre, apellidoPaterno, apellidoMat
  * se quedaría con los estudios de otra. Casos en `contrato/casos-volver-a-registrar.json`.
  */
 fun puedeSerElla(guardada: Paciente, escrita: Paciente): Boolean {
-    fun nombres(p: Paciente) = DatosPaciente(p.nombre, p.apellidoPaterno, p.apellidoMaterno)
-    fun parecido(b: DatosPaciente) = Coincidencias.comparar(nombres(guardada), b, 0).puntaje
-    fun cambio(antes: String?, ahora: String?) = !antes.isNullOrBlank() && !antes.trim().equals(ahora?.trim(), ignoreCase = true)
-    val e = nombres(escrita)
-    val volteada = e.apellidoMaterno?.ifEmpty { null }?.let { e.copy(apellidoPaterno = it, apellidoMaterno = e.apellidoPaterno) }
-    if (maxOf(parecido(e), volteada?.let(::parecido) ?: 0.0) < 0.64) return false
-    if (cambio(guardada.idExterno, escrita.idExterno) || cambio(guardada.entidadNacimiento, escrita.entidadNacimiento)) return false
-    if (guardada.nacimiento != null && escrita.nacimiento != null) return guardada.nacimiento == escrita.nacimiento
+    fun suena(s: String?) = Coincidencias.normalizar(s.orEmpty()).split(' ').joinToString(" ", transform = Coincidencias::fonetica)
+    fun nombres(p: Paciente) = listOf(p.nombre, p.apellidoPaterno, p.apellidoMaterno).map(::suena)
+    val (nombre, paterno, materno) = nombres(guardada)
+    val (otroNombre, otroPaterno, otroMaterno) = nombres(escrita)
+    val seLlamaIgual = nombre == otroNombre &&
+        ((paterno == otroPaterno && (materno.isEmpty() || materno == otroMaterno)) || (paterno == otroMaterno && materno == otroPaterno))
+    fun sigue(antes: String?, ahora: String?) = antes.isNullOrBlank() || antes.trim().equals(ahora?.trim(), ignoreCase = true)
+    if (!seLlamaIgual || !sigue(guardada.nacimiento, escrita.nacimiento)) return false
+    if (!sigue(guardada.idExterno, escrita.idExterno) || !sigue(guardada.entidadNacimiento, escrita.entidadNacimiento)) return false
     val (antes, ahora) = listOf(guardada, escrita).map { Edad.anioEstimado(it.nacimiento, it.edad, it.edadEn) }
     return antes == null || ahora == null || abs(antes - ahora) <= 1
 }

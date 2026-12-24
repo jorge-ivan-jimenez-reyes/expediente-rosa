@@ -693,6 +693,20 @@ class SincronizadorTest {
         assertNotEquals(f.id, enfermera.captura.alta(otra, ServidorFalso.ORGANIZACION, FIRMA).id)
     }
 
+    @Test fun `volver a registrar conserva lo que la organización ya no pregunta`() {
+        val restaurar = servidor.respaldo()
+        val medico = Telefono("medico")
+        val f = medico.captura.alta(NuevaPaciente("Perdida", "Ficticia", edad = "52", comunidad = "Comunidad Ficticia", entidadNacimiento = "Oaxaca", idExterno = "FIC-1"), ServidorFalso.ORGANIZACION, FIRMA)
+        medico.sync.ponerAlDia()
+        enfermera.almacen.pedirDespues(f.id)
+        enfermera.sync.ponerAlDia()
+        restaurar()
+        enfermera.sync.ponerAlDia()
+        val oculto = ServidorFalso.ORGANIZACION.copy(formulario = Formulario(Campo.OCULTO, Campo.OCULTO, Campo.OCULTO))
+        val nueva = enfermera.captura.alta(NuevaPaciente("Perdida", "Ficticia", edad = "52", comunidad = "Comunidad Ficticia"), oculto, FIRMA, f.id).paciente
+        assertEquals("FIC-1" to "Oaxaca", nueva.idExterno to nueva.entidadNacimiento)
+    }
+
     @Test fun `un aviso que se está comprobando no se da por leído aunque la pantalla no lo supiera`() {
         enfermera.almacen.agregarA(Ajuste.AVISAR + "enfermeria-1", listOf("dudoso", "claro"))
         enfermera.almacen.agregarA(Ajuste.AVISOS_REDIRIGIDOS, listOf("dudoso"))
