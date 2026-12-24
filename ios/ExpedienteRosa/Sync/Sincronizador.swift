@@ -267,6 +267,8 @@ final class Sincronizador {
     func prepararJornada(comunidad: String) async throws -> Int {
         guard enLinea else { throw ErrorSync.sinSenal }
         if let s = servidorAjeno { throw ErrorSync.otroServidor(s) }
+        // Sin saber de qué base es lo que se baja, después no se nota que la restauraron.
+        if try estado().epoca == nil { _ = try await bajarDecisiones() }
         return try await bajar(comunidad: comunidad)
     }
 

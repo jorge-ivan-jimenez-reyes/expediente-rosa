@@ -71,11 +71,9 @@ final class R7Tests: XCTestCase {
     // MARK: Contrato. `epoca` en POST /sync
 
     func testElEnvioLlevaLaEpocaSoloSiYaSeConoce() async throws {
-        enServidor()
-        let s = try telefono()
-        let p = try await bajada(s)
-        for municipio in ["Tonila", "Tuxpan"] {
-            try s.repositorio.actualizar(p, campos: ["municipio": .texto(municipio)])
+        let s = try telefono()   // no ha bajado nada: lo primero que hace es capturar
+        for nombre in ["Primera", "Segunda"] {
+            try s.repositorio.alta(NuevaPaciente(nombre: nombre, apellidoPaterno: "Ficticia", edad: 47, comunidad: "Prueba"), firma: .demo, texto: .demo)
             try await s.sincronizar()
         }
         XCTAssertEqual(envios.map { $0["epoca"] as? String }, [nil, "epoca-1"])

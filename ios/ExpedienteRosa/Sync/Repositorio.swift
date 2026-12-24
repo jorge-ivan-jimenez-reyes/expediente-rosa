@@ -290,7 +290,7 @@ struct Repositorio {
         guard let fin = cal.date(byAdding: .day, value: 1, to: inicio) else { return nil }
         let id = p.id
         let d = FetchDescriptor<Visita>(predicate: #Predicate { $0.pacienteId == id && $0.fecha >= inicio && $0.fecha < fin && $0.fichaOriginal == origen && !$0.porRevisar },
-                                        sortBy: [SortDescriptor(\.fecha)])
+                                        sortBy: [SortDescriptor(\.fecha, order: .reverse)])
         return try contexto.fetch(d).first
     }
 

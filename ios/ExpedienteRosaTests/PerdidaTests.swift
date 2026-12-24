@@ -283,6 +283,30 @@ final class PerdidaTests: XCTestCase {
         XCTAssertEqual(try s.repositorio.visita(de: p, dia: .now)?.id, vieja)
     }
 
+    /// Este teléfono solo había bajado la comunidad: todavía no hablaba de nada más con el servidor cuando lo restauraron.
+    func testLaPrimeraDescargaYaSabeDeQueBaseEs() async throws {
+        let otro = try telefono("tel-otro"), s = try telefono("tel-este")
+        let suya = try otro.repositorio.alta(datos, firma: .demo, texto: .demo)
+        try await otro.sincronizar()
+        let respaldo = servidor.base
+        try otro.repositorio.registrarVisita(suya)
+        try await otro.sincronizar()
+        try await s.prepararJornada(comunidad: "Prueba")
+        servidor.restaurar(respaldo)
+        try await s.sincronizar()
+        XCTAssertNil(try s.repositorio.visita(de: try XCTUnwrap(s.repositorio.pacientes().first), dia: .now))
+    }
+
+    /// La paciente vino dos veces el mismo día: lo de la tarde va con la visita de la tarde.
+    func testConDosVisitasElMismoDiaElEstudioVaConLaMasReciente() throws {
+        let s = try telefono("tel-este"), p = try s.repositorio.alta(datos, firma: .demo, texto: .demo)
+        let dia = Calendar.current.startOfDay(for: .now)
+        let temprano = Visita(pacienteId: p.id, fecha: dia.addingTimeInterval(1), comunidad: "Norte", registradaPor: "otra")
+        let tarde = Visita(pacienteId: p.id, fecha: dia.addingTimeInterval(2), comunidad: "Sur", registradaPor: "otra")
+        s.contexto.insert(temprano); s.contexto.insert(tarde)
+        XCTAssertEqual(try s.repositorio.agregarEstudio(NuevoEstudio(tipo: .mastografia), a: p).visitaId, tarde.id)
+    }
+
     /// Con una señal que solo alcanza para una consulta, en cada vuelta se avanza: las que ya se sabe que no están van al final.
     func testConPocaSenalSeAcabaDePreguntarPorTodas() async throws {
         let s = try telefono("tel-este"), otro = try telefono("tel-otro")
