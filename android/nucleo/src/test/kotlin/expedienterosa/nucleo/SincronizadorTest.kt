@@ -703,6 +703,8 @@ class SincronizadorTest {
         restaurar()
         enfermera.sync.ponerAlDia()
         val oculto = ServidorFalso.ORGANIZACION.copy(formulario = Formulario(Campo.OCULTO, Campo.OCULTO, Campo.OCULTO))
+        // Se escribió otro antes de que dejaran de preguntarlo: lo que se dijo cuenta.
+        assertThrows(DatoInvalido::class.java) { enfermera.captura.alta(NuevaPaciente("Perdida", "Ficticia", edad = "52", comunidad = "Comunidad Ficticia", idExterno = "FIC-2"), oculto, FIRMA, f.id) }
         val nueva = enfermera.captura.alta(NuevaPaciente("Perdida", "Ficticia", edad = "52", comunidad = "Comunidad Ficticia"), oculto, FIRMA, f.id).paciente
         assertEquals("FIC-1" to "Oaxaca", nueva.idExterno to nueva.entidadNacimiento)
     }

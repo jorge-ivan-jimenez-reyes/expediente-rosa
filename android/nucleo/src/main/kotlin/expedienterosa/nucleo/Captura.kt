@@ -110,9 +110,9 @@ class Captura(
             comunidad = datos.comunidad.trim(),
             // Un campo que esta organización no usa no viaja, aunque se haya escrito antes de cambiar la configuración.
             // Si vuelve a registrarse conserva el que ya tenía: nadie lo cambió.
-            municipio = if (formulario.municipio == Campo.OCULTO) perdida?.paciente?.municipio else datos.municipio.limpio(),
-            entidadNacimiento = if (formulario.entidadNacimiento == Campo.OCULTO) perdida?.paciente?.entidadNacimiento else datos.entidadNacimiento.limpio(),
-            idExterno = if (formulario.idExterno == Campo.OCULTO) perdida?.paciente?.idExterno else datos.idExterno.limpio(),
+            municipio = if (formulario.municipio == Campo.OCULTO) perdida?.let { datos.municipio.limpio() ?: it.paciente.municipio } else datos.municipio.limpio(),
+            entidadNacimiento = if (formulario.entidadNacimiento == Campo.OCULTO) perdida?.let { datos.entidadNacimiento.limpio() ?: it.paciente.entidadNacimiento } else datos.entidadNacimiento.limpio(),
+            idExterno = if (formulario.idExterno == Campo.OCULTO) perdida?.let { datos.idExterno.limpio() ?: it.paciente.idExterno } else datos.idExterno.limpio(),
             consentimiento = ahora,
             creadaPor = quien,
             creada = ahora,
