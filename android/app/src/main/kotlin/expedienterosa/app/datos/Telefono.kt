@@ -5,6 +5,7 @@ import expedienterosa.nucleo.Ajuste
 import expedienterosa.nucleo.Captura
 import expedienterosa.nucleo.ClienteApi
 import expedienterosa.nucleo.Cuenta
+import expedienterosa.nucleo.EstadoEvento
 import expedienterosa.nucleo.Falla
 import expedienterosa.nucleo.Ficha
 import expedienterosa.nucleo.Jornada
@@ -259,7 +260,11 @@ class Telefono(
 
     suspend fun prepararComunidad(comunidad: String, entidad: String): Int = enDisco {
         trabajando {
-            sincronizador.prepararComunidad(comunidad).also { almacen.ponerAjuste(Ajuste.ENTIDAD, entidad.ifBlank { null }) }
+            sincronizador.prepararComunidad(comunidad).also {
+                almacen.ponerAjuste(Ajuste.ENTIDAD, entidad.ifBlank { null })
+                // Si la lista vino de otra base, lo confirmado volvió a la cola.
+                if (almacen.eventos(EstadoEvento.PENDIENTE).isNotEmpty()) programar()
+            }
         }
     }
 

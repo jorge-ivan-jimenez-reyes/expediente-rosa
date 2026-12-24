@@ -99,6 +99,19 @@ class TelefonoTest {
         assertEquals(1, servidor.pacientes.size)
     }
 
+    @Test fun `si al bajar una comunidad la base resulta ser otra, lo recuperado queda programado para mandarse`() = runBlocking {
+        telefono.entrar("enfermeria-1", "x")
+        val restaurar = servidor.respaldo()
+        telefono.alta()
+        telefono.ponerAlDia()
+        WorkManager.getInstance(app).cancelAllWork().result.get()
+        restaurar()
+        telefono.prepararComunidad("Comunidad Ficticia", "")
+        assertTrue(cola().isNotEmpty())
+        val trabajos = WorkManager.getInstance(app).getWorkInfosForUniqueWork(TrabajoSync.AHORA).get()
+        assertTrue(trabajos.any { it.state == WorkInfo.State.ENQUEUED })
+    }
+
     @Test fun `al salir queda lo que falta mandar y nada más`() = runBlocking {
         telefono.entrar("medico-1", "x")
         val mandada = telefono.alta("Mandada")
