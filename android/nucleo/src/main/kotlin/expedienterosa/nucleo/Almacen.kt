@@ -169,8 +169,10 @@ fun Almacen.heredarAvisos() = enTransaccion {
 
 /** La cuenta [login] ya leyó que [estudios] están por confirmar. */
 fun Almacen.enterado(login: String, estudios: Set<String>) = enTransaccion {
-    quitarDe(Ajuste.AVISAR + login, estudios)
-    agregarA(Ajuste.AVISOS_LEIDOS + login, conjunto(Ajuste.AVISOS_HEREDADOS) intersect estudios)
+    // La pantalla ya no ofrece quitar los que se están comprobando, pero pudo cambiar la base mientras se tocaba el botón.
+    val seSabe = estudios - (conjunto(Ajuste.AVISOS_REDIRIGIDOS) - leer<Map<String, String>>(Ajuste.PACIENTE_POR_CONFIRMAR).orEmpty().keys)
+    quitarDe(Ajuste.AVISAR + login, seSabe)
+    agregarA(Ajuste.AVISOS_LEIDOS + login, conjunto(Ajuste.AVISOS_HEREDADOS) intersect seSabe)
 }
 
 internal fun Almacen.apuntarPacientes(deEstudio: Map<String, String>) =

@@ -169,3 +169,20 @@ object Coincidencias {
 data class Candidata(val ficha: Ficha, val puntaje: Double, val razones: List<String>)
 
 fun Paciente.paraComparar() = DatosPaciente(nombre, apellidoPaterno, apellidoMaterno, nacimiento, edad, edadEn, comunidad)
+
+/**
+ * Si con lo [escrita] se puede volver a registrar a la [guardada] con su mismo id. Más estricta que buscar: una homónima
+ * se quedaría con los estudios de otra. Casos en `contrato/casos-volver-a-registrar.json`.
+ */
+fun puedeSerElla(guardada: Paciente, escrita: Paciente): Boolean {
+    fun nombres(p: Paciente) = DatosPaciente(p.nombre, p.apellidoPaterno, p.apellidoMaterno)
+    fun parecido(b: DatosPaciente) = Coincidencias.comparar(nombres(guardada), b, 0).puntaje
+    fun cambio(antes: String?, ahora: String?) = !antes.isNullOrBlank() && !antes.trim().equals(ahora?.trim(), ignoreCase = true)
+    val e = nombres(escrita)
+    val volteada = e.apellidoMaterno?.ifEmpty { null }?.let { e.copy(apellidoPaterno = it, apellidoMaterno = e.apellidoPaterno) }
+    if (maxOf(parecido(e), volteada?.let(::parecido) ?: 0.0) < 0.64) return false
+    if (cambio(guardada.idExterno, escrita.idExterno) || cambio(guardada.entidadNacimiento, escrita.entidadNacimiento)) return false
+    if (guardada.nacimiento != null && escrita.nacimiento != null) return guardada.nacimiento == escrita.nacimiento
+    val (antes, ahora) = listOf(guardada, escrita).map { Edad.anioEstimado(it.nacimiento, it.edad, it.edadEn) }
+    return antes == null || ahora == null || abs(antes - ahora) <= 1
+}

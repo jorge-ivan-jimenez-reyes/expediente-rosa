@@ -116,6 +116,13 @@ class Captura(
             creadaPor = quien,
             creada = ahora,
         )
+        // Lo que esta organización ya no pregunta no se compara.
+        val antes = perdida?.paciente?.let { p ->
+            p.copy(idExterno = p.idExterno.takeIf { formulario.idExterno != Campo.OCULTO }, entidadNacimiento = p.entidadNacimiento.takeIf { formulario.entidadNacimiento != Campo.OCULTO })
+        }
+        if (antes != null && !puedeSerElla(antes, paciente)) {
+            throw DatoInvalido("Estos datos parecen de otra persona. Si es ella, déjalos como estaban y corrígelos después. Si no, regístrala como nueva.")
+        }
         val consentimiento = Consentimiento(nuevoId(), paciente.id, texto.version, texto.huella, ahora, quien, firma)
         val ficha = Ficha(paciente)
         almacen.guardar(ficha)

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -675,6 +676,33 @@ class SincronizadorTest {
         assertEquals(1, servidor.pacientes.size)
     }
 
+    @Test fun `una homónima no se queda con lo que esperaba la que el servidor perdió`() {
+        val restaurar = servidor.respaldo()
+        val medico = Telefono("medico")
+        val f = medico.alta("Perdida")
+        medico.sync.ponerAlDia()
+        enfermera.almacen.pedirDespues(f.id)
+        enfermera.sync.ponerAlDia()
+        restaurar()
+        enfermera.sync.ponerAlDia()
+        val otra = NuevaPaciente("Perdida", "Ficticia", edad = "35", comunidad = "Comunidad Ficticia")
+        val e = assertThrows(DatoInvalido::class.java) { enfermera.captura.alta(otra, ServidorFalso.ORGANIZACION, FIRMA, f.id) }
+        assertTrue("regístrala como nueva" in e.message!!)
+        assertEquals(setOf(f.id), enfermera.almacen.leer<Set<String>>(Ajuste.NO_ESTAN))
+        assertEquals(0, enfermera.pendientes())
+        assertNotEquals(f.id, enfermera.captura.alta(otra, ServidorFalso.ORGANIZACION, FIRMA).id)
+    }
+
+    @Test fun `un aviso que se está comprobando no se da por leído aunque la pantalla no lo supiera`() {
+        enfermera.almacen.agregarA(Ajuste.AVISAR + "enfermeria-1", listOf("dudoso", "claro"))
+        enfermera.almacen.agregarA(Ajuste.AVISOS_REDIRIGIDOS, listOf("dudoso"))
+        enfermera.almacen.enterado("enfermeria-1", setOf("dudoso", "claro"))
+        assertEquals(setOf("dudoso"), enfermera.almacen.leer<Set<String>>(Ajuste.AVISAR + "enfermeria-1"))
+        enfermera.almacen.apuntarPacientes(mapOf("dudoso" to "p"))
+        enfermera.almacen.enterado("enfermeria-1", setOf("dudoso"))
+        assertEquals(emptySet<String>(), enfermera.almacen.leer<Set<String>>(Ajuste.AVISAR + "enfermeria-1"))
+    }
+
     @Test fun `una corrección de antes no pisa lo que la paciente acaba de firmar al volver a registrarla`() {
         val restaurar = servidor.respaldo()
         val medico = Telefono("medico")
@@ -682,19 +710,19 @@ class SincronizadorTest {
         medico.sync.ponerAlDia()
         enfermera.almacen.pedirDespues(f.id)
         enfermera.sync.ponerAlDia()
-        enfermera.corregir(f.id, CamposEditables(apellidoPaterno = "López"))
+        enfermera.corregir(f.id, CamposEditables(apellidoPaterno = "Fictizia"))
         restaurar()
         enfermera.sync.ponerAlDia()
         assertEquals("paciente-pendiente", enfermera.almacen.eventos(EstadoEvento.PENDIENTE).single().motivo)
         assertEquals(setOf(f.id), enfermera.almacen.leer<Set<String>>(Ajuste.NO_ESTAN))
 
-        enfermera.captura.alta(NuevaPaciente("Perdida", "García", edad = "52", comunidad = "Comunidad Ficticia"), ServidorFalso.ORGANIZACION, FIRMA, f.id)
+        enfermera.captura.alta(NuevaPaciente("Perdida", "Fictisia", edad = "52", comunidad = "Comunidad Ficticia"), ServidorFalso.ORGANIZACION, FIRMA, f.id)
         val conflictos = List(2) { enfermera.sync.ponerAlDia().cola.conflictos }
-        assertEquals("García" to "1", enServidor(f.id, "apellidoPaterno") to servidor.pacientes[f.id]!!["version"].toString())
+        assertEquals("Fictisia" to "1", enServidor(f.id, "apellidoPaterno") to servidor.pacientes[f.id]!!["version"].toString())
         assertEquals(1, conflictos.sum())
         assertEquals(0, enfermera.pendientes())
         enfermera.sync.ponerAlDia()
-        assertEquals("García", enfermera.almacen.ficha(f.id)!!.paciente.apellidoPaterno)
+        assertEquals("Fictisia", enfermera.almacen.ficha(f.id)!!.paciente.apellidoPaterno)
     }
 
     @Test fun `un aviso que apuntaba a la que quedó de una unión la olvida si el respaldo es de antes de unirlas`() {
