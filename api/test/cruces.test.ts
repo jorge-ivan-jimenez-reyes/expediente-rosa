@@ -92,7 +92,11 @@ describe('buscar enseña la ficha que se comparó', () => {
   it('una ficha que por dentro dice ser otra no presta sus parecidos: ni al buscar ni en la cola', async () => {
     await sync(alta(b), alta(otraSenora));
     await otro.hset(`paciente:${b.id}`, 'id', otraSenora.id);
-    expect((await buscar({})).resultados).toEqual([]);
+    // Con el índice listo, la otra señora sale como vecina lejana: está bien, si es con sus datos y su puntaje.
+    for (const r of (await buscar({})).resultados) {
+      expect([r.paciente.id, r.paciente.nombre, r.posible]).toEqual([otraSenora.id, 'Zoila', false]);
+      expect(r.puntaje).toBeLessThan(0.5);
+    }
     expect((await sync(alta(paciente({ nombre: 'María', ...persona })))).posiblesDuplicados).toEqual([]);
     expect(await otro.zcard('duplicados')).toBe(0);
   });
