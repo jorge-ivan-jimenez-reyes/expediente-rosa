@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.time.Clock
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.TextStyle
@@ -254,7 +255,7 @@ class Captura(
         val juntas = fichas.map { it.id }.filter { vivas[it] == vivas[fichaId] }
         val hoy = reloj.hoy()
         val dudosas = almacen.conjunto(Ajuste.POR_CONCILIAR)
-        almacen.visitas(juntas).firstOrNull { diaDe(it.fecha, reloj.zone) == hoy && it.id !in dudosas }?.let { return it }
+        almacen.visitas(juntas).filter { diaDe(it.fecha, reloj.zone) == hoy && it.id !in dudosas }.maxByOrNull { Instant.parse(it.fecha) }?.let { return it }
         val comunidad = almacen.ajuste(Ajuste.COMUNIDAD)?.limpio() ?: ficha.paciente.comunidad
         val visita = Visita(
             nuevoId(), fichaId, reloj.ahoraIso(), ficha.paciente.comunidad, "jornada de tamizaje", autor(),

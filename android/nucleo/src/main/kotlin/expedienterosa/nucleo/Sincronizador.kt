@@ -50,6 +50,8 @@ class Sincronizador(
         val limpia = comunidad.trim()
         if (limpia.isEmpty()) throw DatoInvalido("Escribe la comunidad.")
         val token = token()
+        // Sin saber de qué base es lo que se baja, después no se nota que la restauraron.
+        if (almacen.ajuste(Ajuste.EPOCA) == null) bajarDecisiones(token)
         val cuantas = bajarComunidad(limpia, token)
         almacen.ponerAjuste(Ajuste.COMUNIDAD, limpia)
         cuantas

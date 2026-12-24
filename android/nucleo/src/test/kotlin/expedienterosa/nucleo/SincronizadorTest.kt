@@ -206,6 +206,27 @@ class SincronizadorTest {
         assertNotNull(enfermera.almacen.ficha(a.id)) // no se borra aunque el servidor ya no la conozca
     }
 
+    @Test fun `la primera descarga ya sabe de qué base es`() {
+        val otro = Telefono("medico")
+        val f = otro.alta()
+        otro.sync.ponerAlDia()
+        val restaurar = servidor.respaldo()
+        val vieja = otro.captura.visita(f.id).id
+        otro.sync.ponerAlDia()
+        enfermera.sync.prepararComunidad("Comunidad Ficticia")
+        restaurar()
+        enfermera.sync.ponerAlDia()
+        assertNotEquals(vieja, enfermera.captura.visita(f.id).id)
+    }
+
+    @Test fun `con dos visitas el mismo día, el estudio va con la más reciente`() {
+        val f = enfermera.alta()
+        val temprano = enfermera.captura.visita(f.id)
+        val tarde = temprano.copy(id = "00000000-0000-4000-8000-000000000001", fecha = "2026-12-23T20:00:00.000Z", comunidad = "Sur")
+        enfermera.almacen.guardar(tarde)
+        assertEquals(tarde.id, enfermera.captura.visita(f.id).id)
+    }
+
     /** Una corrección confirmada que el respaldo no tenía y otra, encima de esa, que sigue en la cola. */
     private fun restaurarConUnaCorreccionEncima(): String {
         val f = enfermera.alta()
