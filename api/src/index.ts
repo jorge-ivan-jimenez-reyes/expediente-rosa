@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { etag } from 'hono/etag';
+import { etag, RETAINED_304_HEADERS } from 'hono/etag';
 import { secureHeaders } from 'hono/secure-headers';
 import { problemasDeConfig } from './config';
 import { CamposEditables, conNombreDeHoy, Consentimiento, Estudio, EventoV1, motivoDe, Paciente, PROTOCOLO, Sync, SyncV1, Visita, type Actualizacion, type Evento } from './esquemas';
@@ -1261,10 +1261,13 @@ app.post('/sync', solo(...BRIGADA), async (c) => {
 
 // Antes de salir a la jornada: el teléfono baja las pacientes de esa comunidad
 // para poder reconocerlas sin señal.
-app.get('/pacientes', solo(...BRIGADA), etag(), sinUnionEnMedio(async (c) => {
+// Quien baja sabe así de qué base es, aunque la hayan restaurado entre una petición y otra.
+const conEpoca = async (c: Context) => c.header('X-Epoca', await leerEpoca());
+app.get('/pacientes', solo(...BRIGADA), etag({ retainedHeaders: [...RETAINED_304_HEADERS, 'x-epoca'] }), sinUnionEnMedio(async (c) => {
   const comunidad = c.req.query('comunidad')?.trim();
   // Todas de un golpe, nadie: con 60,000 son 75 MB y tumban la API. Las cifras del panel salen de /resumen.
   if (!comunidad) return c.json({ error: 'Elige una comunidad para bajar a sus pacientes.' }, 400);
+  await conEpoca(c);
   const ids = await valkey.smembers(K.comunidad(comunidad));
   const pacientes = [];
   for (const lote of enLotes(ids)) for (const p of await leerFichas(lote)) pacientes.push(ver(c, 'paciente', p));
@@ -1272,6 +1275,7 @@ app.get('/pacientes', solo(...BRIGADA), etag(), sinUnionEnMedio(async (c) => {
 }));
 
 app.get('/pacientes/:id', solo(...TODOS), sinUnionEnMedio(async (c) => {
+  await conEpoca(c);
   const p = await leerPaciente(c.req.param('id')!);
   if (!p) return c.json({ error: 'no existe' }, 404);
   return c.json(ver(c, 'paciente', { ...p, ...(await resumenConsentimiento(p.id)), ...(await leerHistorial(p.id)) }));
