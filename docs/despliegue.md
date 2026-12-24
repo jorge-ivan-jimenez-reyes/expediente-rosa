@@ -151,6 +151,15 @@ Necesitas el respaldo con su `.sha256`, `respaldos-rosa.key` y la `CLAVE_DATOS` 
 
 Lo capturado después del respaldo no vuelve solo: depende de que los teléfonos lo reenvíen. Haz un simulacro cada tres meses en una máquina desechable y anota cuánto tardó.
 
+## Si Valkey no arranca
+
+Mira por qué con `docker compose -f compose.prod.yml logs --tail 20 valkey`. Mientras tanto los teléfonos siguen capturando y guardan lo suyo.
+
+- **`Can't recover from AOF write error`: se llenó el disco.** Valkey se detiene en vez de confirmar algo que no guardó, y vuelve a caer con cada escritura hasta que haya lugar. Libera espacio y arranca solo. Probado el 23-dic-2026: 143 escrituras confirmadas, disco lleno dos veces, 0 perdidas.
+- **`Bad file format reading the append only file`: el archivo está dañado.** Restaura el último respaldo con `--reemplazar`, que aparta la base dañada sin borrarla y les avisa a los teléfonos para que reenvíen lo de los últimos días. No uses `valkey-check-aof --fix` sobre la única copia: borra todo lo que sigue al daño y los teléfonos no se enteran.
+
+La plantilla de AWS todavía no avisa cuando el disco se está llenando. Hay que ponerle esa alarma antes de guardar datos reales.
+
 ## Actualizar
 
 ```bash
