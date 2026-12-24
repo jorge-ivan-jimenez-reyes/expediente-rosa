@@ -267,8 +267,6 @@ final class Sincronizador {
     func prepararJornada(comunidad: String) async throws -> Int {
         guard enLinea else { throw ErrorSync.sinSenal }
         if let s = servidorAjeno { throw ErrorSync.otroServidor(s) }
-        // Sin saber de qué base es lo que se baja, después no se nota que la restauraron.
-        if try estado().epoca == nil { _ = try await bajarDecisiones() }
         return try await bajar(comunidad: comunidad)
     }
 
@@ -280,7 +278,8 @@ final class Sincronizador {
         let r = try await api.pacientes(comunidad: comunidad, etag: previa?.etag)
         // Alguien salió mientras bajaba: ya no se guarda.
         guard api.token() == sesion else { throw ErrorSync.sesionVencida }
-        // Es de la base de antes del respaldo.
+        if let epoca = r.epoca { try todoONada { _ = try cambiarEpoca(a: epoca) } }
+        // La base cambió después de pedirla, o lo dice esta misma respuesta.
         guard pedida > cambioDeBase else { return try await bajar(comunidad: comunidad) }
         guard let lista = r.lista else { return previa?.pacientes ?? 0 }   // 304: nada cambió
         try importar(lista, de: comunidad, etag: r.etag, pedida: pedida)

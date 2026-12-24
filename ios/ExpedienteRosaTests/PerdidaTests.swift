@@ -291,10 +291,29 @@ final class PerdidaTests: XCTestCase {
         let respaldo = servidor.base
         try otro.repositorio.registrarVisita(suya)
         try await otro.sincronizar()
+        servidor.estorbo = { $0 == "decisiones" ? (503, "{}") : ($1, $2) }   // solo alcanzó la señal para la lista
         try await s.prepararJornada(comunidad: "Prueba")
+        servidor.estorbo = nil
         servidor.restaurar(respaldo)
         try await s.sincronizar()
         XCTAssertNil(try s.repositorio.visita(de: try XCTUnwrap(s.repositorio.pacientes().first), dia: .now))
+    }
+
+    /// Restauran, la brigada vuelve a preparar la comunidad y sale a trabajar sin haber sincronizado.
+    func testPrepararLaComunidadYaNotaQueLaBaseEsOtra() async throws {
+        let otro = try telefono("tel-otro"), s = try telefono("tel-este")
+        let suya = try otro.repositorio.alta(datos, firma: .demo, texto: .demo)
+        try await otro.sincronizar()
+        let respaldo = servidor.base
+        try otro.repositorio.registrarVisita(suya)
+        try await otro.sincronizar()
+        try await s.prepararJornada(comunidad: "Prueba")
+        try await s.sincronizar()
+        servidor.restaurar(respaldo)
+        try await s.prepararJornada(comunidad: "Prueba")
+        let p = try XCTUnwrap(s.repositorio.pacientes().first)
+        XCTAssertFalse(p.porRevisar)
+        XCTAssertNil(try s.repositorio.visita(de: p, dia: .now))
     }
 
     /// La paciente vino dos veces el mismo día: lo de la tarde va con la visita de la tarde.

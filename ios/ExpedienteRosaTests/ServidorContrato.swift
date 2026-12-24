@@ -49,7 +49,7 @@ final class ServidorContrato: @unchecked Sendable {
         peticiones.append((ruta, q, etag, json))
         var (codigo, salida) = responder(ruta, q, json)
         if let e = estorbo { (codigo, salida) = e(ruta, codigo, salida) }
-        var cabeceras: [String: String] = [:]
+        var cabeceras: [String: String] = ruta.hasPrefix("pacientes") ? ["X-Epoca": epoca] : [:]
         if ruta == "pacientes", codigo == 200 {
             let suyo = "\"" + SHA256.hash(data: Data(salida.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined() + "\""
             cabeceras["ETag"] = suyo

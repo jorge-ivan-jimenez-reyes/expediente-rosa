@@ -138,12 +138,14 @@ struct ClienteAPI: Sendable {
     }
 
     /// GET /api/pacientes?comunidad= (con sus estudios). Con el `etag` de la bajada anterior, `lista` es nil si nada cambió.
-    func pacientes(comunidad: String?, etag: String? = nil) async throws -> (lista: [PacienteDTO]?, etag: String?) {
+    /// `epoca` dice de qué base es.
+    func pacientes(comunidad: String?, etag: String? = nil) async throws -> (lista: [PacienteDTO]?, etag: String?, epoca: String?) {
         var q: [URLQueryItem] = []
         if let comunidad, !comunidad.isEmpty { q.append(URLQueryItem(name: "comunidad", value: comunidad)) }
         let (datos, r) = try await enviar(ruta: "pacientes", consulta: q, etag: etag)
-        if r.statusCode == 304 { return (nil, etag) }
-        return (try Self.leer([PacienteDTO].self, datos), r.value(forHTTPHeaderField: "ETag"))
+        let epoca = r.value(forHTTPHeaderField: "X-Epoca")
+        if r.statusCode == 304 { return (nil, etag, epoca) }
+        return (try Self.leer([PacienteDTO].self, datos), r.value(forHTTPHeaderField: "ETag"), epoca)
     }
 
     /// GET /api/pacientes/:id. nil si el servidor no la tiene.
