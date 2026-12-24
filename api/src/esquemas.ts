@@ -90,10 +90,14 @@ const conAlgunCampo = <T extends z.ZodObject>(campos: T) => campos
   .refine((o) => o.edadEn === undefined || o.edad !== undefined, { path: ['edadEn'], error: 'edadEn va con edad' })
   .meta({ anyOf: Object.keys(campos.shape).map((campo) => ({ required: [campo] })), dependentRequired: { edadEn: ['edad'] } });
 export const CamposEditables = conAlgunCampo(Editables);
+// Solo se compara: aquí no se exige que valga. Lo que se veía pudo ser justo el error que se corrige.
+const Visto = z.strictObject(Object.fromEntries(Object.keys(Editables.shape).map((k) => [k, (k === 'edad' ? z.number() : z.string()).nullable().optional()])));
 export const Actualizacion = z.object({
   pacienteId: z.string().min(1),
   campos: CamposEditables,
   versionBase: z.number().int().min(1),
+  // Lo que decía el teléfono en esos campos antes de corregir. Tras restaurar un respaldo, la misma versión puede ser otra historia.
+  visto: Visto.optional(),
   autor: z.string(),
 });
 export const Evento = z.discriminatedUnion('tipo', [
@@ -106,7 +110,8 @@ export const Sync = z.object({ dispositivo: z.string(), eventos: z.array(Evento)
 
 // Protocolo 1: cada evento se valida aparte, y un campo que no se conoce se rechaza en vez de perderse.
 export const PROTOCOLO = 1;
-export const SyncV1 = z.object({ protocolo: z.literal(PROTOCOLO), dispositivo: z.string(), eventos: z.array(z.unknown()).max(500) });
+/** `epoca`: la base que el teléfono conoce. Si ya es otra, no se aplica nada. */
+export const SyncV1 = z.object({ protocolo: z.literal(PROTOCOLO), dispositivo: z.string(), epoca: z.string().min(1).optional(), eventos: z.array(z.unknown()).max(500) });
 // La app instalada los manda como texto libre. Aquí no hay expediente sin fecha en que aceptó ni sin quién lo capturó.
 const PacienteV1 = Paciente.extend({ consentimiento: fechaISO, creada: fechaISO, creadaPor: z.string().min(1) }).strict();
 // El plazo de un resultado anormal se cuenta desde esta fecha.

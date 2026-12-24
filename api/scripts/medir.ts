@@ -127,9 +127,9 @@ async function medir(db: Valkey, valkey: Contenedor, clave: string, carpeta: str
       quiere('POST /conflictos/:id/resolver') ? (await lista('coordinacion', '/conflictos')).filter((c, i, xs) => c.pacienteId && xs.findIndex((x) => x.pacienteId === c.pacienteId) === i && !vistas.has(c.pacienteId)) : [],
       quiere('POST /seguimiento/:id/atendido') ? await lista('medico', '/seguimiento') : [], quiere('POST /estudios/:id/avisado') ? await lista('enfermeria', '/seguimiento') : [],
     ];
-    const porLeer = await db.zrandmember('patologia:pendientes', 80) as unknown as string[], nombres = Array.from({ length: 60 }, () => f.persona() as Record<string, string>);
+    const porLeer = await db.zrandmember('patologia:pendientes', 80) as unknown as string[], deQuien = porLeer.length ? await db.hmget('estudios:paciente', ...porLeer) : [], nombres = Array.from({ length: 60 }, () => f.persona() as Record<string, string>);
     const mitad = <T>(xs: T[]) => xs.slice(0, Math.ceil(xs.length / 2)); // la otra mitad es para la siguiente corrida
-    const [cs, as, vs, ls] = [mitad(conflictos), mitad(porAtender), mitad(porAvisar), mitad(porLeer)];
+    const [cs, as, vs, ls] = [mitad(conflictos), mitad(porAtender), mitad(porAvisar), mitad(porLeer.map((id, i) => ({ id, pacienteId: deQuien[i] })))];
     const fija = (nombre: string, ...p: Peticion): Ruta => ({ nombre, pide: () => p }), una = <T>(nombre: string, xs: T[], p: (x: T) => Peticion): Ruta => ({ nombre, pide: (i) => (i < xs.length ? p(xs[i]) : undefined) });
     return [
       fija('GET /sesion', 'coordinacion', 'GET', '/sesion'),
@@ -146,7 +146,7 @@ async function medir(db: Valkey, valkey: Contenedor, clave: string, carpeta: str
       fija('GET /seguimiento/incompletos', 'medico', 'GET', '/seguimiento/incompletos'),
       una('POST /seguimiento/:id/atendido', as, (x) => ['medico', 'POST', `/seguimiento/${x.estudioId}/atendido`, vistoEnLista(x)]),
       fija('GET /patologia', 'patologia', 'GET', '/patologia'),
-      una('POST /estudios/:id/interpretacion', ls, (x) => ['patologia', 'POST', `/estudios/${x}/interpretacion`, { resultado: 'normal', clasificacion: 'Negativa' }]),
+      una('POST /estudios/:id/interpretacion', ls, (x) => ['patologia', 'POST', `/estudios/${x.id}/interpretacion`, { pacienteId: x.pacienteId, resultado: 'normal', clasificacion: 'Negativa' }]),
       una('POST /estudios/:id/avisado', vs, (x) => ['enfermeria', 'POST', `/estudios/${x.estudioId}/avisado`, { pacienteId: x.paciente.id }]),
       fija('GET /resumen', 'coordinacion', 'GET', '/resumen'),
       fija('GET /resumen?comunidad', 'coordinacion', 'GET', `/resumen?comunidad=${media}`),

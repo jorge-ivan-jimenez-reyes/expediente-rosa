@@ -39,7 +39,7 @@ Si la máquina ya tiene nginx, omite `--profile tls` y apúntalo a `127.0.0.1:87
 
 ## En AWS
 
-`despliegue/aws/expediente-rosa.yml` crea todo en una cuenta: red, una EC2 ARM con disco cifrado, su IP, el bucket de respaldos y dos alarmas por correo. No abre SSH; se entra con Session Manager. Hay un stack por organización. **Crear el stack cuesta dinero y necesita autorización de quien paga la cuenta.**
+`despliegue/aws/expediente-rosa.yml` crea todo en una cuenta: red, una EC2 ARM con disco cifrado, su IP, el bucket de respaldos y tres alarmas por correo. No abre SSH; se entra con Session Manager. Hay un stack por organización. **Crear el stack cuesta dinero y necesita autorización de quien paga la cuenta.**
 
 ```bash
 export AWS_REGION=mx-central-1
@@ -64,8 +64,8 @@ aws cloudformation deploy --stack-name expediente-rosa --template-file despliegu
 | Disco gp3, 20 GB a 0.084 | 1.68 |
 | IPv4 pública, 730 h a 0.005 | 3.65 |
 | S3, hasta 15 GB de respaldos a 0.02415 | 0.36 |
-| CloudWatch, una métrica y dos alarmas | 0.50 |
-| **Total**, sin impuestos ni tráfico de salida | **19.04** |
+| CloudWatch, dos métricas y tres alarmas | 0.90 |
+| **Total**, sin impuestos ni tráfico de salida | **19.44** |
 
 Precios bajo demanda de la [lista pública de AWS](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEC2/current/mx-central-1/index.csv), consultada el 23-dic-2026.
 
@@ -150,6 +150,15 @@ Necesitas el respaldo con su `.sha256`, `respaldos-rosa.key` y la `CLAVE_DATOS` 
 8. **Limpiar.** La base apartada son expedientes. Cuando ya no haga falta: `docker compose -f compose.prod.yml exec valkey sh -c 'rm -r /data/anterior-*'`.
 
 Lo capturado después del respaldo no vuelve solo: depende de que los teléfonos lo reenvíen. Haz un simulacro cada tres meses en una máquina desechable y anota cuánto tardó.
+
+## Si Valkey no arranca
+
+Mira por qué con `docker compose -f compose.prod.yml logs --tail 20 valkey`. Mientras tanto los teléfonos siguen capturando y guardan lo suyo.
+
+- **`Can't recover from AOF write error`: se llenó el disco.** Valkey se detiene en vez de confirmar algo que no guardó, y vuelve a caer con cada escritura hasta que haya lugar. Libera espacio y arranca solo. Probado el 23-dic-2026: 143 escrituras confirmadas, disco lleno dos veces, 0 perdidas.
+- **`Bad file format reading the append only file`: el archivo está dañado.** Restaura el último respaldo con `--reemplazar`, que aparta la base dañada sin borrarla y les avisa a los teléfonos para que reenvíen lo de los últimos días. No uses `valkey-check-aof --fix` sobre la única copia: borra todo lo que sigue al daño y los teléfonos no se enteran.
+
+La alarma `DiscoLleno` avisa por correo al pasar del 75 %. Las copias `anterior-*` que deja `restaurar.sh` ocupan disco hasta que se borran.
 
 ## Actualizar
 

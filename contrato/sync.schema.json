@@ -387,6 +387,72 @@
                     "minimum": 1,
                     "maximum": 9007199254740991
                   },
+                  "visto": {
+                    "type": "object",
+                    "properties": {
+                      "nombre": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "apellidoPaterno": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "apellidoMaterno": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "nacimiento": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "edad": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "edadEn": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "comunidad": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "municipio": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "entidadNacimiento": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "idExterno": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  },
                   "autor": {
                     "type": "string"
                   }

@@ -71,9 +71,13 @@ describe('la comparación del contenido clínico', () => {
     ['un resultado', () => estudio('a', { resultado: 'normal' })], ['una clasificación', () => estudio('a', { clasificacion: 'BI-RADS 2' })], ['una nota', () => estudio('a', { nota: 'otra' })],
     ['una visita que ya no está', () => db.del('visita:v-a')], ['la firma', () => db.hset('consentimiento:c-a', 'firma', '[1]')], ['la dueña de un estudio', () => db.hset('estudios:paciente', 'e-a', 'b')],
     ['un seguimiento a nombre de otra', () => db.hset('seguimiento:estudio:e-a', 'pacienteId', 'b')], ['un índice', () => db.srem('pacientes', 'a')], ['un renglón de la bitácora', () => db.xtrim('eventos', 'MAXLEN', 1)],
+    ['una ficha que se unió a otra', () => db.del('paciente:unida')], ['a quién se unió', () => db.hdel('paciente:unida', 'fusionadaEn')], ['que dos son distintas', () => db.srem('distintas:a', 'b')],
   ])('ve que cambió %s', async (_que, danar) => {
     await ficha('a'); await ficha('b');
+    await ficha('unida'); await db.srem('pacientes', 'unida'); await db.hset('paciente:unida', 'fusionadaEn', 'a'); await db.xadd('decisiones', '*', 'tipo', 'unir', 'a', 'a', 'b', 'unida');
+    await db.sadd('distintas:a', 'b');
     const antes = await fotoBase(db);
+    await db.sadd('distintas:a', 'c');
     expect(cambiosDeMas(antes, await fotoBase(db, antes))).toEqual([]);
     await db.xadd('eventos', '*', 'tipo', 'alta'); // lo nuevo no cuenta como cambio
     expect(cambiosDeMas(antes, await fotoBase(db, antes))).toEqual([]);
@@ -113,5 +117,21 @@ describe('el teléfono de la prueba', () => {
     await otra.bajarDecisiones();
     expect(otra.cola.map((e) => e.llave)).toEqual(['2']);
     expect(otra.decisiones).toEqual([{ tipo: 'unir', a: 'nueva', b: 'b' }]);
+  });
+  it('si la base es otra no se aplicó nada: vuelve a mandar, primero lo que se había confirmado', async () => {
+    let epoca = 'vieja';
+    const llegaron: string[] = [];
+    const t = new Telefono('t', async (_m, _r, c: any) => {
+      if (c.epoca && c.epoca !== epoca) return { status: 409, datos: { error: '', epoca } };
+      llegaron.push(...c.eventos.map((e: Ev) => e.llave));
+      return { status: 200, datos: { epoca, resultados: c.eventos.map((e: Ev) => ({ llave: e.llave, estado: 'aplicado' })) } };
+    });
+    t.cola.push(ev('1'));
+    await t.subir();
+    epoca = 'nueva'; t.cola.push(ev('2'));
+    expect(await t.subir()).toBeNull();
+    await t.subir();
+    expect(llegaron).toEqual(['1', '1', '2']);
+    expect(t.cola).toEqual([]);
   });
 });

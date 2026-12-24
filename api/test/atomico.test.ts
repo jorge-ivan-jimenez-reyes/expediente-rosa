@@ -572,7 +572,7 @@ describe('fallas que no son caídas', () => {
 
 describe('resultado del patólogo', () => {
   const pap = estudio(vecina.id, { tipo: 'papanicolaou', resultado: 'pendiente' });
-  const interpretar = () => post(patologa, `/api/estudios/${pap.id}/interpretacion`, { resultado: 'anormal', clasificacion: 'HSIL' });
+  const interpretar = () => post(patologa, `/api/estudios/${pap.id}/interpretacion`, { pacienteId: pap.pacienteId, resultado: 'anormal', clasificacion: 'HSIL' });
   const avisar = () => post(coord, `/api/estudios/${pap.id}/avisado`, { pacienteId: pap.pacienteId });
   const pasos = [
     { nombre: 'interpretación anormal', antes: async () => { await sync(alta(vecina), est(pap)); }, paso: interpretar, tipo: 'interpretacion' },
@@ -892,7 +892,7 @@ describe('revisión independiente', () => {
     await v1([alta(p), est(e)]);
     await otro.zadd('patologia:pendientes', 1, e.id); // como la dejaba la versión anterior
     expect(await (await patologa.request('/api/patologia')).json()).toEqual([]);
-    expect((await post(patologa, `/api/estudios/${e.id}/interpretacion`, { resultado: 'anormal' })).status).toBe(404);
+    expect((await post(patologa, `/api/estudios/${e.id}/interpretacion`, { pacienteId: e.pacienteId, resultado: 'anormal' })).status).toBe(404);
     expect((await get(`/api/pacientes/${p.id}`)).estudios[0].resultado).toBe('pendiente');
     const otraMasto = estudio(p.id, { resultado: 'pendiente', etapa: 'en-laboratorio' });
     await v1([est(otraMasto)]);
@@ -1018,7 +1018,7 @@ describe('segunda revisión independiente', () => {
     const p = rosa(), e = estudio(p.id, { tipo: 'papanicolaou', resultado: 'pendiente', conducta: 'referencia' });
     await v1(alta(p), est(e));
     const [visto] = await seguimiento();
-    expect((await post(patologa, `/api/estudios/${e.id}/interpretacion`, { resultado: 'anormal', clasificacion: 'HSIL' })).status).toBe(200);
+    expect((await post(patologa, `/api/estudios/${e.id}/interpretacion`, { pacienteId: e.pacienteId, resultado: 'anormal', clasificacion: 'HSIL' })).status).toBe(200);
     const r = await atender(e.id, { pacienteId: p.id, fechaLimite: visto.fechaLimite, resultado: visto.resultado });
     expect([r.status, ((await r.json()) as any).motivo]).toEqual([409, 'cambio']);
     const [ahora] = await seguimiento();
@@ -1032,7 +1032,7 @@ describe('segunda revisión independiente', () => {
   it.each([['Negativa'], [undefined]])('interpretar (%s) guarda aparte la clasificación que traía', async (clasificacion) => {
     const p = rosa(), e = estudio(p.id, { tipo: 'papanicolaou', resultado: 'pendiente', etapa: 'en-laboratorio', clasificacion: 'HSIL' });
     await v1(alta(p), est(e));
-    expect((await post(patologa, `/api/estudios/${e.id}/interpretacion`, { resultado: 'normal', clasificacion })).status).toBe(200);
+    expect((await post(patologa, `/api/estudios/${e.id}/interpretacion`, { pacienteId: e.pacienteId, resultado: 'normal', clasificacion })).status).toBe(200);
     const [x] = (await get(`/api/pacientes/${p.id}`)).estudios;
     expect(x).toMatchObject({ resultado: 'normal', declarado: { clasificacion: 'HSIL' } });
     expect(x.clasificacion).toBe(clasificacion);
@@ -1096,7 +1096,7 @@ describe('segunda revisión independiente', () => {
     const con = pap({ resultado: 'anormal' }), sin = pap({ resultado: 'pendiente', nota: 'algo' });
     expect((await subir(alta(p), con, sin)).map((r) => r.porConfirmar)).toEqual([undefined, true, undefined]);
     expect((await subir(conOtraLlave(con)))[0]).toMatchObject({ estado: 'repetido', porConfirmar: true });
-    await post(patologa, `/api/estudios/${(con.estudio as any).id}/interpretacion`, { resultado: 'normal' });
+    await post(patologa, `/api/estudios/${(con.estudio as any).id}/interpretacion`, { pacienteId: (con.estudio as any).pacienteId, resultado: 'normal' });
     expect((await subir(con))[0]).not.toHaveProperty('porConfirmar');
   });
 
@@ -1260,7 +1260,7 @@ describe('segunda revisión independiente', () => {
     await v1(alta(p), est(e));
     const [{ fechaLimite, resultado }] = await seguimiento();
     expect(resultado).toBe('pendiente');
-    expect((await post(patologa, `/api/estudios/${e.id}/interpretacion`, { resultado: 'normal', nota: 'revisar en un año' })).status).toBe(200);
+    expect((await post(patologa, `/api/estudios/${e.id}/interpretacion`, { pacienteId: e.pacienteId, resultado: 'normal', nota: 'revisar en un año' })).status).toBe(200);
     expect((await post(coord, `/api/seguimiento/${e.id}/atendido`, { pacienteId: p.id, fechaLimite, resultado })).status).toBe(409);
     expect(await seguimiento()).toMatchObject([{ estudioId: e.id, resultado: 'normal' }]);
     expect((await atender(e.id)).status).toBe(200);
@@ -1270,7 +1270,7 @@ describe('segunda revisión independiente', () => {
     const p = rosa(), e = estudio(p.id, { tipo: 'papanicolaou', resultado: 'normal', etapa: 'en-laboratorio', conducta: 'referencia' });
     await v1(alta(p), est(e));
     const [{ fechaLimite, resultado }] = await seguimiento(), visto = { pacienteId: p.id, fechaLimite, resultado };
-    expect((await post(patologa, `/api/estudios/${e.id}/interpretacion`, { resultado: 'normal', clasificacion: 'Negativa', nota: 'nueva' })).status).toBe(200);
+    expect((await post(patologa, `/api/estudios/${e.id}/interpretacion`, { pacienteId: e.pacienteId, resultado: 'normal', clasificacion: 'Negativa', nota: 'nueva' })).status).toBe(200);
     expect((await post(coord, `/api/seguimiento/${e.id}/atendido`, visto)).status).toBe(409);
     expect((await atender(e.id)).status).toBe(200);
   });
