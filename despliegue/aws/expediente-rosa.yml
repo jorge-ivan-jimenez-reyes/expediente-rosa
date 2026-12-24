@@ -218,8 +218,27 @@ Resources:
           [Install]
           WantedBy=timers.target
           UNIDAD
+          cat > /etc/systemd/system/disco.service <<UNIDAD
+          [Unit]
+          Description=Mide el disco de Expediente Rosa
+          After=network-online.target
+          Wants=network-online.target
+          [Service]
+          Type=oneshot
+          Environment=HOME=/root AWS_DEFAULT_REGION=${AWS::Region}
+          ExecStart=/opt/expediente-rosa/scripts/medir-disco.sh ${AWS::StackName}
+          UNIDAD
+          cat > /etc/systemd/system/disco.timer <<UNIDAD
+          [Unit]
+          Description=Mide el disco de Expediente Rosa cada 15 minutos
+          [Timer]
+          OnCalendar=*:0/15
+          Persistent=true
+          [Install]
+          WantedBy=timers.target
+          UNIDAD
           systemctl daemon-reload
-          systemctl enable --now respaldo.timer
+          systemctl enable --now respaldo.timer disco.timer
 
           docker compose -f compose.prod.yml --profile tls up -d --build --wait
 
@@ -291,6 +310,21 @@ Resources:
       EvaluationPeriods: 26
       Threshold: 1
       ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Avisos]
+      OKActions: [!Ref Avisos]
+  DiscoLleno:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: El disco paso del 75 por ciento, o dejo de medirse. Lleno, Valkey se detiene.
+      Namespace: ExpedienteRosa
+      MetricName: DiscoUsado
+      Dimensions: [{ Name: Stack, Value: !Ref AWS::StackName }]
+      Statistic: Maximum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 75
+      ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: breaching
       AlarmActions: [!Ref Avisos]
       OKActions: [!Ref Avisos]
