@@ -16,7 +16,7 @@ if (/VALKEY_URL_TEST/.test(fuente) && /\.flushdb\(\)/.test(fuente)) {
   const propia = /process\.env\.(VALKEY_URL_TEST_\w+)/.exec(fuente)?.[1];
   const url = (propia && process.env[propia]) || process.env.VALKEY_URL_TEST || 'redis://localhost:6379';
   const { default: Valkey } = await import('iovalkey');
-  const valkey = new Valkey(url, { lazyConnect: true, connectTimeout: 800, commandTimeout: 800, retryStrategy: () => null, maxRetriesPerRequest: 0 });
+  const valkey = new Valkey(url, { lazyConnect: true, connectTimeout: 800, commandTimeout: 5000, retryStrategy: () => null, maxRetriesPerRequest: 0 });
   let causa = '';
   valkey.on('error', (e) => { causa ||= e.message; });
   try {
