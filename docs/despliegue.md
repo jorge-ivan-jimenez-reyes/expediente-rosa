@@ -50,7 +50,7 @@ aws cloudformation deploy --stack-name expediente-rosa --template-file despliegu
   Imagen=$(aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64 --query Parameter.Value --output text)
 ```
 
-1. Apunta el registro A del dominio a la salida `Ip` y acepta el correo de confirmación de las alarmas.
+1. Apunta el registro A del dominio a la salida `Ip`, sin registro AAAA: la red de Docker no tiene IPv6 y todas esas conexiones llegarían con la misma IP, así que compartirían el límite de intentos. Luego acepta el correo de confirmación de las alarmas.
 2. Entra con `aws ssm start-session --target <Instancia>` y luego `sudo -i`. El primer arranque terminó cuando `cloud-init status --wait` dice `done`.
 3. Copia `CLAVE_DATOS` de `/opt/expediente-rosa/.env` al gestor de contraseñas. La máquina la inventó y no hay otra copia.
 4. Pon el archivo de la organización, agrega `ORGANIZACION` y `ORGANIZACION_DIR` a ese `.env` (ver «La organización») y levanta otra vez con `docker compose -f compose.prod.yml --profile tls up -d --wait`.
