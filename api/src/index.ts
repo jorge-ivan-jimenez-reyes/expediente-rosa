@@ -1153,6 +1153,7 @@ app.post('/sesion', async (c) => {
   const r = await entrar(valkey, body.data.usuario, body.data.contrasena, origen, getCookie(c, cookieDispositivo(body.data.usuario)));
   // Coordinación se entera en la bitácora. Ni la IP ni lo que teclearon: solo qué cuenta.
   if (!r.ok && r.bloqueada) await bitacora({ tipo: 'cuenta-bloqueada', cuenta: r.bloqueada });
+  if (!r.ok && r.motivo === 'ocupado') return c.json({ error: 'Hay muchas personas entrando a la vez. Inténtalo otra vez en un momento.' }, 503);
   if (!r.ok) return r.motivo === 'demasiados-intentos'
     ? c.json({ error: 'Demasiados intentos. Espera 15 minutos o pídele a coordinación que revise tu cuenta.' }, 429)
     : c.json({ error: 'El usuario o la contraseña no coinciden.' }, 401);

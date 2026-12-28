@@ -1,7 +1,7 @@
 // Login: cuentas individuales, token opaco en Valkey y el rol SIEMPRE de la cuenta.
 // DB 11 de Valkey (las demás pruebas usan 10 y 12-15; la demo usa la 0).
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
-import { randomBytes, randomUUID, scrypt, scryptSync } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, scrypt, scryptSync } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -16,7 +16,7 @@ process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_SESION ?? new URL('/11', pr
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
 
 const { default: raiz, valkey, cerrar, identidad } = await import('../src/index');
-const { crearUsuario, darDeBaja, cerrarSesiones, origenDe, llaveSesion, DIAS_SESION, MAX_INTENTOS, MAX_ORIGEN, MAX_RED, MAX_CUENTA, MAX_GLOBAL } = await import('../src/sesion');
+const { crearUsuario, darDeBaja, cerrarSesiones, origenDe, llaveSesion, DIAS_SESION, MAX_INTENTOS, MAX_ORIGEN, MAX_RED, MAX_CUENTA, MAX_GLOBAL, MAX_FILA } = await import('../src/sesion');
 
 const json = (body: object) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 const entrar = (usuario: string, contrasena: string) => raiz.request('/api/sesion', json({ usuario, contrasena }));
@@ -30,6 +30,7 @@ const limpiarLimites = async () => {
   const llaves = [...await valkey.keys('limite:*'), ...await valkey.keys('curso:*')];
   if (llaves.length) await valkey.del(...llaves);
 };
+const cookieDe = (r: Response) => r.headers.getSetCookie().find((c) => c.startsWith('dispositivo-'))!.split(';')[0];
 const conToken = (token: string, init: RequestInit = {}) => ({ ...init, headers: { ...(init.headers as object), authorization: `Bearer ${token}` } });
 
 async function cuenta(rol: 'enfermeria' | 'medico' | 'coordinacion' | 'patologia', nombre = `Prueba ${rol}`) {
@@ -500,24 +501,26 @@ describe('límite de intentos', () => {
 
   it('los lugares que dejó un proceso muerto a la mitad se liberan en segundos', async () => {
     const { login } = await cuenta('enfermeria');
-    // Otro proceso aparta todos los lugares de la cuenta en ese origen y muere sin soltarlos.
-    const curso = `curso:cuenta-origen:203.0.113.8|${login}`;
+    // Otro proceso aparta todos los lugares de ese aparato y muere sin soltarlos.
+    const cookie = cookieDe(await entrar(login, CLAVE)), aparato = cookie.split('=')[1];
+    const curso = `curso:dispositivo:${createHash('sha256').update(aparato).digest('hex')}`;
     const codigo = `
       const Valkey = require('iovalkey').default, { entrar } = require('./src/sesion.ts');
       const v = new Valkey(process.env.VALKEY_URL);
-      for (let i = 0; i < ${MAX_INTENTOS}; i++) entrar(v, '${login}', '${CLAVE}', '203.0.113.8');
+      for (let i = 0; i < ${MAX_INTENTOS}; i++) entrar(v, '${login}', '${CLAVE}', '203.0.113.8', '${aparato}');
       (async () => { while (await v.zcard('${curso}') < ${MAX_INTENTOS}); process.kill(process.pid, 'SIGKILL'); })();`;
     await promisify(execFile)('node_modules/.bin/tsx', ['-e', codigo], { env: process.env }).catch(() => {});
     expect(await valkey.zcard(curso)).toBe(MAX_INTENTOS);
-    expect((await entrarDesde('203.0.113.8', login, CLAVE)).status).toBe(200);
+    expect((await entrarDesde('203.0.113.8', login, CLAVE, { cookie })).status).toBe(200);
   });
 
   it('una verificación lenta conserva su lugar: saturar la API no abre intentos de más', async () => {
     const { login } = await cuenta('enfermeria');
+    const cookie = cookieDe(await entrar(login, CLAVE)); // desde un aparato nuevo solo corren dos a la vez
     const real = vi.mocked(scrypt).getMockImplementation()! as (...a: unknown[]) => void;
     const enPausa: (() => void)[] = [];
     vi.mocked(scrypt).mockImplementation(((...a: unknown[]) => { enPausa.push(() => real(...a)); }) as never);
-    const todos = Array.from({ length: MAX_INTENTOS + 5 }, () => entrarDesde('203.0.113.9', login, 'mal'));
+    const todos = Array.from({ length: MAX_INTENTOS + 5 }, () => entrarDesde('203.0.113.9', login, 'mal', { cookie }));
     await new Promise((r) => setTimeout(r, 9_000)); // más que LUGAR_MS
     vi.mocked(scrypt).mockImplementation(real as never);
     expect(enPausa).toHaveLength(MAX_INTENTOS);
@@ -717,5 +720,54 @@ describe('contraseñas', () => {
   it('el hash guarda sus parámetros', async () => {
     const { login } = await cuenta('enfermeria');
     expect(await hashDe(login)).toMatch(/^scrypt\$32768\$8\$3\$[^$]+\$[^$]+$/);
+  });
+});
+
+describe('ráfaga de quien no tiene cuenta', () => {
+  beforeEach(limpiarLimites);
+  type Scrypt = (...a: unknown[]) => void;
+  const real = vi.mocked(scrypt).getMockImplementation() as unknown as Scrypt;
+  let enPausa: (() => void)[] = [], pausar = true;
+  /** Detiene los scrypt de la contraseña «mal»; los demás corren. */
+  beforeEach(() => {
+    enPausa = []; pausar = true;
+    vi.mocked(scrypt).mockImplementation(((...a: unknown[]) => { if (pausar && a[0] === 'mal') enPausa.push(() => real(...a)); else real(...a); }) as never);
+  });
+  const seguir = () => { pausar = false; enPausa.splice(0).forEach((s) => s()); };
+  afterEach(() => { seguir(); vi.mocked(scrypt).mockImplementation(real as never); });
+  const rafaga = (n: number) => Array.from({ length: n }, (_, i) => entrarDesde(`203.0.${113 + (i >> 8)}.${i & 255}`, `inventado-${i}`, 'mal').then((r) => r.status));
+
+  it('deja hilos libres: desde un aparato conocido se entra mientras dura', async () => {
+    const { login } = await cuenta('enfermeria');
+    const cookie = cookieDe(await entrar(login, CLAVE));
+    const ajenos = rafaga(30);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(enPausa.length).toBeLessThanOrEqual(2); // libuv calcula cuatro scrypt a la vez
+    expect((await entrarDesde('198.51.100.50', login, CLAVE, { cookie })).status).toBe(200);
+    seguir();
+    expect(await Promise.all(ajenos)).toEqual(Array(30).fill(401));
+  });
+
+  it('con la fila llena contesta 503 al momento, no cuenta fallos y la fila se vacía', async () => {
+    const { login } = await cuenta('enfermeria');
+    const ajenos = rafaga(MAX_FILA + 2);
+    await vi.waitFor(() => expect(enPausa.length).toBe(2), 5_000);
+    const r = await entrarDesde('198.51.100.51', login, CLAVE);
+    expect(r.status).toBe(503);
+    expect((await r.json() as { error: string }).error).toMatch(/momento/);
+    expect(await valkey.exists('limite:origen:198.51.100.51')).toBe(0);
+    seguir();
+    expect(await Promise.all(ajenos)).toEqual(Array(MAX_FILA + 2).fill(401));
+    expect((await entrarDesde('198.51.100.51', login, CLAVE)).status).toBe(200);
+  });
+
+  it('un error de Valkey no cuenta como contraseña equivocada ni ocupa el turno', async () => {
+    const { login } = await cuenta('enfermeria');
+    const falla = vi.spyOn(valkey, 'multi').mockImplementation(() => { throw new Error('Valkey no contesta'); });
+    try {
+      for (let i = 0; i < MAX_INTENTOS; i++) expect((await entrarDesde('198.51.100.52', login, CLAVE)).status).toBe(500);
+    } finally { falla.mockRestore(); }
+    expect(await valkey.keys('limite:*')).toEqual([]);
+    expect((await entrarDesde('198.51.100.52', login, CLAVE)).status).toBe(200);
   });
 });

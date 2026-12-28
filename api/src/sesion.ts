@@ -31,6 +31,10 @@ export const MAX_ORIGEN = 18; // un origen contra cualquier cuenta (una brigada 
 export const MAX_RED = 50; // un /56 de IPv6: 256 redes /64, lo que recibe una sola casa u oficina
 export const MAX_CUENTA = 100; // una cuenta desde cualquier origen; alto para que un tercero no deje fuera a la titular
 export const MAX_GLOBAL = 300; // toda la API, por minuto
+// Verificaciones a la vez desde aparatos que nadie conoce. libuv calcula cuatro scrypt a la vez y con
+// ellos lee los archivos del panel: los otros dos quedan para los aparatos conocidos.
+const MAX_NUEVOS = 2;
+export const MAX_FILA = 100; // los que esperan su turno; a los demás se les dice que vuelvan
 const VENTANA_INTENTOS_S = 15 * 60;
 const LUGAR_MS = 8_000; // lo que sigue apartado un lugar si el proceso muere sin soltarlo
 const ESPERA_TURNO_MS = 10_000; // más que LUGAR_MS, para que una caída no rechace a quien entra bien
@@ -175,12 +179,14 @@ for _, limite in ipairs(KEYS) do
   redis.call('ZADD', 'curso:' .. limite, 'XX', t[1] * 1000 + math.floor(t[2] / 1000) + ARGV[2], ARGV[1])
   redis.call('PEXPIRE', 'curso:' .. limite, ARGV[2])
 end`;
-// ARGV: id del lugar, '1' si entró bien y la ventana de cada límite, que corre desde el primer fallo.
+// ARGV: id del lugar, el resultado ('bien', 'mal' o 'error') y la ventana de cada límite, que corre
+// desde el primer fallo. Un error del servidor solo suelta el lugar: no dice nada de la contraseña.
 // Entrar bien borra solo KEYS[1], el contador propio; si borrara el del origen, quien tenga una
 // cuenta lo reiniciaría a voluntad. Devuelve cuántos fallos lleva cada límite.
 const SCRIPT_SOLTAR = `
 for _, limite in ipairs(KEYS) do redis.call('ZREM', 'curso:' .. limite, ARGV[1]) end
-if ARGV[2] == '1' then redis.call('DEL', 'limite:' .. KEYS[1]) return {} end
+if ARGV[2] == 'error' then return {} end
+if ARGV[2] == 'bien' then redis.call('DEL', 'limite:' .. KEYS[1]) return {} end
 local fallos = {}
 for i, limite in ipairs(KEYS) do
   fallos[i] = redis.call('INCR', 'limite:' .. limite)
@@ -215,13 +221,26 @@ async function apartarIntento(valkey: Valkey, limites: Limite[]) {
     const r = await valkey.eval(SCRIPT_APARTAR, nombres.length, ...nombres, lugar, LUGAR_MS, ...limites.map((l) => l.tope));
     if (r === 'pasa') {
       const renovar = setInterval(() => { valkey.eval(SCRIPT_RENOVAR, nombres.length, ...nombres, lugar, LUGAR_MS).catch(() => {}); }, LUGAR_MS / 4);
-      return (bien: boolean) => {
+      return (resultado: 'bien' | 'mal' | 'error') => {
         clearInterval(renovar);
-        return valkey.eval(SCRIPT_SOLTAR, nombres.length, ...nombres, lugar, bien ? 1 : 0, ...limites.map((l) => l.ventanaS)) as Promise<number[]>;
+        return valkey.eval(SCRIPT_SOLTAR, nombres.length, ...nombres, lugar, resultado, ...limites.map((l) => l.ventanaS)) as Promise<number[]>;
       };
     }
     if (r === 'bloqueado' || Date.now() > hasta) return null;
     await new Promise((listo) => setTimeout(listo, 50 + Math.random() * 100));
+  }
+}
+
+let verificando = 0;
+const fila: (() => void)[] = [];
+/** Corre `f` cuando le toca, o devuelve null sin esperar si la fila ya está llena. */
+async function conTurno<T>(f: () => Promise<T>): Promise<T | null> {
+  if (verificando < MAX_NUEVOS) verificando++;
+  else if (fila.length >= MAX_FILA) return null;
+  else await new Promise<void>((listo) => fila.push(listo)); // quien termina le pasa su turno
+  try { return await f(); } finally {
+    const sigue = fila.shift();
+    if (sigue) sigue(); else verificando--;
   }
 }
 
@@ -230,20 +249,26 @@ type Entrada = { token: string; cuenta: Cuenta; dispositivo: string };
 export type ResultadoEntrar =
   | ({ ok: true } & Entrada)
   // bloqueada: el login de una cuenta que existe, solo la primera vez que llega al tope en la ventana
-  | { ok: false; motivo: 'no-coincide' | 'demasiados-intentos'; bloqueada?: string };
+  | { ok: false; motivo: 'no-coincide' | 'demasiados-intentos' | 'ocupado'; bloqueada?: string };
 
 export async function entrar(valkey: Valkey, usuario: string, contrasena: string, origen: string, cookie?: string): Promise<ResultadoEntrar> {
   const login = normalizarLogin(usuario);
   const conocido = cookie && (await cuentaDe(valkey, llaveDispositivo(cookie)))?.login === login ? cookie : null;
-  const limites = limitesDe(login, origen, conocido);
+  const verificar = () => verificarIntento(valkey, login, contrasena, limitesDe(login, origen, conocido), conocido);
+  return conocido ? verificar() : await conTurno(verificar) ?? { ok: false, motivo: 'ocupado' };
+}
+
+async function verificarIntento(valkey: Valkey, login: string, contrasena: string, limites: Limite[], conocido: string | null): Promise<ResultadoEntrar> {
   const soltar = await apartarIntento(valkey, limites);
   if (!soltar) return { ok: false, motivo: 'demasiados-intentos' };
-  let sesion: Entrada | null = null, fallos: number[] = [];
+  let sesion: Entrada | null;
   try {
     sesion = await abrirSesion(valkey, login, contrasena, conocido);
-  } finally {
-    fallos = await soltar(sesion !== null);
+  } catch (e) {
+    await soltar('error').catch(() => {}); // si tampoco contesta, el lugar vence solo
+    throw e;
   }
+  const fallos = await soltar(sesion ? 'bien' : 'mal');
   if (sesion) return { ok: true, ...sesion };
   const alTope = limites.some((l, i) => l.deLaCuenta && fallos[i] === l.tope);
   const avisar = alTope && await valkey.exists(K.usuario(login)) && await valkey.set(`limite:avisada:${login}`, 1, 'EX', VENTANA_INTENTOS_S, 'NX');
