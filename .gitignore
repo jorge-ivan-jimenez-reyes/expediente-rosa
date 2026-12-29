@@ -18,3 +18,4 @@ android/local.properties
 ios/Config/Local.xcconfig
 *.p8
 ios/build-testflight/
+.rosa/
