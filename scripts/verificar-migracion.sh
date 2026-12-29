@@ -145,12 +145,12 @@ const sync = async (eventos, dispositivo = 'verificar-migracion') => {
 };
 const { pacientes } = JSON.parse(readFileSync(seed, 'utf8'));
 const act = (p, campos, versionBase, k) => ({ llave: `vm:act:${k}:${p.id}`, tipo: 'actualizacion', actualizacion: { pacienteId: p.id, campos, versionBase, autor: 'enf-verifica' } });
-const r1 = await sync(pacientes.slice(0, 12).map((p, i) => act(p, { idEira: `EIRA-SEED-${String(i + 1).padStart(3, '0')}` }, 1, 'a')));
+const r1 = await sync(pacientes.slice(0, 12).map((p, i) => act(p, { idEira: `EXT-SEED-${String(i + 1).padStart(3, '0')}` }, 1, 'a')));
 // Una edad corregida después del alta: la migración la fecha con el día de la bitácora.
 const conEdad = pacientes.find((p, i) => i >= 12 && p.edad !== undefined);
 const r2 = await sync([act(conEdad, { edad: conEdad.edad + 1 }, 1, 'e')]);
 // Con la versión de antes: queda en la cola de conflictos, con el idEira propuesto.
-const r3 = await sync([act(pacientes[0], { idEira: 'EIRA-CONFLICTO', municipio: 'Otro municipio' }, 1, 'c')]);
+const r3 = await sync([act(pacientes[0], { idEira: 'EXT-CONFLICTO', municipio: 'Otro municipio' }, 1, 'c')]);
 // Una unión: la ficha unida conserva su hash, con idEira.
 const cola = await (await fetch(`${api}/duplicados`)).json();
 const par = cola.find((d) => d.a && d.b && pacientes.slice(0, 12).some((p) => p.id === d.b.id)) ?? cola[0];
@@ -167,7 +167,7 @@ for (let desde = 0; desde < n; desde += 500) {
       id: id(i), folio: `VM-${i}`, nombre: ['Ana', 'Rosa', 'Luz', 'Irma', 'Elsa'][i % 5], apellidoPaterno: apellido(i), apellidoMaterno: apellido(i * 7 + 3),
       ...(i % 2 ? { edad: 30 + (i % 40) } : { nacimiento: `19${60 + (i % 35)}-0${1 + (i % 9)}-1${i % 9}` }),
       comunidad: ['Comunidad Ficticia Uno', 'Comunidad Ficticia Dos', 'Peña Ficticia'][i % 3], consentimiento: '2026-11-21T10:00:00Z', creadaPor: 'enf-verifica', creada: '2026-11-21T10:00:00Z',
-      ...(i % 10 ? { idEira: `EIRA-VM-${String(i).padStart(6, '0')}` } : {}),
+      ...(i % 10 ? { idEira: `EXT-VM-${String(i).padStart(6, '0')}` } : {}),
     } });
   }
   aplicados += (await sync(eventos)).aplicados;
@@ -241,7 +241,7 @@ PASE=$(cd "$NUEVA_DIR/api" && VALKEY_URL="redis://api:$CONTRASENA@127.0.0.1:$VA"
 TOKEN=$(curl -s -X POST -H 'content-type: application/json' -d "{\"usuario\":\"verifica\",\"contrasena\":\"$PASE\"}" "http://127.0.0.1:$PB/api/sesion" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
 VISTA=$(curl -s -H "authorization: Bearer $TOKEN" "http://127.0.0.1:$PB/api/pacientes/$MUESTRA" | tr ',' '\n' | grep -E '"(idEira|idExterno|version)"' | tr '\n' ' ')
 di "  ficha de muestra por la API nueva: $VISTA"
-[[ "$VISTA" == *'"idExterno":"EIRA-SEED-001"'* ]] && ok "la API nueva entrega el identificador como idExterno" || falla "la API nueva no entrega el idExterno de la ficha de muestra"
+[[ "$VISTA" == *'"idExterno":"EXT-SEED-001"'* ]] && ok "la API nueva entrega el identificador como idExterno" || falla "la API nueva no entrega el idExterno de la ficha de muestra"
 igual "el resumen de la API nueva da las mismas cifras" "$(resumen -H "authorization: Bearer $TOKEN" "http://127.0.0.1:$PB/api/resumen" | cifras)" "$CIFRAS_ANTES"
 apaga "$N4"
 
@@ -256,7 +256,7 @@ espera_http "http://127.0.0.1:$PA/api/salud" && ok "la API anterior responde: $(
 resumen "http://127.0.0.1:$PA/api/resumen" > "$T/resumen-restaurada.json"; curl -s "http://127.0.0.1:$PA/api/resumen" > "$T/resumen-restaurada-crudo.json"
 igual "el resumen completo de la API anterior es el mismo" "$(shasum -a 256 "$T/resumen-restaurada.json" | cut -c1-16)" "$RESUMEN_ANTES"
 VISTA=$(curl -s "http://127.0.0.1:$PA/api/pacientes/$MUESTRA" | tr ',' '\n' | grep -E '"(idEira|idExterno|version)"' | tr '\n' ' ')
-[[ "$VISTA" == *'"idEira":"EIRA-SEED-001"'* ]] && ok "la ficha de muestra trae su idEira: $VISTA" || falla "la ficha de muestra no trae idEira: $VISTA"
+[[ "$VISTA" == *'"idEira":"EXT-SEED-001"'* ]] && ok "la ficha de muestra trae su idEira: $VISTA" || falla "la ficha de muestra no trae idEira: $VISTA"
 (cd "$ANTERIOR_DIR/api" && API_URL="http://127.0.0.1:$PA/api" node --import tsx scripts/seed.ts) > "$T/seed-2.log" 2>&1
 di "  seed otra vez: $(grep '^Total' "$T/seed-2.log")"
 apaga "$ANT"
