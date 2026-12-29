@@ -5,11 +5,13 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.core.content.edit
 import expedienterosa.nucleo.Falla
 import expedienterosa.nucleo.Secretos
 import expedienterosa.nucleo.TipoFalla
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -36,21 +38,34 @@ class SecretosCifrados(contexto: Context, private val clave: () -> SecretKey = :
             null // Sin token se vuelve a entrar. Lo capturado no depende de esto.
         } catch (_: IllegalArgumentException) {
             null
+        } catch (_: ProviderException) {
+            null // El Keystore de algunos teléfonos falla así. Al volver a abrir se intenta otra vez.
         }
     }
 
     @Synchronized
     override fun guardar(llave: String, valor: String?) {
-        val editor = archivo.edit()
-        if (valor == null) {
-            editor.remove(llave)
-        } else {
-            val cifra = Cipher.getInstance(TRANSFORMACION)
-            cifra.init(Cipher.ENCRYPT_MODE, clave())
-            cifra.updateAAD(llave.toByteArray())
-            editor.putString(llave, Base64.encodeToString(cifra.iv + cifra.doFinal(valor.toByteArray()), Base64.NO_WRAP))
+        val anterior = archivo.getString(llave, null)
+        val nuevo = try {
+            valor?.let { cifrar(llave, it) }
+        } catch (e: GeneralSecurityException) {
+            throw Falla(TipoFalla.TELEFONO_LLENO, causa = e)
+        } catch (e: ProviderException) {
+            throw Falla(TipoFalla.TELEFONO_LLENO, causa = e)
         }
-        if (!editor.commit()) throw Falla(TipoFalla.TELEFONO_LLENO)
+        val editor = archivo.edit()
+        editor.putString(llave, nuevo)
+        if (editor.commit()) return
+        // Aunque no llegue al disco, Android ya lo cambió en memoria: se deja como estaba.
+        archivo.edit { putString(llave, anterior) }
+        throw Falla(TipoFalla.TELEFONO_LLENO)
+    }
+
+    private fun cifrar(llave: String, valor: String): String {
+        val cifra = Cipher.getInstance(TRANSFORMACION)
+        cifra.init(Cipher.ENCRYPT_MODE, clave())
+        cifra.updateAAD(llave.toByteArray())
+        return Base64.encodeToString(cifra.iv + cifra.doFinal(valor.toByteArray()), Base64.NO_WRAP)
     }
 
     private companion object {

@@ -83,15 +83,26 @@ class RevisionModelo(private val telefono: Telefono) : ViewModel() {
         _estado.update { it.copy(decidiendo = par.llave, error = null) }
         viewModelScope.launch {
             try {
-                telefono.resolver(a.id, b.id, unir)
+                telefono.resolver(a, b, unir)
                 quitar(par, null)
                 telefono.ponerAlDia() // este teléfono también tiene que ver la unión
             } catch (f: Falla) {
-                // Otra persona decidió antes: vale la suya y el par ya no está pendiente.
-                if (f.tipo == TipoFalla.CHOCA) quitar(par, "${f.mensaje} ${f.tipo.queHacer}")
+                if (f.tipo == TipoFalla.CHOCA) volverAVer(par, f)
                 else _estado.update { it.copy(decidiendo = null, error = f.mensaje) }
             }
         }
+    }
+
+    /** O alguien decidió antes y vale lo suyo, o una de las dos cambió y hay que compararlas como están hoy. */
+    private suspend fun volverAVer(par: ParDuplicado, f: Falla) {
+        val pagina = try {
+            telefono.duplicados(null)
+        } catch (_: Falla) {
+            return quitar(par, f.mensaje) // lo que se ve de este par ya no sirve para decidir
+        }
+        val sigue = pagina.pares.any { it.llave == par.llave }
+        val aviso = if (sigue) f.mensaje else "${f.mensaje} ${f.tipo.queHacer}"
+        _estado.update { it.copy(cargando = false, decidiendo = null, error = aviso, pares = pagina.pares, total = pagina.total, siguiente = pagina.siguiente) }
     }
 
     private fun quitar(par: ParDuplicado, aviso: String?) {

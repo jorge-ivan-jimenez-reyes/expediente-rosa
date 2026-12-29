@@ -12,6 +12,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import expedienterosa.app.AppRosa
+import expedienterosa.nucleo.Falla
 import expedienterosa.nucleo.TipoFalla
 import java.util.concurrent.TimeUnit
 
@@ -19,9 +20,18 @@ import java.util.concurrent.TimeUnit
 class TrabajoSync(contexto: Context, parametros: WorkerParameters) : CoroutineWorker(contexto, parametros) {
     override suspend fun doWork(): Result {
         val telefono = (applicationContext as AppRosa).telefono
-        if (!telefono.haySesion()) return Result.success()
-        return when (telefono.ponerAlDia().falla?.tipo) {
-            null -> Result.success()
+        try {
+            if (!telefono.haySesion()) return Result.success()
+        } catch (_: Falla) {
+            return Result.retry()
+        }
+        val r = telefono.ponerAlDia()
+        return when (r.falla?.tipo) {
+            null -> when {
+                r.cola.porReintentar == 0 -> Result.success()
+                RECHAZADOS in tags -> Result.retry()
+                else -> Result.success().also { programarRechazados(applicationContext) }
+            }
             // Repetirlo no lo arregla: hace falta una persona. La pantalla ya lo dice.
             TipoFalla.SESION_VENCIDA, TipoFalla.SIN_PERMISO, TipoFalla.APP_VIEJA, TipoFalla.SERVIDOR_VIEJO -> Result.success()
             else -> Result.retry()
@@ -30,6 +40,7 @@ class TrabajoSync(contexto: Context, parametros: WorkerParameters) : CoroutineWo
 
     companion object {
         const val AHORA = "sincronizar"
+        const val RECHAZADOS = "sincronizar-rechazados"
         const val CADA_TANTO = "sincronizar-cada-tanto"
         private val CON_RED = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
@@ -40,6 +51,20 @@ class TrabajoSync(contexto: Context, parametros: WorkerParameters) : CoroutineWo
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
             WorkManager.getInstance(contexto).enqueueUniqueWork(AHORA, ExistingWorkPolicy.APPEND_OR_REPLACE, trabajo)
+        }
+
+        /**
+         * Lo que el servidor no pudo guardar pero dijo que se intente después. Va aparte, con su propia espera cada vez
+         * más larga, para que lo que se capture mientras tanto no espere detrás.
+         */
+        private fun programarRechazados(contexto: Context) {
+            val trabajo = OneTimeWorkRequestBuilder<TrabajoSync>()
+                .setConstraints(CON_RED)
+                .setInitialDelay(1, TimeUnit.MINUTES)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
+                .addTag(RECHAZADOS)
+                .build()
+            WorkManager.getInstance(contexto).enqueueUniqueWork(RECHAZADOS, ExistingWorkPolicy.KEEP, trabajo)
         }
 
         /** Baja las jornadas que coordinación programó, aunque nadie abra la app antes de salir. */

@@ -47,6 +47,7 @@ import androidx.navigation.toRoute
 import expedienterosa.app.R
 import expedienterosa.app.datos.Contexto
 import expedienterosa.app.datos.Telefono
+import expedienterosa.nucleo.Falla
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -61,7 +62,10 @@ import kotlinx.serialization.Serializable
 @Serializable object RutaJornada
 @Serializable object RutaRevision
 @Serializable object RutaEntrar
-@Serializable data class RutaAlta(val nombre: String, val paterno: String, val materno: String, val edad: String, val comunidad: String)
+/** [deNuevo] es el id de una ficha que el servidor perdió: sus datos salen de ahí. */
+@Serializable data class RutaAlta(
+    val nombre: String = "", val paterno: String = "", val materno: String = "", val edad: String = "", val comunidad: String = "", val deNuevo: String? = null,
+)
 @Serializable data class RutaExpediente(val id: String)
 @Serializable data class RutaEstudio(val id: String)
 @Serializable data class RutaEditar(val id: String)
@@ -98,7 +102,15 @@ class RaizModelo(private val telefono: Telefono, senal: Flow<Boolean>) : ViewMod
     }
 
     /** Al abrir la app y al volver la señal, sin esperar a WorkManager. */
-    fun ponerAlDia() { if (telefono.haySesion()) viewModelScope.launch { telefono.ponerAlDia() } }
+    fun ponerAlDia() {
+        viewModelScope.launch {
+            try {
+                if (telefono.haySesion()) telefono.ponerAlDia()
+            } catch (_: Falla) {
+                // Sin espacio para terminar de salir: se intenta otra vez al abrir.
+            }
+        }
+    }
 }
 
 @Composable
@@ -107,6 +119,9 @@ fun Raiz(telefono: Telefono, senal: Flow<Boolean>, sinBloqueo: Boolean = false) 
     val arranque by modelo.arranque.collectAsStateWithLifecycle()
     val haySenal by modelo.senal.collectAsStateWithLifecycle()
     val contexto = (arranque as? Arranque.Listo)?.contexto
+    val buscar = viewModel(key = "buscar") { BuscarModelo(telefono, createSavedStateHandle()) }
+    // Lo que alguien buscó es de su sesión: al salir o entrar con otra cuenta se borra, antes de dibujar nada y no en un efecto.
+    if (contexto != null) buscar.para(contexto.cuenta?.login)
     Tema(contexto?.organizacion?.colores) {
         Box(Modifier.fillMaxSize().background(rosa.fondo)) {
             when (val a = arranque) {
@@ -118,7 +133,7 @@ fun Raiz(telefono: Telefono, senal: Flow<Boolean>, sinBloqueo: Boolean = false) 
                     } else {
                         LaunchedEffect(haySenal, a.contexto.cuenta) { if (haySenal) modelo.ponerAlDia() }
                         val porMandar by modelo.porMandar.collectAsStateWithLifecycle()
-                        Dentro(telefono, a.contexto, haySenal, porMandar, sinBloqueo, modelo::ponerAlDia)
+                        Dentro(telefono, buscar, a.contexto, haySenal, porMandar, sinBloqueo, modelo::ponerAlDia)
                     }
             }
         }
@@ -126,12 +141,11 @@ fun Raiz(telefono: Telefono, senal: Flow<Boolean>, sinBloqueo: Boolean = false) 
 }
 
 @Composable
-private fun Dentro(telefono: Telefono, contexto: Contexto, haySenal: Boolean, porMandar: Int, sinBloqueo: Boolean, ponerAlDia: () -> Unit) {
+private fun Dentro(telefono: Telefono, buscar: BuscarModelo, contexto: Contexto, haySenal: Boolean, porMandar: Int, sinBloqueo: Boolean, ponerAlDia: () -> Unit) {
     val nav = rememberNavController()
     val avisos = remember { SnackbarHostState() }
     val alcance = rememberCoroutineScope()
     val aqui by nav.currentBackStackEntryAsState()
-    val buscar = viewModel(key = "buscar") { BuscarModelo(telefono, createSavedStateHandle()) }
     fun avisar(texto: String) { alcance.launch { avisos.showSnackbar(texto) } }
     val enSeccion = aqui?.destination?.let { d -> d.hasRoute<RutaBuscar>() || d.hasRoute<RutaJornada>() || d.hasRoute<RutaRevision>() } != false
 
@@ -149,7 +163,7 @@ private fun Dentro(telefono: Telefono, contexto: Contexto, haySenal: Boolean, po
                 )
             }
             composable<RutaJornada> {
-                JornadaPantalla(viewModel { JornadaModelo(telefono) }, contexto, haySenal, sinBloqueo, entrar = { nav.navigate(RutaEntrar) })
+                JornadaPantalla(viewModel { JornadaModelo(telefono) }, contexto, haySenal, sinBloqueo, entrar = { nav.navigate(RutaEntrar) }, abrir = { nav.navigate(RutaExpediente(it)) })
             }
             composable<RutaRevision> { RevisionPantalla(viewModel { RevisionModelo(telefono) }, haySenal) }
             composable<RutaEntrar> {
@@ -167,7 +181,8 @@ private fun Dentro(telefono: Telefono, contexto: Contexto, haySenal: Boolean, po
                 val id = it.toRoute<RutaExpediente>().id
                 ExpedientePantalla(
                     viewModel { ExpedienteModelo(telefono, id) }, contexto, avisos, atras = { nav.popBackStack() },
-                    editar = { cual -> nav.navigate(RutaEditar(cual)) }, agregarEstudio = { cual -> nav.navigate(RutaEstudio(cual)) }, avisar = ::avisar,
+                    editar = { cual -> nav.navigate(RutaEditar(cual)) }, agregarEstudio = { cual -> nav.navigate(RutaEstudio(cual)) },
+                    volverARegistrar = { cual -> nav.navigate(RutaAlta(deNuevo = cual)) }, avisar = ::avisar,
                 )
             }
             composable<RutaEstudio> {

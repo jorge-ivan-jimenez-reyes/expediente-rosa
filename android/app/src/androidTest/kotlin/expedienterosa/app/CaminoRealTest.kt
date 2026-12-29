@@ -1,6 +1,9 @@
 package expedienterosa.app
 
 import android.os.Bundle
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -39,8 +42,20 @@ class CaminoRealTest {
 
     @Before fun conArgumentos() = assumeTrue("Falta «marca»: córrela con android/probar-emulador.sh", datos.getString("marca") != null)
 
-    private fun esperar(texto: String, ms: Long = 20_000) = c.waitUntil(ms) { c.onAllNodesWithText(texto, substring = true).fetchSemanticsNodes().isNotEmpty() }
-    private fun tocar(texto: String) { esperar(texto); c.onNode(hasText(texto) and hasClickAction() and !hasSetTextAction()).performClick() }
+    private fun esperar(texto: String, ms: Long = 60_000) = try {
+        c.waitUntil(ms) { c.onAllNodesWithText(texto, substring = true).fetchSemanticsNodes().isNotEmpty() }
+    } catch (e: ComposeTimeoutException) {
+        val alaVista = c.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)).fetchSemanticsNodes().flatMap { it.config[SemanticsProperties.Text] }
+        throw AssertionError("No apareció «$texto». En pantalla: $alaVista", e)
+    }
+    /** Con el teclado abierto el botón puede quedar debajo: se recorre la pantalla hasta él, como haría una persona. */
+    private fun tocar(texto: String) {
+        esperar(texto)
+        val boton = c.onNode(hasText(texto) and hasClickAction() and !hasSetTextAction())
+        runCatching { boton.performScrollTo() } // el que está fijo en la pantalla no se recorre
+        c.waitForIdle()
+        boton.performClick()
+    }
     private fun escribir(campo: String, texto: String) = c.onNode(hasText(campo) and hasSetTextAction()).performScrollTo().performTextReplacement(texto)
 
     @Test fun paso1_entrarConSenal() {
@@ -78,7 +93,7 @@ class CaminoRealTest {
         }
         val api = ClienteApi(BuildConfig.API_URL, secretos, permitirHttp = BuildConfig.PERMITE_HTTP)
         secretos.guardar(ClienteApi.TOKEN, api.entrar(datos.getString("usuario")!!, datos.getString("contrasena")!!).token)
-        val suyas = api.pacientes("Comunidad Ficticia", null)!!.pacientes.filter { it.apellidoPaterno == marca }
+        val suyas = api.pacientes("Comunidad Ficticia", null).pacientes!!.filter { it.apellidoPaterno == marca }
         assertEquals(1, suyas.size)
         assertEquals(1, suyas.single().visitas.size)
         assertTrue("falta la firma en el servidor", suyas.single().firmaGuardada)

@@ -2,6 +2,7 @@ package expedienterosa.nucleo
 
 import java.text.Normalizer
 import java.time.Clock
+import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -25,14 +26,21 @@ fun diaDe(texto: String?, zona: ZoneId): LocalDate? {
         ?: runCatching { OffsetDateTime.parse(texto).atZoneSameInstant(zona).toLocalDate() }.getOrNull()
 }
 
-/** Por qué un registro no se mandó y qué hacer, con las palabras de quien captura. */
-fun explicarRechazo(motivo: String?, tipo: String): String {
+/** Para ordenar. Una fecha sin hora cuenta como el inicio de ese día. */
+fun instanteDe(texto: String?, zona: ZoneId): Instant? =
+    runCatching { OffsetDateTime.parse(texto).toInstant() }.getOrNull() ?: diaDe(texto, zona)?.atStartOfDay(zona)?.toInstant()
+
+/**
+ * Por qué un registro no se mandó y qué hacer, con las palabras de quien captura. [deOtra] es quien
+ * capturó esa alta, si no es quien la ve. [perdida]: el servidor volvió a un respaldo y ya no tiene a la paciente.
+ */
+fun explicarRechazo(motivo: String?, tipo: String, deOtra: String? = null, perdida: Boolean = false): String {
     val campo = motivo?.substringAfter(':', "")?.substringAfterLast('.').orEmpty()
-    val arreglo = if (tipo == "alta") "Corrígelo en «Editar datos» y se vuelve a mandar." else "Avisa a coordinación."
+    val arreglo = if (deOtra != null) "La capturó $deOtra y solo se corrige con su cuenta." else if (tipo == "alta") "Corrígelo en «Editar datos» y se vuelve a mandar." else "Avisa a coordinación."
     return when (motivo?.substringBefore(':')) {
         null -> "Falta mandarlo."
         "danado" -> "El teléfono no lo puede leer. Sigue guardado; avisa a coordinación y vuelve a capturarlo."
-        "paciente-pendiente" -> "Espera a que llegue el alta de la paciente. Se vuelve a intentar solo."
+        "paciente-pendiente" -> if (perdida) "El servidor volvió a un respaldo y ya no tiene a esta paciente. Vuelve a registrarla con su firma y se manda solo." else "Espera a que llegue el alta de la paciente. Se vuelve a intentar solo."
         "campo-desconocido" -> "El servidor no conoce el dato «$campo». Actualiza la app o avisa a coordinación."
         "dato-invalido" -> "El servidor no aceptó el dato «$campo». $arreglo"
         "error-interno" -> "El servidor tuvo un problema con él. Se vuelve a intentar solo."

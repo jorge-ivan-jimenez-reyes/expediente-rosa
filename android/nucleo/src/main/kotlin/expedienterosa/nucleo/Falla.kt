@@ -23,8 +23,11 @@ enum class TipoFalla(val mensaje: String, val queHacer: String = SE_REINTENTA) {
     CHOCA("Alguien decidió otra cosa antes.", "Vale la decisión que ya estaba en el servidor."),
 }
 
-/** [detalle] es lo que contestó el servidor, si trae un texto para la persona. */
-class Falla(val tipo: TipoFalla, val detalle: String? = null, causa: Throwable? = null) : Exception(detalle ?: tipo.mensaje, causa) {
+/**
+ * [detalle] es lo que contestó el servidor, si trae un texto para la persona. [epoca], la de la base que hay hoy: el
+ * teléfono mandó la de otra y no se aplicó nada.
+ */
+class Falla(val tipo: TipoFalla, val detalle: String? = null, causa: Throwable? = null, val epoca: String? = null) : Exception(detalle ?: tipo.mensaje, causa) {
     val mensaje: String get() = detalle ?: tipo.mensaje
 }
 

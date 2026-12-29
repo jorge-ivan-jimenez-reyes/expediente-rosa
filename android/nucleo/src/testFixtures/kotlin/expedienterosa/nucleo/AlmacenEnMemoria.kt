@@ -42,7 +42,7 @@ class AlmacenEnMemoria : Almacen {
     override fun marcar(evento: EventoGuardado) {
         hoy = hoy.copy(eventos = hoy.eventos.map {
             if (it.llave != evento.llave) it
-            else it.copy(estado = evento.estado, confirmado = evento.confirmado, conflictoId = evento.conflictoId, motivo = evento.motivo, reintentable = evento.reintentable)
+            else it.copy(estado = evento.estado, confirmado = evento.confirmado, conflictoId = evento.conflictoId, motivo = evento.motivo, reintentable = evento.reintentable, enviado = evento.enviado)
         })
     }
 
@@ -62,6 +62,8 @@ class AlmacenEnMemoria : Almacen {
     override fun olvidarUniones() { hoy = hoy.copy(fichas = hoy.fichas.mapValues { it.value.copy(fusionadaEn = null) }) }
     override fun guardar(estudio: EstudioLocal) { hoy = hoy.copy(estudios = hoy.estudios + (estudio.id to estudio)) }
     override fun guardar(visita: Visita) { hoy = hoy.copy(visitas = hoy.visitas + (visita.id to visita)) }
+    override fun estudios() = hoy.estudios.values.toList()
+    override fun visitas() = hoy.visitas.values.toList()
     override fun visitas(pacientes: Collection<String>) = hoy.visitas.values.filter { it.pacienteId in pacientes }
 
     override fun conservarSolo(fichas: Set<String>, registros: Set<String>) {
