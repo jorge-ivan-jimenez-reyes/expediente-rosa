@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/respaldo-comun.sh
-toma_candado; trap suelta_candado EXIT
+toma_candado sigue; trap suelta_candado EXIT
 
 AJUSTES=$(dc config --environment)
 ajuste() { sed -n "s/^$1=//p" <<<"$AJUSTES"; }

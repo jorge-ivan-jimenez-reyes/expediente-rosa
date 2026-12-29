@@ -11,8 +11,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO=$PWD
 T=$(mktemp -d)
-VALKEY_PID=
-limpiar_juguete() { [[ -z "$VALKEY_PID" ]] || kill "$VALKEY_PID" 2>/dev/null || true; rm -rf "$T"; }
+VALKEY_PID= VIVO=
+limpiar_juguete() { for p in $VALKEY_PID $VIVO; do kill "$p" 2>/dev/null || true; done; chmod -R u+w "$T" 2>/dev/null || true; rm -rf "$T"; }
 trap limpiar_juguete EXIT
 ok() { echo "  ok   $1"; }
 falla() { echo "  MAL  $1"; sed 's/^/         | /' "$T/salida" 2>/dev/null | tail -30; exit 1; }
@@ -53,7 +53,7 @@ esac
 exit 0
 FIN
 chmod +x "$T/bin/docker"
-cp scripts/demo-prod-reset.sh scripts/respaldo-comun.sh "$S/scripts/"
+cp scripts/demo-prod-reset.sh scripts/respaldo-comun.sh scripts/candado.sh scripts/restaurar.sh "$S/scripts/"
 cp scripts/respaldar.sh "$S/scripts/respaldar-de-verdad.sh"
 cat > "$S/scripts/respaldar.sh" <<'FIN'
 #!/usr/bin/env bash
@@ -116,13 +116,53 @@ igual "y no borra ni una llave" "$(cat "$LLAVES")" "$BASE_REAL"
 [[ -f "$ESTADO/api" ]] && ok "y vuelve a levantar la API" || falla "la API quedó detenida"
 
 echo "Una operación a la vez"
-prepara "${DEMO_BIEN[@]}"; mkdir "$S/.candado-operacion"; echo $$ > "$S/.candado-operacion/pid"; corre
+# Quien tiene el candado tiene que ser uno de estos scripts de verdad: uno que se llama respaldar.sh y no hace nada.
+mkdir "$T/vivo"; printf '#!/usr/bin/env bash\nwhile :; do sleep 1; done\n' > "$T/vivo/respaldar.sh"
+bash "$T/vivo/respaldar.sh" & VIVO=$!
+C="$S/.candado-operacion"
+candado() { mkdir "$C"; [[ -z "${1:-}" ]] || echo "$1" > "$C/pid"; }
+viejo() { touch -t 202001010000 "$1"; }
+# respalda: el respaldar.sh de verdad. Este .env no trae llave, así que si pasa el candado se queja de eso y de nada más.
+respalda() { CODIGO=0; (cd "$S" && PATH="$T/bin:$PATH" scripts/respaldar-de-verdad.sh) > "$T/salida" 2>&1 || CODIGO=$?; SALIDA=$(cat "$T/salida"); }
+pasa() { trae "$1: el respaldo no se queda bloqueado" "$SALIDA" "falta RESPALDO_LLAVE_PUBLICA"; no_trae "$1: no dice que corre otra" "$SALIDA" "ya corre otra operación"
+  [[ ! -e "$C" ]] && ok "$1: no deja candado" || falla "$1: dejó el candado"; }
+no_pasa() { igual "$1: respaldar.sh no corre" "$CODIGO-$(grep -c 'ya corre otra operación' "$T/salida")-$(cat "$BITACORA")" "1-1-"; }
+
+prepara "${DEMO_BIEN[@]}"; candado "$VIVO"; corre
 ni_pregunta "mientras corre otra operación" "ya corre otra operación"
-[[ "$(cat "$S/.candado-operacion/pid")" == $$ ]] && ok "y no le quita el candado" || falla "le quitó el candado a la otra"
-CODIGO=0; (cd "$S" && PATH="$T/bin:$PATH" scripts/respaldar-de-verdad.sh) > "$T/salida" 2>&1 || CODIGO=$?
-igual "respaldar.sh tampoco corre con el candado tomado" "$CODIGO-$(grep -c 'ya corre otra operación' "$T/salida")-$(cat "$BITACORA")" "1-1-"
-prepara "${DEMO_BIEN[@]}"; mkdir "$S/.candado-operacion"; (exit 0) & MUERTO=$!; wait "$MUERTO"; echo "$MUERTO" > "$S/.candado-operacion/pid"; corre
-igual "un candado de un proceso que ya no existe no estorba" "$CODIGO" 0
+[[ "$(cat "$C/pid")" == "$VIVO" ]] && ok "y no le quita el candado" || falla "le quitó el candado a la otra"
+respalda; no_pasa "mientras corre otra operación"
+CODIGO=0; touch "$T/llave" "$T/respaldo.rdb.age"; (cd "$S" && PATH="$T/bin:$PATH" scripts/restaurar.sh --llave "$T/llave" "$T/respaldo.rdb.age") > "$T/salida" 2>&1 || CODIGO=$?
+igual "restaurar.sh tampoco corre con el candado tomado" "$CODIGO-$(grep -c 'ya corre otra operación' "$T/salida")-$(cat "$BITACORA")" "1-1-"
+[[ "$(cat "$C/pid")" == "$VIVO" ]] && ok "ni el respaldo ni la restauración le quitan el candado" || falla "le quitaron el candado a la otra"
+
+echo "Un candado muerto no detiene a nadie"
+prepara "${DEMO_BIEN[@]}"; (exit 0) & MUERTO=$!; wait "$MUERTO"; candado "$MUERTO"; corre
+igual "el proceso ya no existe: el reinicio corre" "$CODIGO" 0
+prepara DEMO=1; candado "$MUERTO"; respalda; pasa "el proceso ya no existe"
+prepara DEMO=1; candado 1; respalda; pasa "el pid ahora es de otro programa"
+prepara "${DEMO_BIEN[@]}"; candado 1; corre
+igual "el pid ahora es de otro programa: el reinicio corre" "$CODIGO" 0
+prepara DEMO=1; candado; respalda; no_pasa "candado recién tomado, todavía sin pid"
+prepara DEMO=1; candado; viejo "$C"; respalda; pasa "candado sin pid que ya tiene rato"
+prepara DEMO=1; candado "$VIVO"; viejo "$C/pid"; respalda; pasa "candado vencido por viejo, aunque el proceso siga"
+prepara DEMO=1; candado "no-es-un-pid"; respalda; pasa "candado con basura en el pid"
+prepara DEMO=1; candado 1; mkdir "$C.relevo"; viejo "$C.relevo"; respalda; pasa "otro murió quitando el candado"
+[[ ! -e "$C.relevo" ]] && ok "y no queda el turno de relevo" || falla "quedó $C.relevo"
+if [[ $(id -u) != 0 ]]; then
+  prepara DEMO=1; chmod 555 "$S"; respalda; chmod 755 "$S"
+  trae "sin permiso para el candado: el respaldo sigue, como antes de que hubiera candado" "$SALIDA" "falta RESPALDO_LLAVE_PUBLICA"
+  trae "y avisa" "$SALIDA" "se sigue sin candado"
+  no_trae "sin decir que corre otra" "$SALIDA" "ya corre otra operación"
+  prepara "${DEMO_BIEN[@]}"; chmod 555 "$S"; corre; chmod 755 "$S"
+  intacta "sin permiso para el candado, el reinicio"; trae "dice que es por permiso" "$SALIDA" "no se puede crear el candado"
+  no_trae "y no que corre otra" "$SALIDA" "ya corre otra operación"
+  prepara DEMO=1; candado 1; chmod 555 "$S"; respalda; chmod 755 "$S"
+  trae "candado muerto que no se deja quitar: el respaldo sigue" "$SALIDA" "falta RESPALDO_LLAVE_PUBLICA"
+else
+  echo "  SIN COMPROBAR: corriendo como root no se puede probar la falta de permiso para el candado"
+fi
+kill "$VIVO"; wait "$VIVO" 2>/dev/null || true; VIVO=
 
 echo "Servidor de demostración"
 prepara "${DEMO_BIEN[@]}" RESPALDO_LLAVE_PUBLICA=age1ficticia DEMO_URL=https://demo.ejemplo.org; corre DEMO=0
@@ -169,7 +209,9 @@ if command -v valkey-server >/dev/null && command -v valkey-cli >/dev/null; then
   igual "una base recién instalada, sin marca y sin datos: reinicia" "$CODIGO" 0
   kill "$VALKEY_PID"; wait "$VALKEY_PID" 2>/dev/null || true; VALKEY_PID=
 else
-  echo "(sin valkey-server en esta máquina: el borrado de verdad se prueba abajo, con Docker)"
+  echo "  SIN COMPROBAR: no hay valkey-server en esta máquina. Arriba el doble de docker hace de Valkey, así que"
+  echo "  la orden de borrado de verdad, y que vuelva a exigir la marca, no se probó. EXIGE_VALKEY=1 lo vuelve un error."
+  [[ -z "${EXIGE_VALKEY:-}" ]] || falla "falta valkey-server y EXIGE_VALKEY está puesto"
 fi
 [[ -z "${SIN_DOCKER:-}" ]] || { echo "Todo bien (sin la parte de Docker)."; exit 0; }
 

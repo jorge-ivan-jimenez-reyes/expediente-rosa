@@ -51,7 +51,7 @@ git init -q --bare -b main "$T/origen.git"
 git clone -q "$T/origen.git" "$T/autor" 2>/dev/null
 cd "$T/autor" && git checkout -q -b main
 mkdir scripts despliegue
-cp "$AQUI/actualizar.sh" scripts/
+cp "$AQUI/actualizar.sh" "$AQUI/candado.sh" scripts/
 cat > scripts/respaldar.sh <<'FIN'
 #!/usr/bin/env bash
 echo "respaldar $(git rev-parse --short HEAD)" >> "$BITACORA"
@@ -101,13 +101,21 @@ no_trae "sin proxy, no usa el perfil tls" "$LLAMADAS" "--profile tls up"
 [[ ! -e "$S/.candado-operacion" ]] && ok "suelta el candado de operación" || mal "dejó el candado de operación"
 
 echo "Mientras corre otra operación (un respaldo, el reinicio de la demostración)"
-mkdir "$S/.candado-operacion"; echo $$ > "$S/.candado-operacion/pid"
+mkdir "$T/vivo"; printf '#!/usr/bin/env bash\nwhile :; do sleep 1; done\n' > "$T/vivo/respaldar.sh"
+bash "$T/vivo/respaldar.sh" & VIVO=$!
+mkdir "$S/.candado-operacion"; echo "$VIVO" > "$S/.candado-operacion/pid"
 corre
 igual "no empieza" "$CODIGO" 1
 trae "dice que ya corre otra" "$SALIDA" "ya corre otra operación"
 igual "no respalda ni llama a docker" "$LLAMADAS" ""
-[[ "$(cat "$S/.candado-operacion/pid" 2>/dev/null)" == $$ ]] && ok "no le quita el candado" || mal "le quitó el candado a la otra"
-rm -rf "$S/.candado-operacion"
+[[ "$(cat "$S/.candado-operacion/pid" 2>/dev/null)" == "$VIVO" ]] && ok "no le quita el candado" || mal "le quitó el candado a la otra"
+kill "$VIVO"; wait "$VIVO" 2>/dev/null
+corre
+no_trae "cuando ese proceso ya no existe, el candado no estorba" "$SALIDA" "ya corre otra operación"
+mkdir -p "$S/.candado-operacion"; echo 1 > "$S/.candado-operacion/pid"
+corre
+no_trae "ni cuando el pid ahora es de otro programa" "$SALIDA" "ya corre otra operación"
+[[ ! -e "$S/.candado-operacion" ]] && ok "y al terminar no queda candado" || mal "quedó el candado"
 
 echo "Regreso: la versión nueva no pasa el humo"
 V3=$(touch humo-falla && publica "versión 3: rompe el login")

@@ -23,6 +23,7 @@ done
 [[ -f "$LLAVE" && -f "$RESPALDO" ]] || falla "uso: scripts/restaurar.sh --llave ARCHIVO [--reemplazar] RESPALDO.rdb.age"
 LLAVE=$(realpath "$LLAVE"); RESPALDO=$(realpath "$RESPALDO")
 cd "$(dirname "$0")/.."
+toma_candado; trap suelta_candado EXIT
 
 [[ -f "$RESPALDO.sha256" ]] || falla "falta $RESPALDO.sha256"
 [[ "$(cut -d' ' -f1 "$RESPALDO.sha256")" == "$(openssl dgst -sha256 -r < "$RESPALDO" | cut -d' ' -f1)" ]] || falla "$RESPALDO no coincide con su .sha256: está dañado o incompleto"
@@ -32,7 +33,7 @@ if [[ -z "$REEMPLAZAR" ]]; then
   [[ "$(con_datos)" == no ]] || falla "la base ya tiene datos. Para apartarla y poner el respaldo: --reemplazar"
 fi
 
-trap 'en_datos -c "rm -rf /data/restaurando" </dev/null || true' EXIT
+trap 'en_datos -c "rm -rf /data/restaurando" </dev/null || true; suelta_candado' EXIT
 dc run --rm -T --user "$(id -u):$(id -g)" -v "$LLAVE:/llave:ro" age -d -i /llave < "$RESPALDO" \
   | en_datos -c 'rm -rf /data/restaurando && mkdir /data/restaurando && cat > /data/restaurando/dump.rdb' \
   || falla "no se pudo descifrar: otra llave, o el archivo está incompleto"
@@ -100,7 +101,7 @@ else
   echo "Aviso: el respaldo no trae campos cifrados; no se pudo comprobar CLAVE_DATOS" >&2
 fi
 
-trap - EXIT
+trap suelta_candado EXIT
 APARTE=/data/anterior-$(date -u +%Y%m%dT%H%M%SZ)
 dc stop api valkey
 en_datos -s "$APARTE" <<'SH' || falla "no se pudo cambiar la base; la anterior está en el volumen, en $APARTE"

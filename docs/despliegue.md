@@ -220,7 +220,9 @@ Lo que hace, en orden: revisa los candados; si hay `RESPALDO_LLAVE_PUBLICA`, cor
 
 Termina con 0 si quedó lista; con 1 si se negó o falló antes de borrar, y la base quedó como estaba; y con 2 si falló con el borrado ya empezado, y entonces la demostración quedó vacía o a medias: vuelve a correrlo, que la marca se borra al final y la base se sigue reconociendo. En los dos casos dice en qué paso quedó y, si la API estaba detenida, la vuelve a levantar.
 
-No corre a la vez que otro reinicio, un respaldo o una actualización: `demo-prod-reset.sh`, `respaldar.sh` y `actualizar.sh` toman el mismo candado, la carpeta `.candado-operacion` con el número del proceso que lo tiene, y el que llega segundo sale con error sin tocar nada. Si la máquina se apagó a media operación, el respaldo y el reinicio notan que ese proceso ya no existe y siguen; `actualizar.sh` pide borrar la carpeta a mano.
+No corre a la vez que otro reinicio, un respaldo, una restauración o una actualización: `demo-prod-reset.sh`, `respaldar.sh`, `restaurar.sh` y `actualizar.sh` toman el mismo candado, la carpeta `.candado-operacion` en la raíz del repo, con el número del proceso que lo tiene. El que llega segundo sale con error sin tocar nada.
+
+Un candado que quedó de una operación cortada no detiene a nadie: se quita solo si el proceso anotado ya no existe, si ese número ahora es de otro programa, si no trae número y tiene más de un minuto, o si tiene más de seis horas. El respaldo diario además nunca se queda sin correr por culpa del candado: si quien lo corre no puede escribir en la carpeta del repo, avisa y respalda sin candado, como hacía antes de que existiera. Los otros tres, en ese caso, se niegan y dicen que es por permiso.
 
 En la máquina necesita `node` y `curl`, que usa el humo. En cron:
 
