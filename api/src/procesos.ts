@@ -18,8 +18,8 @@ export function procesosDe(env: NodeJS.ProcessEnv, leerLimite: () => number | un
   if (n === 1) return 1; // con uno solo no se mira la memoria: nada del contenedor puede impedir el arranque de siempre
   // Si no caben, el sistema mata a un trabajador a media petición.
   const limite = leerLimite(), falta = memoriaPara(n) / MB;
-  if (limite && limite < memoriaPara(n)) throw new Error(`PROCESOS=${n} pide al menos ${falta} MB de memoria y el contenedor tiene ${Math.floor(limite / MB)} MB: sube MEMORIA_API en .env (por ejemplo MEMORIA_API=${falta}m) o quita PROCESOS`);
-  // Sin contenedor, o con MEMORIA_API=0, no hay límite que leer: arranca, porque fuera de Docker es lo normal, pero lo dice.
+  if (limite && limite < memoriaPara(n)) throw new Error(`PROCESOS=${n} pide al menos ${falta} MB de memoria y el contenedor tiene ${Math.floor(limite / MB)} MB: sube API_MEM_LIMIT en .env (por ejemplo API_MEM_LIMIT=${falta}m) o quita PROCESOS`);
+  // Sin contenedor, o con API_MEM_LIMIT=0, no hay límite que leer: arranca, porque fuera de Docker es lo normal, pero lo dice.
   if (!limite || limite >= totalmem()) registro.warn(`[config] PROCESOS=${n} sin límite de memoria: no se puede comprobar que quepan. Hacen falta unos ${falta} MB libres en la máquina.`);
   return n;
 }

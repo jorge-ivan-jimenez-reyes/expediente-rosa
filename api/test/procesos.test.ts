@@ -30,7 +30,7 @@ describe('PROCESOS y la memoria del contenedor', () => {
   const MB = 1024 * 1024;
   const callado = { warn: () => {} };
   it('con más de uno se niega a arrancar si el límite no alcanza, y dice cuánto hace falta', () => {
-    expect(() => procesosDe({ PROCESOS: '2' }, () => 512 * MB, callado)).toThrow(/PROCESOS=2 pide al menos 800 MB.*512 MB.*MEMORIA_API/);
+    expect(() => procesosDe({ PROCESOS: '2' }, () => 512 * MB, callado)).toThrow(/PROCESOS=2 pide al menos 800 MB.*512 MB.*API_MEM_LIMIT/);
     expect(() => procesosDe({ PROCESOS: '2' }, () => memoriaPara(2) - 1, callado)).toThrow(/PROCESOS/);
   });
   it('con el límite suficiente arranca sin avisos', () => {
