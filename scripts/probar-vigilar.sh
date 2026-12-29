@@ -9,7 +9,9 @@ export COMPOSE_PROJECT_NAME="expediente-rosa-vigilar-$$" COMPOSE_ENV_FILES=/dev/
 export ORGANIZACION=ejemplo VALKEY_CONTRASENA=$(openssl rand -hex 24) CLAVE_DATOS=$(openssl rand -base64 32) VERSION=prueba-vigilar-$$ PUERTO_API=${PUERTO_API:-$((20000 + $$ % 20000))}
 export VIGILAR_ESTADO="$T/estado" DIR_DATOS="$T" RESPALDO_DIR="$T/respaldos" RESPALDO_LLAVE_PUBLICA= VIGILAR_AVISO_CMD= VIGILAR_MEMORIA_PCT= VIGILAR_REPETIR_HORAS= VIGILAR_LIMITE_SEGUNDOS=
 dc() { docker compose -f compose.prod.yml "$@"; }
-limpiar() { dc down -v --remove-orphans >/dev/null 2>&1 || true; docker rmi "expediente-rosa-api:$VERSION" >/dev/null 2>&1 || true; rm -rf "$T"; }
+limpiar() { suelto; dc down -v --remove-orphans >/dev/null 2>&1 || true; docker rmi "expediente-rosa-api:$VERSION" >/dev/null 2>&1 || true; rm -rf "$T"; }
+# El proceso suelto del caso «huerfano» se apaga por su número, que deja anotado.
+suelto() { [[ ! -s "$T/huerfano.pid" ]] || kill -9 "$(cat "$T/huerfano.pid")" 2>/dev/null || true; rm -f "$T/huerfano.pid"; }
 trap limpiar EXIT
 ok() { echo "  ok   $1"; }
 falla() { echo "  MAL  $1"; echo "--- vigilar.sh terminó en ${CODIGO:-?} y dijo:"; echo "${SALIDA:-}"; dc logs --tail 20; exit 1; }
@@ -41,6 +43,7 @@ case "\$FALSO:\$*" in
   memoria-llena:*" INFO") "$(command -v docker)" "\$@" | sed 's/^used_memory:.*/used_memory:500000000/' ;;
   memoria-alta:*" INFO") "$(command -v docker)" "\$@" | sed 's/^used_memory:.*/used_memory:420000000/' ;;
   docker-dormido:*" exec "*) exec sleep 60 ;;
+  huerfano:*" INFO") perl -MPOSIX -e 'POSIX::setsid(); \$SIG{TERM} = "IGNORE"; sleep 40' & echo \$! > "$T/huerfano.pid"; sleep 60 ;;
   config-dormido:*"config --environment") exec sleep 60 ;;
   slowlog-vacio:*SLOWLOG*) exit 0 ;;
   slowlog-error:*SLOWLOG*) echo "error: the reply was empty"; echo "empty" >&2; exit 1 ;;
@@ -49,7 +52,15 @@ case "\$FALSO:\$*" in
   *) exec "$(command -v docker)" "\$@" ;;
 esac
 FIN
+# Con FALSO_HORA, la hora que ve vigilar.sh es esa.
+cat > "$T/bin/date" <<FIN
+#!/bin/sh
+[ -n "\$FALSO_HORA" ] && [ "\$1" = +%s ] && { echo "\$FALSO_HORA"; exit 0; }
+exec "$(command -v date)" "\$@"
+FIN
 printf '#!/bin/sh\nprintf "%%s\\n" "$2" > "$1"\n' > "$T/bin/avisar"
+AVISAR="VIGILAR_AVISO_CMD=$T/bin/avisar $T/aviso"
+llego() { [[ "$(cat "$T/aviso" 2>/dev/null)" == *"$1"* ]]; }
 chmod +x "$T/bin"/*
 
 # vigilar [VARIABLE=valor...]: deja lo que dijo en SALIDA y cómo terminó en CODIGO.
@@ -82,6 +93,11 @@ lento 30000000; lento 30000000
 avisa "dos de más de 50 ms son una sola línea" 1 "más de 50 ms desde la última revisión: 2; el más lento, EVAL, [0-9]+ ms"
 [[ "$SALIDA" != *Zoraida* && "$SALIDA" != *30000000* ]] && ok "el aviso no lleva los argumentos del comando" || falla "el aviso filtra argumentos"
 callado "lo ya avisado no se repite, y no deja nada por resolver"
+lento 30000000
+olvidar; vigilar VIGILAR_AVISO_CMD=false
+dice "si el aviso de un comando lento falla, lo dice" 2 "el aviso no salió"
+avisa "y no lo da por avisado: sale en la corrida siguiente" 1 "más de 50 ms desde la última revisión: 1;"
+callado "una vez que salió, ya no"
 
 echo "Memoria, disco y respaldo"
 avisa "memoria por encima del tope" 1 "Valkey usa 78 % de su memoria" FALSO=memoria-alta
@@ -134,13 +150,19 @@ grep -q "Valkey no responde" <<<"$SALIDA" || falla "docker colgado: no dice que 
 avisa "curl colgado" 2 "sin respuesta en 2 s: curl$" FALSO=curl-dormido VIGILAR_LIMITE_SEGUNDOS=2
 avisa "df colgado" 2 "sin respuesta en 2 s: df$" FALSO=df-dormido VIGILAR_LIMITE_SEGUNDOS=2
 ((SECONDS - INICIO < 45)) && ok "las tres corridas colgadas terminaron en $((SECONDS - INICIO)) s" || falla "tardaron $((SECONDS - INICIO)) s"
-INICIO=$SECONDS; olvidar; vigilar FALSO=config-dormido
+INICIO=$SECONDS
+avisa "un proceso suelto que retiene la salida" 2 "sin respuesta en 2 s: docker$" FALSO=huerfano VIGILAR_LIMITE_SEGUNDOS=2
+((SECONDS - INICIO < 20)) && ok "no alarga la espera: $((SECONDS - INICIO)) s" || falla "esperó al proceso suelto: $((SECONDS - INICIO)) s"
+suelto
+INICIO=$SECONDS; olvidar; rm -f "$T/aviso"; vigilar FALSO=config-dormido "$AVISAR"
 [[ $CODIGO != 0 && "$SALIDA" == *"docker no contestó en 20 s"* ]] && ((SECONDS - INICIO < 40)) && ok "docker colgado desde la configuración: lo dice a los 20 s" || falla "configuración colgada, $((SECONDS - INICIO)) s"
+llego "docker no contestó en 20 s" && ok "y lo manda por VIGILAR_AVISO_CMD" || falla "configuración colgada: no avisó por VIGILAR_AVISO_CMD"
 printf '#!/bin/sh\nexec sleep 300\n' > "$T/bin/mudo"; chmod +x "$T/bin/mudo"
 INICIO=$SECONDS
 avisa "un VIGILAR_AVISO_CMD colgado se corta" 2 "el aviso no salió" DF_OCUPADO=90 VIGILAR_AVISO_CMD="$T/bin/mudo"
 ((SECONDS - INICIO < 90)) || falla "el aviso colgado tardó $((SECONDS - INICIO)) s"
 avisa "VIGILAR_LIMITE_SEGUNDOS=0" 1 "VIGILAR_LIMITE_SEGUNDOS tiene que ser" VIGILAR_LIMITE_SEGUNDOS=0
+avisa "VIGILAR_LIMITE_SEGUNDOS=300: una corrida se encimaría con la siguiente" 1 "VIGILAR_LIMITE_SEGUNDOS tiene que ser un número de 1 a 60" VIGILAR_LIMITE_SEGUNDOS=300
 mkdir "$T/sin"; for c in bash dirname basename; do ln -s "$(command -v $c)" "$T/sin/$c"; done
 CODIGO=0; SALIDA=$(env PATH="$T/sin" scripts/vigilar.sh 2>&1) || CODIGO=$?
 [[ $CODIGO != 0 && "$SALIDA" == *"falta el comando timeout"* ]] && ok "sin timeout no revisa nada y lo dice" || falla "sin timeout"
@@ -168,12 +190,17 @@ vigilar FALSO=df-vacio; dice "si después ni se puede leer, también" 1 "no se p
 vigilar DF_OCUPADO=90; [[ $CODIGO != 0 && -z "$SALIDA" ]] && ok "al mejorar sin arreglarse, calla" || falla "avisó al mejorar"
 vigilar DF_OCUPADO=99; dice "si vuelve a empeorar, avisa" 1 "queda 1 % libre"
 olvidar
+vigilar FALSO=df-error; dice "un disco que no se pudo leer" 1 "no se pudo leer el disco"
+vigilar DF_OCUPADO=99; dice "no calla que después le queda 1 % libre" 1 "queda 1 % libre"
+vigilar FALSO=df-error; dice "si vuelve a no poder leerse, lo dice sin dar el disco por arreglado" 1 "no se pudo leer el disco"
+vigilar
+[[ $CODIGO == 0 && "$(grep -c '^resuelto: ' <<<"$SALIDA")" == 2 ]] && ok "al arreglarse, cierra los dos" || falla "no cerró el disco ilegible y el lleno"
+olvidar
 vigilar FALSO=memoria-alta; dice "memoria en 78 %" 1 "Valkey usa 78 %"
 vigilar FALSO=memoria-llena; dice "memoria en 93 %: avisa de inmediato" 1 "Valkey usa 93 %"
 
 echo "No repetir"
 olvidar
-AVISAR="VIGILAR_AVISO_CMD=$T/bin/avisar $T/aviso"
 vigilar DF_OCUPADO=90 RESPALDO_LLAVE_PUBLICA=age1prueba "$AVISAR"
 dice "la primera vez, una línea por problema" 2 "queda 10 % libre"
 [[ "$(cat "$T/aviso")" == "$SALIDA" ]] && ok "VIGILAR_AVISO_CMD recibe el mismo texto" || falla "el aviso no llegó igual: $(cat "$T/aviso" 2>&1)"
@@ -203,6 +230,42 @@ vigilar DF_OCUPADO=95 VIGILAR_AVISO_CMD=false
 dice "si el aviso falla, lo dice" 2 "el aviso no salió"
 vigilar DF_OCUPADO=95
 dice "y lo intenta de nuevo en la corrida siguiente" 1 "queda 5 % libre"
+
+echo "Si no puede ni empezar, también avisa, sin callar y sin inundar"
+olvidar; vigilar; rm -f "$T/aviso"; mkdir "$T/estado/candado"
+vigilar DF_OCUPADO=99 "$AVISAR"
+[[ $CODIGO != 0 && "$SALIDA" == *"otra corrida"* ]] && llego "otra corrida" && ok "con el candado puesto avisa por VIGILAR_AVISO_CMD" || falla "candado puesto: no avisó por VIGILAR_AVISO_CMD"
+rm -f "$T/aviso"; vigilar DF_OCUPADO=99 "$AVISAR"
+[[ $CODIGO != 0 && "$SALIDA" == *"otra corrida"* && ! -e "$T/aviso" ]] && ok "a los 15 minutos lo dice y termina en error, pero no repite el aviso" || falla "candado puesto: repitió el aviso o calló"
+echo $(($(date +%s) - 25 * 3600)) > "$T/estado/falla-candado"
+vigilar "$AVISAR"; llego "otra corrida" && ok "pasadas 24 horas lo repite" || falla "candado puesto: no repitió a las 25 horas"
+rm -f "$T/aviso" "$T/estado/falla-candado"; vigilar VIGILAR_AVISO_CMD=false
+[[ $CODIGO != 0 && "$SALIDA" == *"el aviso no salió"* ]] || falla "candado puesto: no dijo que el aviso falló"
+vigilar "$AVISAR"; llego "otra corrida" && ok "si ese aviso falla, lo intenta de nuevo en la corrida siguiente" || falla "candado puesto: dio por avisado un aviso que falló"
+rmdir "$T/estado/candado"; rm -f "$T/aviso"
+callado "al soltarse el candado, calla"
+[[ -z "$(ls "$T/estado" | grep -v -x -e slowlog -e avisados || true)" ]] && ok "y no deja marcas de la falla" || falla "dejó: $(ls "$T/estado")"
+mkdir "$T/estado/candado"; vigilar "$AVISAR"; rmdir "$T/estado/candado"
+llego "otra corrida" && ok "una falla nueva se avisa de inmediato" || falla "candado puesto de nuevo: no avisó"
+# Sin dónde anotar que ya avisó (disco lleno): una vez por hora, en la corrida del primer cuarto.
+: > "$T/archivo"; rm -f "$T/aviso"; SALIERON=
+for cuarto in 0 1 2 3 4 5; do
+  vigilar DF_OCUPADO=99 VIGILAR_ESTADO="$T/archivo/estado" FALSO_HORA=$((1800000000 + cuarto * 900)) "$AVISAR"
+  [[ $CODIGO != 0 && "$SALIDA" == *"no se pudo crear"* ]] || falla "estado que no se puede crear, cuarto $cuarto: no lo dijo"
+  ! llego "no se pudo crear" || SALIERON+="$cuarto "; rm -f "$T/aviso"
+done
+[[ "$SALIERON" == "0 4 " ]] && ok "sin poder escribir el estado avisa una vez por hora, no cada 15 minutos" || falla "estado que no se puede crear: avisó en los cuartos «$SALIERON», esperaba «0 4 »"
+if [[ $(id -u) != 0 ]]; then
+  chmod 555 "$T/estado"; SALIERON=
+  for cuarto in 1 2 4; do
+    vigilar DF_OCUPADO=99 FALSO_HORA=$((1800000000 + cuarto * 900)) "$AVISAR"
+    [[ $CODIGO != 0 && "$SALIDA" == *"no se puede escribir"* ]] || { chmod 755 "$T/estado"; falla "estado sin escritura, cuarto $cuarto: no lo dijo"; }
+    ! llego "no se puede escribir" || SALIERON+="$cuarto "; rm -f "$T/aviso"
+  done
+  chmod 755 "$T/estado"
+  [[ "$SALIERON" == "4 " ]] && ok "con el disco al 99 % y el estado sin escritura, lo mismo" || falla "estado sin escritura: avisó en los cuartos «$SALIERON», esperaba «4 »"
+else echo "  --   estado sin escritura por permisos: omitido, root escribe igual"; fi
+callado "con el estado de vuelta, calla"
 
 echo "Servicios caídos"
 dc stop api >/dev/null 2>&1
