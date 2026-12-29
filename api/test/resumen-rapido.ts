@@ -170,6 +170,20 @@ describe('resumen rápido', () => {
     expect(await sumas()).toEqual(llevadas);
   }, 60_000);
 
+  // Sola, sin nada después que vuelva a anotar a la paciente: en la prueba de las caídas la unión que sigue
+  // la anota de todos modos y taparía que interpretar no lo hiciera.
+  it('interpretar un estudio deja anotada a la paciente, sin esperar a otra escritura', async () => {
+    const p = paciente({ nombre: 'Ofelia', apellidoPaterno: 'Rentería', edad: 50, comunidad: 'Huejuquilla', municipio: 'Huejuquilla el Alto, Jalisco' });
+    const pap = estudio(p.id, { tipo: 'papanicolaou', resultado: 'pendiente' });
+    await sync(alta(p), est(pap));
+    const antes = await iguales('antes'); // deja las sumas al día
+    expect(await valkey.hexists('resumen:sucias', p.id)).toBe(0);
+    expect((await post(`/api/estudios/${pap.id}/interpretacion`, { pacienteId: p.id, resultado: 'anormal', patologo: 'Dra. Patóloga' }, patologa)).status).toBe(200);
+    expect(await valkey.hexists('resumen:sucias', p.id)).toBe(1);
+    const despues = await iguales('interpretado');
+    expect(despues.estudios.porResultado).not.toEqual(antes.estudios.porResultado);
+  });
+
   // La anotación va en el mismo script que el dato. Se corta la conexión en cada escritura posible y, sin
   // reintentar nada, se compara: si un dato hubiera entrado sin su anotación, el rápido daría otra cosa.
   it('una caída en cualquier escritura no deja un dato sin anotar', async () => {
