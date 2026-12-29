@@ -188,3 +188,24 @@ describe('PROCESOS=2', () => {
     await expect(fetch(`${base}/salud`)).rejects.toThrow();
   });
 });
+
+describe('PROCESOS=2 con el puerto ocupado', () => {
+  it('el principal no se queda vivo sin atender: tras varios intentos sale con error, para que el contenedor reinicie', async () => {
+    const ocupado = createServer().listen(0, '127.0.0.1');
+    await new Promise((ok) => ocupado.once('listening', ok));
+    const { port } = ocupado.address() as { port: number };
+    const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'development', PORT: String(port), ESCUCHA: '127.0.0.1', VALKEY_URL: 'redis://127.0.0.1:1', PROCESOS: '2' };
+    for (const k of ['ORGANIZACION', 'CLAVE_DATOS', 'ASISTENTE_MODELO', 'VERSION']) delete env[k];
+    const p = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts'], { cwd: API_DIR, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let salida = '';
+    p.stderr!.on('data', (d) => { salida += d; });
+    try {
+      const codigo = await new Promise<number | null>((ok) => p.once('exit', ok));
+      expect(salida).toContain('[procesos] ningún trabajador logró atender');
+      expect(codigo).toBe(1);
+    } finally {
+      p.kill('SIGKILL');
+      ocupado.close();
+    }
+  }, 40_000);
+});

@@ -1,7 +1,7 @@
 // PROCESOS: cuántos trabajadores atienden. Aquí, solo lo que no necesita Valkey ni procesos de verdad;
 // dos trabajadores contra la misma base se prueban en e2e/procesos.e2e.ts.
 import { describe, it, expect } from 'vitest';
-import { procesosDe, MAX_PROCESOS } from '../src/procesos';
+import { esTrabajador, memoriaPara, procesosDe, MAX_PROCESOS } from '../src/procesos';
 import { crearIndice } from '../src/busqueda';
 
 describe('PROCESOS', () => {
@@ -23,6 +23,33 @@ describe('PROCESOS', () => {
   it('con el modelo del asistente no deja más de uno: su fila de una llamada a la vez es de cada proceso', () => {
     expect(() => procesosDe({ PROCESOS: '2', ASISTENTE_MODELO: '1' })).toThrow(/ASISTENTE_MODELO/);
     expect(procesosDe({ PROCESOS: '1', ASISTENTE_MODELO: '1' })).toBe(1);
+  });
+});
+
+describe('PROCESOS y la memoria del contenedor', () => {
+  const MB = 1024 * 1024;
+  it('con más de uno se niega a arrancar si el límite no alcanza, y dice cuánto hace falta', () => {
+    expect(() => procesosDe({ PROCESOS: '2' }, 512 * MB)).toThrow(/PROCESOS=2 pide al menos 800 MB.*512 MB.*MEMORIA_API/);
+    expect(() => procesosDe({ PROCESOS: '2' }, memoriaPara(2) - 1)).toThrow(/PROCESOS/);
+  });
+  it('con el límite suficiente, o sin límite, arranca', () => {
+    expect(procesosDe({ PROCESOS: '2' }, memoriaPara(2))).toBe(2);
+    expect(procesosDe({ PROCESOS: '2' }, 0)).toBe(2); // sin contenedor: no hay límite que leer
+    expect(procesosDe({ PROCESOS: '2' }, undefined)).toBe(2);
+  });
+  it('con uno solo el límite no se mira: un servidor ya instalado arranca igual que antes', () => {
+    expect(procesosDe({}, 64 * MB)).toBe(1);
+    expect(procesosDe({ PROCESOS: '1' }, 64 * MB)).toBe(1);
+  });
+});
+
+describe('quién es trabajador', () => {
+  it('con un solo proceso nadie lo es, aunque el ambiente heredado diga que nació de un cluster (NODE_UNIQUE_ID)', () => {
+    expect(esTrabajador(1, true)).toBe(false);
+  });
+  it('con varios, el que nació del principal', () => {
+    expect(esTrabajador(2, true)).toBe(true);
+    expect(esTrabajador(2, false)).toBe(false);
   });
 });
 

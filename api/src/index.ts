@@ -2407,7 +2407,7 @@ if (process.env.NODE_ENV !== 'test') {
   try { procesos = procesosDe(process.env); } catch (e) { console.error(`[config] ${(e as Error).message}`); process.exit(1); }
   // Con PROCESOS mayor que 1 el principal prepara la base y los trabajadores atienden. Lo que se hace una
   // sola vez (avisos, llave, migraciones, calentar el modelo) queda en el principal; con uno solo, él hace todo.
-  const trabajador = esTrabajador(), atiende = trabajador || procesos === 1;
+  const trabajador = esTrabajador(procesos), atiende = trabajador || procesos === 1;
   esperarLlave();
   if (trabajador) alConfirmarPrincipal(llave.confirmar);
   else {

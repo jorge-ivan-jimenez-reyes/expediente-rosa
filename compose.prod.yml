@@ -48,6 +48,7 @@ services:
       # A la API solo se llega por el proxy: el límite de intentos cuenta la IP que él anota.
       PROXY_CONFIANZA: "1"
       # Trabajadores de la API. Experimental con más de 1: ver «Capacidad» en docs/despliegue.md.
+      # Con más de 1 la API no arranca si MEMORIA_API no alcanza: 100 MB más 350 por trabajador.
       PROCESOS: ${PROCESOS:-1}
     # Solo esta máquina: por aquí entra un proxy que ya exista en el servidor (nginx).
     ports: ["127.0.0.1:${PUERTO_API:-8787}:8787"]
