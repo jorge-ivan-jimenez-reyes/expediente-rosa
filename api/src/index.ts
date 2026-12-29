@@ -29,6 +29,7 @@ import { guardarVector, camposVector, hayModuloSearch, crearIndice, indiceListo,
 import { armar, revisar, usarModelo, type Fuente, type BitacoraA } from './asistente';
 import { alConfirmarPrincipal, esTrabajador, procesosDe, repartir } from './procesos';
 import { bitacoraDe, historiaArchivada, indexarBitacora, renglonesDe } from './archivado';
+import { revisarAlcance } from './alcance';
 import { entrar, salir, cuentaDeToken, leerCuenta, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
 
 // Antes de abrir la conexión: con una configuración insegura el proceso no llega a escuchar.
@@ -1196,6 +1197,13 @@ app.use('*', async (c, next) => {
   c.set('token', actual.token);
   await next();
 });
+
+// De qué comunidades entra cada cuenta (alcance.ts). Toda ruta pasa por aquí; ninguna lo revisa por su lado.
+app.use('*', revisarAlcance({
+  comunidadDePaciente: async (id) => await valkey.hget(K.paciente((await fichaViva(id)).id), 'comunidad'),
+  // Como GET /seguimiento: lo anotado al entrar a seguimiento solo vale si el estudio ya no aparece.
+  pacienteDeEstudio: async (id) => (await ubicarEstudio(id))?.pacienteId ?? await valkey.hget(K.segEstudio(id), 'pacienteId'),
+}));
 
 // Tope de cada cuerpo. Va después de pedir sesión: a quien no ha entrado solo se le lee POST /sesion.
 // /sync lleva hasta 500 eventos. Un estudio con nota de 500 caracteres pesa unos 2 KB y una firma de 5,000

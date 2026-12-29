@@ -1,0 +1,165 @@
+// Autorización por recurso: de qué comunidades puede leer y cambiar pacientes cada cuenta.
+//
+// El rol (ver `solo` en index.ts y vista.ts) dice QUÉ se puede hacer y qué campos llegan. Esto dice
+// DE QUIÉN: una cuenta con comunidades asignadas solo toca a las pacientes cuya ficha dice una de ellas.
+// - Coordinación ve todo, tenga o no asignación.
+// - Una cuenta sin asignación (todas las de antes de este cambio) entra a todo, como antes.
+// - Se revisa en un solo lugar, `revisarAlcance`, que corre antes de cada ruta. Cada ruta declara aquí
+//   su regla; una ruta sin regla responde 403 a todos (test/alcance.test.ts recorre las rutas).
+// - Manda la comunidad de la ficha (la viva, si se unió a otra), no la del lugar de la visita.
+import type { Context, Next } from 'hono';
+import { matchedRoutes } from 'hono/route';
+import type { Cuenta } from './sesion';
+import { claveComunidad } from './texto';
+
+type Regla =
+  /** No devuelve ni cambia datos de una paciente. `porque` lo explica. */
+  | { tipo: 'sin-pacientes'; porque: string }
+  /** Cruza comunidades: solo coordinación. */
+  | { tipo: 'coordinacion' }
+  /** La comunidad viene en la petición y la ruta solo devuelve lo de esa. Sin ella, a una cuenta asignada no se le contesta. */
+  | { tipo: 'comunidad'; en: 'ruta' | 'consulta' }
+  /** `:param` es el id de una paciente. */
+  | { tipo: 'paciente'; param: string }
+  /** `:param` es el id de un estudio. */
+  | { tipo: 'estudio'; param: string }
+  /** Devuelve filas de varias comunidades: se quitan las ajenas. `filas`: el campo que las trae, si no es el cuerpo entero. */
+  | { tipo: 'lista'; filas?: string; comunidadDe: (fila: any) => unknown }
+  /** El lote de un teléfono: cada evento dice o toca a una paciente. */
+  | { tipo: 'sync' };
+
+const COORD: Regla = { tipo: 'coordinacion' };
+const deSuPaciente = (fila: any) => fila?.paciente?.comunidad;
+
+export const ALCANCE: Record<string, Regla> = {
+  'GET /api/organizacion': { tipo: 'sin-pacientes', porque: 'datos públicos de la organización' },
+  'GET /api/salud': { tipo: 'sin-pacientes', porque: 'estado del servidor' },
+  'POST /api/sesion': { tipo: 'sin-pacientes', porque: 'entrar' },
+  'GET /api/sesion': { tipo: 'sin-pacientes', porque: 'la cuenta propia' },
+  'DELETE /api/sesion': { tipo: 'sin-pacientes', porque: 'salir' },
+  'GET /api/decisiones': { tipo: 'sin-pacientes', porque: 'solo ids de fichas unidas o separadas, sin nombres ni comunidad' },
+
+  'POST /api/sync': { tipo: 'sync' },
+  'GET /api/pacientes': { tipo: 'comunidad', en: 'consulta' },
+  'GET /api/pacientes/:id': { tipo: 'paciente', param: 'id' },
+  'GET /api/seguimiento': { tipo: 'lista', comunidadDe: deSuPaciente },
+  'GET /api/seguimiento/incompletos': { tipo: 'lista', comunidadDe: deSuPaciente },
+  'POST /api/seguimiento/:estudioId/atendido': { tipo: 'estudio', param: 'estudioId' },
+  'GET /api/jornada/:comunidad': { tipo: 'comunidad', en: 'ruta' },
+  'GET /api/jornada/:comunidad/en-vivo': { tipo: 'comunidad', en: 'ruta' },
+  'GET /api/buscar': { tipo: 'lista', filas: 'resultados', comunidadDe: deSuPaciente },
+  'GET /api/patologia': { tipo: 'lista', comunidadDe: deSuPaciente },
+  'POST /api/estudios/:id/interpretacion': { tipo: 'estudio', param: 'id' },
+  'POST /api/estudios/:id/avisado': { tipo: 'estudio', param: 'id' },
+  // Conteos por comunidad, sin nombres: cada cuenta ve las jornadas de las suyas.
+  'GET /api/jornadas': { tipo: 'lista', comunidadDe: (fila) => fila?.comunidad },
+
+  'GET /api/pacientes/:id/consentimientos': COORD,
+  'GET /api/duplicados': COORD,
+  'POST /api/duplicados/resolver': COORD,
+  'GET /api/conflictos': COORD,
+  'POST /api/conflictos/:id/resolver': COORD,
+  'GET /api/bitacora': COORD,
+  'GET /api/resumen': COORD,
+  'GET /api/estadisticas': COORD,
+  'POST /api/jornadas': COORD,
+  'DELETE /api/jornadas/:id': COORD,
+  'POST /api/asistente': COORD,
+};
+
+/** Coordinación y las cuentas sin asignación no tienen límite por comunidad. */
+export const sinLimite = (cuenta: Cuenta) => cuenta.rol === 'coordinacion' || cuenta.comunidades === undefined;
+/** Si la cuenta entra a las pacientes de esa comunidad. Sin mayúsculas ni acentos, como todo lo que busca por comunidad. */
+export const entraA = (cuenta: Cuenta, comunidad: unknown) => sinLimite(cuenta)
+  || (typeof comunidad === 'string' && cuenta.comunidades!.some((c) => claveComunidad(c) === claveComunidad(comunidad)));
+
+/** Lo que la revisión necesita leer de la base. */
+export type Lecturas = {
+  /** La comunidad de la ficha viva de esa paciente; null si no existe. */
+  comunidadDePaciente(id: string): Promise<string | null>;
+  /** De qué paciente es ese estudio; null si no se encuentra. */
+  pacienteDeEstudio(id: string): Promise<string | null>;
+};
+
+/** El valor de `:param` en la ruta, o null si no se puede leer. */
+function parametro(patron: string, camino: string, param: string): string | null {
+  const i = patron.split('/').indexOf(`:${param}`), parte = camino.split('/')[i];
+  if (i < 0 || !parte) return null;
+  try { return decodeURIComponent(parte); } catch { return null; }
+}
+
+/** Las comunidades de un lote de /sync a las que esta cuenta no entra. Lee el cuerpo como venga: todavía no está validado. */
+async function ajenasDelLote(cuenta: Cuenta, cuerpo: any, leer: Lecturas): Promise<number> {
+  const eventos: any[] = Array.isArray(cuerpo?.eventos) ? cuerpo.eventos : [];
+  const deAlta = new Map<string, unknown>(); // las que nacen en este mismo lote
+  for (const ev of eventos) if (ev?.tipo === 'alta' && typeof ev.paciente?.id === 'string') deAlta.set(ev.paciente.id, ev.paciente.comunidad);
+  let ajenas = 0;
+  const yaLeidas = new Map<string, string | null>();
+  const guardada = async (id: string) => { if (!yaLeidas.has(id)) yaLeidas.set(id, await leer.comunidadDePaciente(id)); return yaLeidas.get(id)!; };
+  for (const ev of eventos) {
+    const dato = ev?.tipo === 'alta' ? ev.paciente : ev?.[ev?.tipo];
+    const id = ev?.tipo === 'alta' ? dato?.id : dato?.pacienteId;
+    if (typeof id !== 'string') continue; // mal formado: la ruta lo rechaza
+    const existente = await guardada(id);
+    // Lo que dice la ficha guardada; si todavía no existe, lo que dice su alta en este lote. Si no hay ninguna, la ruta lo rechaza.
+    const comunidades = [existente ?? (deAlta.has(id) ? deAlta.get(id) : null)];
+    if (ev.tipo === 'alta') comunidades.push(dato.comunidad);
+    // Cambiarla de comunidad: hay que entrar a las dos, o se la podría llevar a una propia.
+    if (ev.tipo === 'actualizacion' && dato?.campos?.comunidad !== undefined) comunidades.push(dato.campos.comunidad);
+    if (comunidades.some((c) => c !== null && !entraA(cuenta, c))) ajenas++;
+  }
+  return ajenas;
+}
+
+const NO = { error: 'Tu cuenta no tiene acceso a esto.' };
+const OTRA = { error: 'Esa paciente es de una comunidad que tu cuenta no tiene asignada. Pídele a coordinación que te la asigne.', motivo: 'otra-comunidad' };
+
+/**
+ * El único lugar donde se decide de qué comunidades entra cada cuenta. Va después de pedir sesión y antes de
+ * cualquier ruta.
+ */
+export function revisarAlcance(leer: Lecturas) {
+  return async (c: Context, next: Next): Promise<Response | void> => {
+    const ruta = matchedRoutes(c).filter((r) => r.method !== 'ALL').at(-1);
+    if (!ruta) return next(); // no existe: 404
+    const regla = ALCANCE[`${ruta.method} ${ruta.path}`];
+    if (!regla) return c.json({ error: 'Esta ruta todavía no declara su alcance (api/src/alcance.ts).' }, 403);
+    if (regla.tipo === 'sin-pacientes') return next();
+    const cuenta = c.get('cuenta') as Cuenta | undefined;
+    if (!cuenta) return c.json({ error: 'Necesitas entrar de nuevo.' }, 401);
+    if (regla.tipo === 'coordinacion') return cuenta.rol === 'coordinacion' ? next() : c.json(NO, 403);
+    if (sinLimite(cuenta)) return next();
+
+    if (regla.tipo === 'comunidad') {
+      const pedida = regla.en === 'ruta' ? parametro(ruta.path, c.req.path, 'comunidad') : c.req.query('comunidad');
+      return pedida?.trim() && entraA(cuenta, pedida) ? next() : c.json(OTRA, 403);
+    }
+    if (regla.tipo === 'paciente' || regla.tipo === 'estudio') {
+      const id = parametro(ruta.path, c.req.path, regla.param);
+      if (id === null) return c.json(NO, 403);
+      const pacienteId = regla.tipo === 'paciente' ? id : await leer.pacienteDeEstudio(id);
+      const comunidad = pacienteId === null ? null : await leer.comunidadDePaciente(pacienteId);
+      // Lo que no existe sigue de largo: la ruta contesta su 404 sin haber enseñado nada.
+      return comunidad === null || entraA(cuenta, comunidad) ? next() : c.json(OTRA, 403);
+    }
+    if (regla.tipo === 'sync') {
+      // Entero o nada: rechazar solo un evento haría que el teléfono lo diera por perdido. Con 403 conserva
+      // su cola y sube todo cuando coordinación le asigne la comunidad que falta.
+      const ajenas = await ajenasDelLote(cuenta, await c.req.json().catch(() => null), leer);
+      return ajenas ? c.json({ ...OTRA, error: `El envío trae ${ajenas} registro(s) de pacientes de una comunidad que tu cuenta no tiene asignada. No se guardó nada: pídele a coordinación que te la asigne y vuelve a sincronizar.`, ajenas }, 403) : next();
+    }
+
+    // Lista: la ruta la arma completa y aquí se quitan las filas ajenas. Una fila sin comunidad no pasa.
+    await next();
+    if (c.res.status !== 200) return;
+    const cuerpo: any = await c.res.json().catch(() => undefined);
+    const filas = regla.filas ? cuerpo?.[regla.filas] : cuerpo;
+    const cabeceras = new Headers(c.res.headers);
+    cabeceras.delete('content-length');
+    cabeceras.delete('etag');
+    c.res = undefined;
+    if (!Array.isArray(filas)) { c.res = Response.json({ error: 'No se pudo revisar el alcance de esta respuesta.' }, { status: 500 }); return; }
+    const suyas = filas.filter((fila) => entraA(cuenta, regla.comunidadDe(fila)));
+    c.res = new Response(JSON.stringify(regla.filas ? { ...cuerpo, [regla.filas]: suyas } : suyas), { status: 200, headers: cabeceras });
+  };
+}

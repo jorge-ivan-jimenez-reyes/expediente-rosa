@@ -7,6 +7,9 @@
 //   pnpm usuario baja <login>          (sus sesiones dejan de valer al instante)
 //   pnpm usuario cerrar-sesiones <login>   (teléfono perdido: saca todos los aparatos; la contraseña
 //                                           no cambia, así que si pudo verse, haz también un alta)
+//   pnpm usuario comunidades <login> "<Comunidad>" ["<Otra>" …]   (solo entra a las pacientes de esas;
+//                                           aplica en su siguiente petición. Coordinación siempre ve todo)
+//   pnpm usuario comunidades <login> --todas   (quita la asignación: entra a todas, como una cuenta nueva)
 //   pnpm usuario lista                 (las cuentas y cuáles están suspendidas)
 //   pnpm usuario reactivar <login>     (después de restaurar un respaldo; imprime una contraseña nueva y
 //                                       el rol que tenía ese día. Si ya no es su rol, haz un alta)
@@ -27,7 +30,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import Valkey from 'iovalkey';
-import { cerrarSesiones, crearUsuario, darDeBaja, listarCuentas, normalizarLogin, reactivar, ROLES, tieneContrasena, type CuentaGuardada, type Rol } from '../src/sesion';
+import { asignarComunidades, cerrarSesiones, crearUsuario, darDeBaja, listarCuentas, normalizarLogin, reactivar, ROLES, tieneContrasena, type CuentaGuardada, type Rol } from '../src/sesion';
 
 export const DEMO_CONTRASENA = 'demo-rosa-2026';
 export const CUENTAS_DEMO: { login: string; rol: Rol; nombre: string; cedula?: string }[] = [
@@ -52,7 +55,7 @@ const conDatos = async () => {
   } while (cursor !== '0');
   return false;
 };
-const uso = () => { console.error('Uso: pnpm usuario alta <login> <rol> "<Nombre>" [cédula] | baja <login> | cerrar-sesiones <login> | lista | reactivar <login> | reactivar --todas <código> | demo | importar [--revisar] < archivo'); process.exit(2); };
+const uso = () => { console.error('Uso: pnpm usuario alta <login> <rol> "<Nombre>" [cédula] | baja <login> | cerrar-sesiones <login> | comunidades <login> <Comunidad…|--todas> | lista | reactivar <login> | reactivar --todas <código> | demo | importar [--revisar] < archivo'); process.exit(2); };
 const [accion, ...resto] = process.argv.slice(2);
 const valkey = new Valkey(process.env.VALKEY_URL ?? 'redis://localhost:6379');
 try {
@@ -70,9 +73,15 @@ try {
     if (!resto[0]) uso();
     if (await cerrarSesiones(valkey, resto[0])) console.log(`Sesiones de ${resto[0]} cerradas en todos los aparatos.`);
     else { console.error(`No existe la cuenta ${resto[0]}.`); process.exitCode = 1; }
+  } else if (accion === 'comunidades') {
+    const [login, ...comunidades] = resto;
+    if (!login || !comunidades.length) uso();
+    const todas = comunidades.length === 1 && comunidades[0] === '--todas';
+    if (await asignarComunidades(valkey, login, todas ? null : comunidades)) console.log(todas ? `La cuenta ${login} ya no tiene asignación: entra a todas las comunidades.` : `La cuenta ${login} solo entra a: ${comunidades.join(', ')}.`);
+    else { console.error(`No existe la cuenta ${login}.`); process.exitCode = 1; }
   } else if (accion === 'lista') {
     const cuentas = await listarCuentas(valkey), suspendidas = cuentas.filter((c) => c.suspendida);
-    for (const c of cuentas) console.log([c.login, c.rol, c.nombre, c.suspendida ? `SUSPENDIDA al restaurar (${c.suspendida})` : 'activa'].join('\t'));
+    for (const c of cuentas) console.log([c.login, c.rol, c.nombre, c.suspendida ? `SUSPENDIDA al restaurar (${c.suspendida})` : 'activa', c.comunidades ? `comunidades: ${c.comunidades.join(', ') || 'ninguna'}` : 'sin asignación'].join('\t'));
     if (suspendidas.length) console.log(`\n${suspendidas.length} suspendidas. Antes de reactivar, da de baja a quien ya no deba entrar.\nUna: reactivar <login>\nTodas las de esta lista: reactivar --todas ${codigoDe(suspendidas)}`);
   } else if (accion === 'reactivar') {
     const [login, codigo] = resto;

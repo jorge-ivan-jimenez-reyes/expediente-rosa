@@ -20,7 +20,8 @@ import type Valkey from 'iovalkey';
 
 export const ROLES = ['enfermeria', 'medico', 'coordinacion', 'patologia'] as const;
 export type Rol = (typeof ROLES)[number];
-export type Cuenta = { login: string; rol: Rol; nombre: string; cedula?: string };
+/** `comunidades`: las que tiene asignadas (ver alcance.ts). Sin el campo, la cuenta no tiene asignación y entra como antes. */
+export type Cuenta = { login: string; rol: Rol; nombre: string; cedula?: string; comunidades?: string[] };
 
 export const DIAS_SESION = 7;
 export const DIAS_DISPOSITIVO = 180;
@@ -86,12 +87,33 @@ export async function crearUsuario(valkey: Valkey, d: { login: string; rol: Rol;
   if (d.contrasena.length < 10) throw new Error('la contraseña necesita al menos 10 caracteres');
   const campos: Record<string, string> = { login: normalizarLogin(d.login), rol: d.rol, nombre: d.nombre, hash: await hashear(d.contrasena), generacion: nuevaGeneracion() };
   if (d.cedula) campos.cedula = d.cedula;
-  // Se reemplaza entera: la cédula de una cuenta anterior con el mismo login no se hereda.
+  // Las comunidades asignadas sí se conservan: cambiar la contraseña no debe abrirle todas las demás.
+  const asignadas = await valkey.hget(K.usuario(campos.login), 'comunidades');
+  if (asignadas != null) campos.comunidades = asignadas;
+  // Lo demás se reemplaza: la cédula de una cuenta anterior con el mismo login no se hereda.
   await valkey.multi().del(K.usuario(campos.login)).hset(K.usuario(campos.login), campos).exec();
 }
 
 export async function darDeBaja(valkey: Valkey, login: string) {
   await valkey.del(K.usuario(normalizarLogin(login)));
+}
+
+/**
+ * A qué comunidades entra la cuenta. `null` quita la asignación (vuelve a entrar a todas); una lista
+ * vacía la deja sin ninguna. Aplica en la siguiente petición, sin cerrar sesiones. false si no existe.
+ */
+export async function asignarComunidades(valkey: Valkey, login: string, comunidades: string[] | null): Promise<boolean> {
+  const script = "if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end if ARGV[1] == '' then redis.call('HDEL', KEYS[1], 'comunidades') else redis.call('HSET', KEYS[1], 'comunidades', ARGV[1]) end return 1";
+  const limpias = comunidades && [...new Set(comunidades.map((c) => c.trim().replace(/\s+/g, ' ')).filter(Boolean))];
+  return await valkey.eval(script, 1, K.usuario(normalizarLogin(login)), limpias ? JSON.stringify(limpias) : '') === 1;
+}
+/** Lo guardado en la cuenta. Si está pero no se puede leer, ninguna: nunca «todas» por un dato roto. */
+function comunidadesDe(guardado: string | undefined): { comunidades?: string[] } {
+  if (guardado == null || guardado === '') return {};
+  try {
+    const lista: unknown = JSON.parse(guardado);
+    return { comunidades: Array.isArray(lista) ? lista.filter((c): c is string => typeof c === 'string') : [] };
+  } catch { return { comunidades: [] }; }
 }
 
 /** Saca todos los teléfonos y navegadores de la cuenta; la contraseña no cambia. false si no existe. */
@@ -100,7 +122,7 @@ export async function cerrarSesiones(valkey: Valkey, login: string): Promise<boo
   return await valkey.eval(script, 1, K.usuario(normalizarLogin(login)), nuevaGeneracion()) === 1;
 }
 
-export type CuentaGuardada = { login: string; rol: string; nombre: string; suspendida?: string };
+export type CuentaGuardada = { login: string; rol: string; nombre: string; suspendida?: string; comunidades?: string[] };
 /** Todas las cuentas, por login. `suspendida` es la fecha en que se restauró el respaldo. */
 export async function listarCuentas(valkey: Valkey): Promise<CuentaGuardada[]> {
   const llaves = new Set<string>();
@@ -111,7 +133,7 @@ export async function listarCuentas(valkey: Valkey): Promise<CuentaGuardada[]> {
     for (const l of lote) llaves.add(l);
   } while (cursor !== '0');
   const cuentas = await Promise.all([...llaves].map((l) => valkey.hgetall(l)));
-  return cuentas.filter((h) => h.login).map((h) => ({ login: h.login, rol: h.rol, nombre: h.nombre, ...(h.suspendida ? { suspendida: h.suspendida } : {}) }))
+  return cuentas.filter((h) => h.login).map((h) => ({ login: h.login, rol: h.rol, nombre: h.nombre, ...(h.suspendida ? { suspendida: h.suspendida } : {}), ...comunidadesDe(h.comunidades) }))
     .sort((a, b) => (a.login < b.login ? -1 : 1));
 }
 
@@ -129,7 +151,7 @@ export async function leerCuenta(valkey: Valkey, login: string, generacion?: str
   const h = await valkey.hgetall(K.usuario(normalizarLogin(login)));
   if (!h.login || h.suspendida || !h.generacion || !ROLES.includes(h.rol as Rol)) return null;
   if (generacion !== undefined && h.generacion !== generacion) return null;
-  return { login: h.login, rol: h.rol as Rol, nombre: h.nombre, ...(h.cedula ? { cedula: h.cedula } : {}) };
+  return { login: h.login, rol: h.rol as Rol, nombre: h.nombre, ...(h.cedula ? { cedula: h.cedula } : {}), ...comunidadesDe(h.comunidades) };
 }
 
 // --- Límite de intentos -------------------------------------------------------
