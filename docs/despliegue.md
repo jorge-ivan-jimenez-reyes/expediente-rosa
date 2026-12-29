@@ -35,7 +35,71 @@ La API no arranca si `CLAVE_DATOS` no abre lo que ya está guardado: es una llav
 
 Guarda `CLAVE_DATOS` también fuera del servidor, y no junto a los respaldos. Sin ella no se pueden leer las notas ni los consentimientos, tampoco los de un respaldo.
 
-Si la máquina ya tiene nginx, omite `--profile tls` y apúntalo a `127.0.0.1:8787` con `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for`. Sin ese encabezado, el límite de intentos cuenta a todas las personas como una sola. La búsqueda lleva nombres en la URL: en ese sitio usa un formato de log con `$uri`, sin `$request` ni `$args`, y para `/api/jornada/<comunidad>/en-vivo` apaga `proxy_buffering`.
+### Detrás de un nginx que ya existe
+
+Si el servidor ya tiene nginx con su certificado, no levantes el proxy de este repo: los puertos 80 y 443 ya están ocupados. Omite `--profile tls` y `DOMINIO`:
+
+```bash
+docker compose -f compose.prod.yml up -d --build --wait
+```
+
+Así la API queda publicada solo en `127.0.0.1:${PUERTO_API}`, 8787 si no pones `PUERTO_API` en `.env`. Desde afuera no se llega a ese puerto; solo entra lo que nginx le pase. Un sitio de ejemplo, con el certificado que ya tengas:
+
+```nginx
+# Sin nombres en el log: la búsqueda los lleva en la URL. $uri no trae lo que va después de «?».
+log_format sin_consulta '$remote_addr [$time_local] $request_method $uri $status $body_bytes_sent';
+
+server {
+    listen 443 ssl;
+    http2 on;                      # nginx 1.25.1 o más; antes, `listen 443 ssl http2;`
+    server_name expediente.ejemplo.org;
+
+    ssl_certificate     /etc/ssl/ejemplo.org/fullchain.pem;
+    ssl_certificate_key /etc/ssl/ejemplo.org/privkey.pem;
+
+    access_log /var/log/nginx/expediente.log sin_consulta;
+    client_max_body_size 2m;       # un lote de sincronización llega a 2 MB; el tope de fábrica es 1
+
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    location / {
+        proxy_pass http://127.0.0.1:8787;   # el valor de PUERTO_API
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 120s;   # con muchos teléfonos subiendo a la vez, un lote pasó de un minuto
+    }
+
+    # El tablero en vivo es una conexión que se queda abierta.
+    location ~ ^/api/jornada/[^/]+/en-vivo$ {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+    }
+}
+
+server {
+    listen 80;
+    server_name expediente.ejemplo.org;
+    return 301 https://$host$request_uri;
+}
+```
+
+Revisa con `nginx -t` antes de recargar. Qué hace cada cosa:
+
+- **`X-Forwarded-For` con la IP real.** `compose.prod.yml` arranca la API con `PROXY_CONFIANZA=1`: en vez de la IP de la conexión, que detrás de un proxy siempre es la del proxy, toma el **último** valor de ese encabezado como el origen de cada intento de entrar. `$proxy_add_x_forwarded_for` agrega al final la IP de quien se conectó a nginx, que es justo esa. Sin el encabezado, todas las personas cuentan como un solo origen: 18 contraseñas mal escritas entre todas y nadie más entra desde un aparato nuevo durante 15 minutos.
+- **Por qué importa `PROXY_CONFIANZA`.** Ese encabezado lo puede escribir cualquiera. La API le cree solo porque a su puerto no llega nadie más que el proxy. Si publicas el puerto hacia afuera (`0.0.0.0`, una regla del firewall, otro proxy que no lo reescriba), quien llegue directo inventa una IP distinta en cada intento y el límite por origen deja de servir. Al revés, si corres la API sin proxy, déjala sin `PROXY_CONFIANZA`.
+- **Otro proxy delante de nginx** (un balanceador o una CDN). Entonces quien se conecta a nginx es ese proxy y el último valor sería su IP. Configura `set_real_ip_from` con sus rangos y `real_ip_header` en nginx, para que `$remote_addr` vuelva a ser la persona.
+- **HSTS.** La API no manda `Strict-Transport-Security` en esta configuración: le toca a quien tiene el certificado. Con `always` va también en las respuestas de error. Ponlo cuando el sitio ya funcione bien por https, porque los navegadores lo recuerdan un año.
+- **`Host` y `X-Forwarded-Proto`.** La API de hoy no decide nada con ellos; van para que lo que corra detrás sepa con qué nombre y por https llegó la petición, y no haya que tocar nginx cuando lo necesite. La cookie de sesión ya sale marcada `Secure` en producción.
+- **IPv6.** Si nginx escucha en IPv6, la API cuenta cada dirección por su red /64. No hace falta quitar el registro AAAA, como en el camino de AWS.
+
+Para comprobarlo, desde otra máquina: `HUMO_USUARIO=… HUMO_CONTRASENA=… scripts/humo.sh https://expediente.ejemplo.org`, y `curl -sI https://expediente.ejemplo.org/api/salud | grep -i strict` tiene que mostrar el encabezado una sola vez. En el servidor, `docker compose -f compose.prod.yml port api 8787` tiene que decir `127.0.0.1:` y el puerto.
 
 ## Sin Docker
 
@@ -49,13 +113,22 @@ despliegue/nativo/rosa.sh humo        # scripts/humo.sh contra esta instalación
 despliegue/nativo/rosa.sh respaldar   # copia la base y comprueba que se puede cargar
 ```
 
-Valkey arranca con el mismo `despliegue/valkey.conf` y las mismas cuentas recortadas que en Docker. Lo que este camino no trae: reinicio solo si la máquina se apaga (hay que darlo de alta en `launchd` o `systemd`), el proxy con https y `restaurar.sh`. Para salir a internet pon delante un proxy o un túnel que dé https y, en `.rosa/.env`, `PROXY_CONFIANZA=1`; si no agrega cabeceras, también `HSTS=1`. El respaldo sin `RESPALDO_LLAVE_PUBLICA` queda sin cifrar: solo con datos ficticios.
+Valkey arranca con el mismo `despliegue/valkey.conf` y las mismas cuentas recortadas que en Docker. Lo que este camino no trae: reinicio solo si la máquina se apaga (hay que darlo de alta en `launchd` o `systemd`), el proxy con https y `restaurar.sh`. Para salir a internet pon delante un proxy que dé https (con nginx, el sitio de «Detrás de un nginx que ya existe» sirve igual) y, en `.rosa/.env`, `PROXY_CONFIANZA=1`; si ese proxy no puede agregar cabeceras, también `HSTS=1`. El respaldo sin `RESPALDO_LLAVE_PUBLICA` queda sin cifrar: solo con datos ficticios.
 
 `scripts/humo.sh <url>` sirve contra cualquier instalación, también por https: prueba salud, cabeceras, login, un alta por `/sync`, que se pueda volver a bajar y el panel. Deja una paciente ficticia con id fijo.
 
 ## En AWS
 
 `despliegue/aws/expediente-rosa.yml` crea todo en una cuenta: red, una EC2 ARM con disco cifrado, su IP, el bucket de respaldos y tres alarmas por correo. No abre SSH; se entra con Session Manager. Hay un stack por organización. **Crear el stack cuesta dinero y necesita autorización de quien paga la cuenta.**
+
+La región de México, `mx-central-1`, viene apagada en las cuentas: hay que activarla una vez, con una persona que tenga el permiso `account:EnableRegion`. No cuesta, y tarda de unos minutos a unas horas:
+
+```bash
+aws account enable-region --region-name mx-central-1
+aws account get-region-opt-status --region-name mx-central-1   # seguir cuando diga ENABLED
+```
+
+También se activa en la consola, en la lista de regiones de la cuenta. Si la cuenta es parte de una organización de AWS, puede que solo la cuenta administradora pueda hacerlo. Si no la puedes activar, usa cualquier otra región cambiando `AWS_REGION`: la plantilla no trae la región escrita. Antes revisa ahí que exista `t4g.small` y los precios, que la tabla de abajo es de México, y decide con quien lleve la parte legal si los datos pueden vivir en ese país.
 
 ```bash
 export AWS_REGION=mx-central-1
