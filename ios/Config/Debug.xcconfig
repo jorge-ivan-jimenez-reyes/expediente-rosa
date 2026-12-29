@@ -1,0 +1,8 @@
+// Desarrollo. En un xcconfig «//» abre un comentario: por eso las URL se escriben con «:/$()/».
+// El simulador llega a la API de la Mac por localhost.
+API_URL = http:/$()/localhost:8787/api
+// iPhone o iPad real en Debug: el servidor publicado. También se cambia en la app, en Jornada › Servidor.
+API_URL_DISPOSITIVO = $(API_URL_PUBLICA)
+API_URL_PUBLICA = https:/$()/expediente.wearefaber.com/api
+
+#include? "Local.xcconfig"

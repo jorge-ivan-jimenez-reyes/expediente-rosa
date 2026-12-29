@@ -4,8 +4,15 @@ options:
   deploymentTarget:
     iOS: "26.0"
   createIntermediateGroups: true
+# De aquí sale la URL del servidor de cada configuración (API_URL, API_URL_DISPOSITIVO, API_URL_PUBLICA).
+configFiles:
+  Debug: Config/Debug.xcconfig
+  Release: Config/Release.xcconfig
 settings:
   base:
+    # Versión visible y número de build. scripts/ios-testflight.sh sube el build en cada envío.
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
     DEVELOPMENT_TEAM: DM6LT3HA8M
@@ -26,9 +33,13 @@ targets:
         UIRequiresFullScreen: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
-        API_URL: http://localhost:8787/api
-        # iPhone o iPad real: el servidor con HTTPS (docs/despliegue.md). Se cambia en la app, en Jornada › Servidor.
-        API_URL_DISPOSITIVO: https://expediente.wearefaber.com/api
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # Las dos salen de Config/Debug.xcconfig o Config/Release.xcconfig, no de aquí.
+        API_URL: $(API_URL)
+        API_URL_DISPOSITIVO: $(API_URL_DISPOSITIVO)
+        # Solo HTTPS, el resumen SHA-256 del consentimiento y el Llavero: cifrado exento de la declaración de exportación.
+        ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: Para leer hojas de registro en papel de jornadas anteriores.
         NSMicrophoneUsageDescription: Para dictar el resultado de un estudio.
         NSSpeechRecognitionUsageDescription: Para convertir el dictado en texto dentro del teléfono.
@@ -38,6 +49,18 @@ targets:
         # Solo HTTPS, salvo la red local (el simulador habla con la API de la Mac por localhost).
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+    preBuildScripts:
+      # La app que se entrega no puede apuntar a localhost, a un túnel ni a HTTP.
+      - name: Servidor de Release
+        basedOnDependencyAnalysis: false
+        script: |
+          [ "$CONFIGURATION" = "Release" ] || exit 0
+          case "$API_URL_PUBLICA" in
+            "") echo "error: falta API_URL_PUBLICA. Ver ios/Config/Release.xcconfig."; exit 1 ;;
+            *localhost*|*127.0.0.1*|*trycloudflare*) echo "error: API_URL_PUBLICA apunta a un servidor de desarrollo: $API_URL_PUBLICA"; exit 1 ;;
+            https://*) ;;
+            *) echo "error: API_URL_PUBLICA debe empezar con https://: $API_URL_PUBLICA"; exit 1 ;;
+          esac
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.eira.expedienterosa
