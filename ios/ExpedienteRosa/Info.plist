@@ -8,7 +8,7 @@
 	<string>$(API_URL_DISPOSITIVO)</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>org.eira.expedienterosa.jornadas</string>
+		<string>org.expedienterosa.app.jornadas</string>
 	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>es-MX</string>
