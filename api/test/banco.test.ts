@@ -1,9 +1,10 @@
 // Las herramientas de carga y desastres: no tocan una base que no es suya, y sí ven lo que se dañó.
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import Valkey from 'iovalkey';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { apartarVacia, contenedorDe, crearCuentas, exigirDePrueba, Telefono, type Ev } from '../scripts/banco';
+import { entrar } from '../src/sesion';
 import { alUnir, cambiosDeMas, diferencias, fotoBase, fotos } from '../scripts/clinico';
 
 const URL_PRUEBA = process.env.VALKEY_URL_TEST_BANCO ?? new URL('/4', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
@@ -51,6 +52,49 @@ describe('solo en una base de prueba', () => {
     await db.flushdb();
     await script('scripts/usuario.ts', 'demo'); await script('scripts/usuario.ts', 'demo'); // en la suya se puede repetir
     expect(await db.keys('usuario:*')).toHaveLength(4);
+  }, 30_000);
+
+  // Las cuentas de un servidor de demostración: contraseñas que se conservan, desde un archivo.
+  const importar = (archivo: string, ...args: string[]) =>
+    spawnSync('node_modules/.bin/tsx', ['scripts/usuario.ts', 'importar', ...args], { input: archivo, encoding: 'utf8', env: { ...process.env, VALKEY_URL: URL_PRUEBA, NODE_ENV: 'production' } });
+  const ARCHIVO = '# login rol contraseña [Nombre]\nenfermera enfermeria secreto-uno-1 Rocío Hernández (ficticia)\n\nPatologia patologia secreto-dos-2\n';
+
+  it('importar deja las cuentas del archivo con sus contraseñas, las veces que haga falta', async () => {
+    for (const _ of [1, 2]) {
+      const r = importar(ARCHIVO);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout + r.stderr).not.toContain('secreto');
+    }
+    expect((await db.keys('usuario:*')).sort()).toEqual(['usuario:enfermera', 'usuario:patologia']);
+    expect(await db.hmget('usuario:enfermera', 'rol', 'nombre')).toEqual(['enfermeria', 'Rocío Hernández (ficticia)']);
+    expect(await db.hget('usuario:patologia', 'cedula')).toBe('1234567'); // sin nombre en el archivo, el de la demo
+    expect(await entrar(db, 'patologia', 'secreto-dos-2', '203.0.113.1')).toMatchObject({ ok: true });
+    expect(await entrar(db, 'enfermera', 'secreto-dos-2', '203.0.113.1')).toMatchObject({ ok: false });
+  }, 30_000);
+
+  it.each([
+    ['con una cuenta que no está en el archivo', () => db.hset('usuario:ana', { login: 'ana', rol: 'coordinacion', nombre: 'Ana' }), ARCHIVO, 'no es de demostración'],
+    ['con pacientes', () => db.sadd('pacientes', 'p1'), ARCHIVO, 'ya tiene pacientes'],
+    ['si una contraseña es corta', async () => {}, 'enfermera enfermeria corta', 'al menos 10'],
+    ['si un rol no existe', async () => {}, 'enfermera jefa secreto-uno-1', 'rol desconocido'],
+    ['si el archivo viene vacío', async () => {}, '# nada\n', 'ninguna cuenta'],
+  ])('importar no toca nada %s', async (_que, llenar, archivo, porque) => {
+    await llenar();
+    const antes = await todo(), r = importar(archivo);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(porque);
+    expect(r.stderr).not.toContain('secreto');
+    expect(await todo()).toEqual(antes);
+  }, 30_000);
+
+  it('importar --revisar dice si la base es de demostración sin escribir, aunque tenga pacientes', async () => {
+    await db.sadd('pacientes', 'p1');
+    const antes = await todo();
+    expect(importar(ARCHIVO, '--revisar').status).toBe(0);
+    await db.hset('usuario:ana', { login: 'ana', rol: 'coordinacion', nombre: 'Ana' });
+    expect(importar(ARCHIVO, '--revisar').status).toBe(1);
+    await db.del('usuario:ana');
+    expect(await todo()).toEqual(antes);
   }, 30_000);
 });
 

@@ -32,7 +32,8 @@ const archivo = process.env.SEED_ARCHIVO ? resolve(process.env.SEED_ARCHIVO) : r
 type EstudioSeed = { id: string; tipo: string; fecha: string; resultado: string; nota?: string; registradoPor: string };
 type PacienteSeed = Record<string, unknown> & { id: string; comunidad: string; creadaPor: string; _grupo?: string; estudios: EstudioSeed[] };
 
-const { pacientes } = JSON.parse(readFileSync(archivo, 'utf8')) as { pacientes: PacienteSeed[] };
+// SEED_ARCHIVO=- lo lee de la entrada: dentro del contenedor de producción no está la carpeta seed/.
+const { pacientes } = JSON.parse(readFileSync(process.env.SEED_ARCHIVO === '-' ? 0 : archivo, 'utf8')) as { pacientes: PacienteSeed[] };
 
 // Brigada: una visita por paciente y día de estudios, con el estado (lo que va después
 // de la última coma en «municipio») y el nombre de la jornada. IDs fijos derivados.

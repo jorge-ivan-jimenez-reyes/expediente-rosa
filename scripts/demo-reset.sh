@@ -3,6 +3,7 @@
 # programa las 3 jornadas y (con --app) reinstala la app limpia en el simulador.
 #   scripts/demo-reset.sh          # solo servidor
 #   scripts/demo-reset.sh --app    # servidor + app del simulador
+# Solo para desarrollo. Un servidor de demostración con compose.prod.yml usa scripts/demo-prod-reset.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export ORGANIZACION=${ORGANIZACION:-eira} # la demo es con sus comunidades

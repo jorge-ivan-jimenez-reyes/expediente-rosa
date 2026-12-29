@@ -182,6 +182,42 @@ docker compose -f compose.prod.yml exec api node dist/usuario.js baja <login>
 
 Roles: `enfermeria`, `medico`, `coordinacion`, `patologia`. La contraseña se muestra una sola vez.
 
+## Servidor de demostración
+
+Para una instalación con datos ficticios que cualquiera puede probar: `scripts/demo-prod-reset.sh` la regresa a su punto de partida. **Borra toda la base**, así que tiene dos candados. Solo corre si `.env` trae `DEMO=1`, y se niega si la base tiene una cuenta que no esté en el archivo de cuentas de demostración, que es lo que tendría una base con gente de verdad. Nunca pongas `DEMO=1` en un servidor con datos reales.
+
+| En `.env` | |
+|---|---|
+| `DEMO` | `1`. Sin eso el script no toca nada. |
+| `DEMO_CUENTAS` | Archivo con las cuentas, fuera del repo. Obligatorio. |
+| `DEMO_SEED` | Las pacientes ficticias. Por omisión, `seed/pacientes.json`. |
+| `DEMO_URL` | Por dónde entra la prueba de humo, por ejemplo `https://demo.ejemplo.org`. Por omisión, `http://127.0.0.1:8787`. |
+| `ORGANIZACION` | La de siempre; el script no elige ninguna. Con datos ficticios, `ejemplo`. |
+
+El archivo de cuentas lleva una por línea: `login rol contraseña [Nombre completo]`. Las contraseñas necesitan al menos 10 caracteres y no cambian entre un reinicio y otro, así que quien ya las tiene sigue entrando. Hace falta una cuenta de `coordinacion`: con ella se cargan las pacientes y corre el humo.
+
+```bash
+(umask 077; cat > /etc/expediente-rosa/cuentas-demo.txt <<FIN
+enfermera enfermeria $(openssl rand -hex 8) Rocío Hernández (ficticia)
+medico medico $(openssl rand -hex 8) Dr. Martín Cruz (ficticio)
+coordinacion coordinacion $(openssl rand -hex 8) Ana López (ficticia)
+patologia patologia $(openssl rand -hex 8) Dra. Patricia Ruiz (ficticia)
+FIN
+)
+printf 'DEMO=1\nDEMO_CUENTAS=/etc/expediente-rosa/cuentas-demo.txt\n' >> .env
+scripts/demo-prod-reset.sh
+```
+
+Lo que hace, en orden: revisa los candados; si hay `RESPALDO_LLAVE_PUBLICA`, corre `scripts/respaldar.sh` y no borra si el respaldo falla; detiene la API y vacía la base; la arranca, crea las cuentas y carga las pacientes; termina con `scripts/humo.sh`. Son unos segundos sin servicio. Queda exactamente lo del seed más la paciente del humo. Las sesiones abiertas se cierran y la base estrena época, así que un teléfono con capturas pendientes ve que la base es otra.
+
+Sale con error si algo falla, y entonces la demostración puede quedar vacía o a medias: vuelve a correrlo. En la máquina necesita `node` y `curl`, que usa el humo. En cron:
+
+```
+0 4 * * * /ruta/a/expediente-rosa/scripts/demo-prod-reset.sh
+```
+
+Si el servidor de demostración también respalda, pon el reinicio después del respaldo; cada reinicio hace el suyo y cuenta para `RESPALDO_CONSERVAR`.
+
 ## Respaldos
 
 `scripts/respaldar.sh` copia toda la base con la API corriendo. Es la foto de un instante: tiene todo lo confirmado antes de empezar y no parte ninguna transacción. Se cifra con [age](https://age-encryption.org) antes de tocar el disco, y junto queda su `.sha256`.
@@ -281,7 +317,9 @@ Otra: si encendiste `FIRMAS_COMPRIMIDAS`, antes de regresar a una versión que n
 
 `scripts/probar-actualizar.sh` prueba `actualizar.sh` sin Docker, con un repo de juguete: la ida, y el regreso cuando la versión nueva no construye, no arranca o no pasa el humo.
 
-El CI corre los tres en cada PR.
+`scripts/probar-demo-reset.sh` comprueba el reinicio del servidor de demostración: sin `DEMO=1`, o con una cuenta que no es de la demostración, no borra ni reinicia nada; con `DEMO=1` quedan exactamente las pacientes del seed y la del humo, y las cuentas entran con las contraseñas de siempre.
+
+El CI corre los cuatro en cada PR.
 
 ## Vigilancia
 

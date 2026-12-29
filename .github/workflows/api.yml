@@ -77,6 +77,16 @@ jobs:
           persist-credentials: false
       - run: ./scripts/probar-vigilar.sh
 
+  demostracion:
+    name: reinicio del servidor de demostración
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: ./scripts/probar-demo-reset.sh
+
   respaldo:
     name: respaldo y restauración
     runs-on: ubuntu-latest

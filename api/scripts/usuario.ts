@@ -14,9 +14,15 @@
 //                                              ahí vuelven las bajas posteriores al respaldo)
 //   pnpm usuario demo                  (cuentas de la demo local, con contraseña pública: solo en una base
 //                                       vacía o que ya es de la demo; nunca en producción)
+//   pnpm usuario importar [--revisar] < archivo
+//                                      (cuentas de un servidor de demostración con contraseñas que se
+//                                       conservan: una por línea, «login rol contraseña [Nombre completo]».
+//                                       Solo en una base sin pacientes y sin cuentas que no estén en el
+//                                       archivo. No imprime contraseñas. --revisar no escribe nada)
 //
 // VALKEY_URL dice a qué Valkey (por defecto redis://localhost:6379).
 import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import Valkey from 'iovalkey';
 import { cerrarSesiones, crearUsuario, darDeBaja, listarCuentas, normalizarLogin, reactivar, ROLES, type CuentaGuardada, type Rol } from '../src/sesion';
 
@@ -31,7 +37,7 @@ export const CUENTAS_DEMO: { login: string; rol: Rol; nombre: string; cedula?: s
 /** Cambia si cambia la lista de suspendidas: reactivar todas vale solo para la lista que se vio. */
 const codigoDe = (suspendidas: CuentaGuardada[]) => createHash('sha256').update(JSON.stringify(suspendidas)).digest('hex').slice(0, 8);
 const nuevaContrasena = () => randomBytes(12).toString('base64url');
-const uso = () => { console.error('Uso: pnpm usuario alta <login> <rol> "<Nombre>" [cédula] | baja <login> | cerrar-sesiones <login> | lista | reactivar <login> | reactivar --todas <código> | demo'); process.exit(2); };
+const uso = () => { console.error('Uso: pnpm usuario alta <login> <rol> "<Nombre>" [cédula] | baja <login> | cerrar-sesiones <login> | lista | reactivar <login> | reactivar --todas <código> | demo | importar [--revisar] < archivo'); process.exit(2); };
 const [accion, ...resto] = process.argv.slice(2);
 const valkey = new Valkey(process.env.VALKEY_URL ?? 'redis://localhost:6379');
 try {
@@ -75,6 +81,27 @@ try {
     if (ajenas.length || (!cuentas.length && await valkey.exists('pacientes'))) throw new Error('esa base no es de la demo: ya tiene otras cuentas o pacientes. No se tocó nada');
     for (const c of CUENTAS_DEMO) await crearUsuario(valkey, { ...c, contrasena: DEMO_CONTRASENA });
     console.log(`Cuentas de la demo: ${CUENTAS_DEMO.map((c) => c.login).join(', ')} · contraseña ${DEMO_CONTRASENA}`);
+  } else if (accion === 'importar') {
+    const revisar = resto[0] === '--revisar';
+    const lineas = readFileSync(0, 'utf8').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+    const nuevas = lineas.map((l) => {
+      const [login, rol, contrasena, ...nombre] = l.split(/\s+/), conocida = CUENTAS_DEMO.find((d) => d.login === normalizarLogin(login));
+      // El mensaje no repite la línea: trae la contraseña.
+      if (!ROLES.includes(rol as Rol)) throw new Error(`la cuenta ${login} trae un rol desconocido; cada línea es «login rol contraseña [Nombre]»`);
+      if ((contrasena ?? '').length < 10) throw new Error(`la contraseña de ${login} necesita al menos 10 caracteres`);
+      return { login: normalizarLogin(login), rol: rol as Rol, contrasena, nombre: nombre.join(' ') || conocida?.nombre || `Cuenta de demostración (${rol})`, cedula: conocida?.rol === rol ? conocida.cedula : undefined };
+    });
+    if (!nuevas.length) throw new Error('el archivo no trae ninguna cuenta');
+    if (new Set(nuevas.map((n) => n.login)).size !== nuevas.length) throw new Error('el archivo repite una cuenta');
+    // Con una base equivocada, estas contraseñas abrirían los expedientes de alguien más.
+    const ajenas = (await listarCuentas(valkey)).filter((c) => !nuevas.some((n) => n.login === c.login));
+    if (ajenas.length) throw new Error(`esa base tiene cuentas que no están en el archivo (${ajenas.map((c) => c.login).join(', ')}): no es de demostración. No se tocó nada`);
+    if (revisar) console.log(`${nuevas.length} cuentas bien escritas; la base no tiene otras.`);
+    else {
+      if (await valkey.exists('pacientes')) throw new Error('esa base ya tiene pacientes. No se tocó nada');
+      for (const n of nuevas) await crearUsuario(valkey, n);
+      console.log(`Cuentas: ${nuevas.map((n) => n.login).join(', ')}`);
+    }
   } else uso();
 } finally {
   await valkey.quit();
