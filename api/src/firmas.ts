@@ -16,20 +16,21 @@ const TOPE = 2 * 1024 * 1024;
 export const escribeComprimidas = () => process.env.FIRMAS_COMPRIMIDAS === '1';
 
 /** La firma como se guarda. Sin CLAVE_DATOS (demo local) va en claro y sin comprimir, pida lo que pida el ajuste. */
-export function sellarFirma(firma: unknown, comprimida = escribeComprimidas()): string {
-  const json = JSON.stringify(firma);
-  return (comprimida && cifrarBytes(Buffer.concat([MARCA, deflateRawSync(json, { level: 9 })]))) || cifrar(json);
-}
+export const sellarFirma = (firma: unknown, comprimida = escribeComprimidas()) => sellarTexto(JSON.stringify(firma), comprimida);
 
-type Leida = { json: string; comprimida: boolean };
-/** null: está cifrada y la CLAVE_DATOS de ahora no la abre, o lo comprimido está dañado. */
+const sellarTexto = (texto: string, comprimida: boolean) => (comprimida && sellarBytes(Buffer.from(texto, 'utf8'), true)) || cifrar(texto);
+/** Los bytes tal cual, sin leerlos como JSON ni como texto: al abrirlos vuelven idénticos. null sin CLAVE_DATOS. */
+const sellarBytes = (bytes: Buffer, comprimida: boolean) => cifrarBytes(comprimida ? Buffer.concat([MARCA, deflateRawSync(bytes, { level: 9 })]) : bytes);
+
+type Leida = { bytes: Buffer; comprimida: boolean };
+/** Lo guardado, sin interpretarlo. null: está cifrado y la CLAVE_DATOS de ahora no lo abre, o lo comprimido está dañado. */
 function leer(guardado: string): Leida | null {
-  if (!estaCifrado(guardado)) return { json: guardado, comprimida: false };
+  if (!estaCifrado(guardado)) return { bytes: Buffer.from(guardado, 'utf8'), comprimida: false };
   const bytes = abrirBytes(guardado);
   if (!bytes) return null;
-  if (!bytes.subarray(0, MARCA.length).equals(MARCA)) return { json: bytes.toString('utf8'), comprimida: false };
+  if (!bytes.subarray(0, MARCA.length).equals(MARCA)) return { bytes, comprimida: false };
   try {
-    return { json: inflateRawSync(bytes.subarray(MARCA.length), { maxOutputLength: TOPE }).toString('utf8'), comprimida: true };
+    return { bytes: inflateRawSync(bytes.subarray(MARCA.length), { maxOutputLength: TOPE }), comprimida: true };
   } catch {
     return null;
   }
@@ -38,10 +39,13 @@ function leer(guardado: string): Leida | null {
 /** La firma guardada en cualquiera de los dos formatos. null si no se puede abrir: una sola no tumba la lista. */
 export function abrirFirma(guardado: string): unknown {
   const leida = leer(guardado);
-  if (leida) return JSON.parse(leida.json);
+  if (leida) return JSON.parse(leida.bytes.toString('utf8'));
   console.error('[firmas] una firma no se pudo abrir con la CLAVE_DATOS actual');
   return null;
 }
+
+/** El texto de la firma como se guardó, sin leerlo como JSON. null si no se puede abrir. */
+export const textoDeFirma = (guardado: string) => leer(guardado)?.bytes.toString('utf8') ?? null;
 
 export const firmaComprimida = (guardado: string) => leer(guardado)?.comprimida === true;
 
@@ -55,8 +59,10 @@ export type CuentaFirmas = {
   comprimidas: number; sinComprimir: number;
   /** Caracteres que ocupan en Valkey las de cada formato, como estaban al leerlas. */
   caracteresComprimidas: number; caracteresSinComprimir: number;
-  /** Cifradas con otra CLAVE_DATOS o dañadas: no se tocan. */
+  /** Cifradas con otra CLAVE_DATOS, dañadas o que no se pudieron leer: no se tocan. */
   sinAbrir: number;
+  /** Las llaves de esas, sin su contenido, para ir a verlas. */
+  llavesSinAbrir: string[];
   cambiadas: number;
   /** Cambiaron mientras se leían: vuelve a correr el comando. */
   movidas: number;
@@ -64,27 +70,36 @@ export type CuentaFirmas = {
 
 /**
  * Recorre todas las firmas guardadas. Sin `destino` solo cuenta. Con él, vuelve a escribir en ese formato las
- * que estén en el otro, de una en una y sin perder ninguna: se puede cortar y repetir.
+ * que estén en el otro, de una en una y sin perder ninguna: se puede cortar y repetir. El texto de la firma
+ * no se interpreta: queda byte por byte como estaba. Una que no se puede leer se cuenta y sigue con las demás.
  */
 export async function reescribirFirmas(valkey: Valkey, destino?: 'comprimida' | 'sin-comprimir'): Promise<CuentaFirmas> {
-  const c: CuentaFirmas = { comprimidas: 0, sinComprimir: 0, caracteresComprimidas: 0, caracteresSinComprimir: 0, sinAbrir: 0, cambiadas: 0, movidas: 0 };
+  const c: CuentaFirmas = { comprimidas: 0, sinComprimir: 0, caracteresComprimidas: 0, caracteresSinComprimir: 0, sinAbrir: 0, llavesSinAbrir: [], cambiadas: 0, movidas: 0 };
+  const sinAbrir = (llave: string) => { c.sinAbrir++; c.llavesSinAbrir.push(llave); };
+  // SCAN puede dar la misma llave dos veces: la segunda vería la firma ya cambiada.
+  const vistas = new Set<string>();
   let cursor = '0';
   do {
-    const [sigue, llaves] = await valkey.scan(cursor, 'MATCH', 'consentimiento:*', 'COUNT', 1000);
+    const [sigue, encontradas] = await valkey.scan(cursor, 'MATCH', 'consentimiento:*', 'COUNT', 1000);
     cursor = sigue;
+    const llaves = encontradas.filter((k) => !vistas.has(k) && !!vistas.add(k));
     if (!llaves.length) continue;
     const lote = valkey.pipeline();
     for (const k of llaves) lote.hget(k, 'firma');
-    const firmas = (await lote.exec() ?? []).map(([e, v]) => { if (e) throw e; return v as string | null; });
-    for (const [i, guardada] of firmas.entries()) {
+    const firmas = await lote.exec() ?? [];
+    for (const [i, llave] of llaves.entries()) {
+      const [error, guardada] = (firmas[i] ?? [new Error('sin respuesta'), null]) as [Error | null, string | null];
+      if (error) { sinAbrir(llave); continue; } // no es un consentimiento: otra cosa con ese nombre
       if (!guardada) continue;
       const leida = leer(guardada);
-      if (!leida) { c.sinAbrir++; continue; }
+      if (!leida) { sinAbrir(llave); continue; }
       if (leida.comprimida) { c.comprimidas++; c.caracteresComprimidas += guardada.length; } else { c.sinComprimir++; c.caracteresSinComprimir += guardada.length; }
       // En claro se queda en claro: no hay llave con qué cifrar lo comprimido.
       if (!destino || leida.comprimida === (destino === 'comprimida') || !estaCifrado(guardada)) continue;
-      const nueva = sellarFirma(JSON.parse(leida.json), destino === 'comprimida');
-      if (await valkey.eval(SCRIPT_CAMBIAR, 1, llaves[i], guardada, nueva) === 1) c.cambiadas++; else c.movidas++;
+      const nueva = sellarBytes(leida.bytes, destino === 'comprimida');
+      // Antes de cambiarla: lo nuevo tiene que abrir y traer exactamente los mismos bytes.
+      if (!nueva || leer(nueva)?.bytes.equals(leida.bytes) !== true) { sinAbrir(llave); continue; }
+      if (await valkey.eval(SCRIPT_CAMBIAR, 1, llave, guardada, nueva) === 1) c.cambiadas++; else c.movidas++;
     }
   } while (cursor !== '0');
   return c;

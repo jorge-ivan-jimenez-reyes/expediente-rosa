@@ -309,9 +309,9 @@ Propuesta, sin aplicar todavía, porque cambia la máquina y el costo:
 
 Comprimir la firma antes de cifrarla la baja de unos 4,110 a 1,430 caracteres, un 65% menos: `pnpm carga:firmas` lo mide con 2,000 firmas ficticias, sin Valkey. Como las firmas son la mitad de la memoria, es cerca de un tercio de lo que ocupa cada paciente. Esa cuenta sale de la muestra: no se ha repetido `carga:completa` con las firmas comprimidas.
 
-Una API anterior a este cambio no sabe leer una firma comprimida: `GET /pacientes/:id/consentimientos` le falla. Por eso viene apagado y se enciende en dos pasos.
+Una API anterior a este cambio no sabe leer una firma comprimida. Le fallan `GET /pacientes/:id/consentimientos`, `/sync` cuando un teléfono reenvía un consentimiento que ya está guardado comprimido (para saber si es el mismo tiene que abrirlo) y abrir o decidir el conflicto de ese consentimiento. Por eso viene apagado y se enciende en dos pasos. **Antes de regresar a una versión anterior a esta hay que correr `descomprimir`**, abajo.
 
-1. **Despliega esta versión con el ajuste apagado**, como en «Actualizar». Lee los dos formatos y sigue escribiendo el de siempre, así que regresar a la versión anterior no pide nada.
+1. **Despliega esta versión con el ajuste apagado**, como en «Actualizar». Lee los dos formatos y sigue escribiendo el de siempre, así que regresar a la versión anterior no pide nada. No lo enciendas en la misma actualización: si algo falla, `actualizar.sh` regresa sola a la versión anterior, que no las lee.
 2. **Enciende la escritura** cuando ya no pienses regresar a una versión que no las lea: pon `FIRMAS_COMPRIMIDAS=1` en `.env` y recrea la API. Desde ahí las firmas nuevas se guardan comprimidas; las que ya estaban se quedan igual y se siguen leyendo.
 
    ```bash
@@ -324,14 +324,15 @@ Una API anterior a este cambio no sabe leer una firma comprimida: `GET /paciente
 **Para regresar** a una versión que no las lee, primero deja todas sin comprimir, con esta versión todavía corriendo:
 
 ```bash
+firmas() { docker compose -f compose.prod.yml exec api node dist/firmas.js "$@"; }
 scripts/respaldar.sh
 sed -i 's/^FIRMAS_COMPRIMIDAS=.*/FIRMAS_COMPRIMIDAS=/' .env
 docker compose -f compose.prod.yml up -d --force-recreate --wait api   # deja de escribir comprimidas
 firmas descomprimir
-firmas estado      # tiene que decir 0 comprimidas
+firmas estado      # tiene que decir 0 comprimidas y ninguna sin leer
 ```
 
-Y luego el regreso de «Actualizar». `comprimir` y `descomprimir` se corren con la API atendiendo, se pueden cortar y repetir, y cambian cada firma solo si sigue como la leyeron. Las que no abren con la `CLAVE_DATOS` de ahora no se tocan y el comando lo dice. Descomprimir vuelve a ocupar la memoria de antes: revisa `pnpm carga:memoria` antes de hacerlo en una base que ya no cabría. Sin Docker es `node dist/firmas.js` en `api/`, con `VALKEY_URL` y `CLAVE_DATOS` de esa instalación.
+Y luego el regreso de «Actualizar». `comprimir` y `descomprimir` se corren con la API atendiendo, se pueden cortar y repetir, y cambian cada firma solo si sigue como la leyeron. El contenido de la firma no se interpreta: queda byte por byte como estaba. Las que no se pueden leer (otra `CLAVE_DATOS`, dañadas) no se tocan ni detienen a las demás: el comando sigue, al final dice cuáles son por su llave y termina con error. Mientras `firmas estado` no diga 0 comprimidas y nada sin leer, no regreses. Descomprimir vuelve a ocupar la memoria de antes: revisa `pnpm carga:memoria` antes de hacerlo en una base que ya no cabría. Sin Docker es `node dist/firmas.js` en `api/`, con `VALKEY_URL` y `CLAVE_DATOS` de esa instalación.
 
 Los conflictos que traen una firma se guardan sin comprimir, y sin `CLAVE_DATOS` (la demo local) tampoco se comprime.
 

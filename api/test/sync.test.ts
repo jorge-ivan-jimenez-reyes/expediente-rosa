@@ -18,8 +18,8 @@ process.env.ORGANIZACION = join(mkdtempSync(join(tmpdir(), 'org-')), 'o.json');
 writeFileSync(process.env.ORGANIZACION, JSON.stringify({ ...organizacion, nombre: 'Organización Ficticia', estados: ['Puebla'], consentimiento: texto('demo-1', protocolo1.textoDeEjemplo), consentimientosAnteriores: [texto('demo-0', ['Texto anterior.'])] }));
 
 const { default: raiz, valkey, cerrar } = await import('../src/index');
-const { firmaComprimida, reescribirFirmas } = await import('../src/firmas');
-const { descifrar, reiniciarLlave } = await import('../src/cifrado');
+const { firmaComprimida, reescribirFirmas, textoDeFirma } = await import('../src/firmas');
+const { cifrar, descifrar, reiniciarLlave } = await import('../src/cifrado');
 const app = comoRol(raiz, valkey, 'coordinacion');
 
 const DIA = 24 * 60 * 60 * 1000;
@@ -453,6 +453,58 @@ describe('consentimiento', () => {
       expect({ ...despues, firma: '' }).toEqual({ ...antes, firma: '' });
       expect(await deUna(p.id, c)).toEqual(trazada(4));
       expect(await reescribirFirmas(valkey)).toMatchObject({ comprimidas: cuenta.sinComprimir, sinComprimir: 0 });
+    });
+
+    // La firma es evidencia: migrar no la interpreta. Lo que escribió otra versión puede no ser el JSON que escribe esta.
+    it.each([
+      ['un JSON escrito de otra forma', '[[0.10,1.0],[5e-1,0.2]]'],
+      ['un texto que no es JSON', 'esto no es JSON: {"metodo": '],
+      ['espacios y acentos', ' {"metodo" : "dedo",\n "nota": "ñandú €" } '],
+    ])('ida y vuelta byte por byte con %s', async (_, texto) => {
+      const llave = `consentimiento:${randomUUID()}`, original = cifrar(texto);
+      await valkey.hset(llave, 'id', llave, 'firma', original);
+      expect(await reescribirFirmas(valkey, 'comprimida')).toMatchObject({ sinAbrir: 0, movidas: 0 });
+      const comprimida = (await valkey.hget(llave, 'firma'))!;
+      expect(firmaComprimida(comprimida)).toBe(true);
+      expect(textoDeFirma(comprimida)).toBe(texto);
+      expect(await reescribirFirmas(valkey, 'sin-comprimir')).toMatchObject({ sinAbrir: 0, movidas: 0 });
+      const devuelta = (await valkey.hget(llave, 'firma'))!;
+      expect(firmaComprimida(devuelta)).toBe(false);
+      expect(descifrar(devuelta)).toBe(texto); // como la lee una versión anterior
+      expect(Buffer.from(descifrar(devuelta)).equals(Buffer.from(texto))).toBe(true);
+      await valkey.del(llave);
+    });
+
+    it('una firma ilegible en medio no impide migrar las demás, y se reporta por su llave', async () => {
+      const { nuevas } = await mezcla(), buena = process.env.CLAVE_DATOS!;
+      const ajena = `consentimiento:${randomUUID()}`, danada = `consentimiento:${randomUUID()}`, otraCosa = `consentimiento:${randomUUID()}`;
+      try {
+        process.env.CLAVE_DATOS = randomBytes(32).toString('base64'); reiniciarLlave();
+        await valkey.hset(ajena, 'id', ajena, 'firma', cifrar('{"metodo":"dedo"}')); // cifrada con otra llave
+      } finally { process.env.CLAVE_DATOS = buena; reiniciarLlave(); }
+      const cruda = { ajena: (await valkey.hget(ajena, 'firma'))!, danada: cifrar('z1:esto no está comprimido') };
+      await valkey.hset(danada, 'id', danada, 'firma', cruda.danada);
+      await valkey.set(otraCosa, 'no es un hash');
+      try {
+        const c = await reescribirFirmas(valkey, 'sin-comprimir');
+        expect(c).toMatchObject({ comprimidas: 2, cambiadas: 2, sinAbrir: 3, movidas: 0 });
+        expect([...c.llavesSinAbrir].sort()).toEqual([ajena, danada, otraCosa].sort());
+        for (const n of nuevas) expect(firmaComprimida((await valkey.hget(`consentimiento:${n.consentimiento.id}`, 'firma'))!)).toBe(false);
+        expect(await valkey.hget(ajena, 'firma')).toBe(cruda.ajena);
+        expect(await valkey.hget(danada, 'firma')).toBe(cruda.danada);
+        expect(await valkey.get(otraCosa)).toBe('no es un hash');
+      } finally { await valkey.del(ajena, danada, otraCosa); }
+    });
+
+    it('una API anterior falla en /sync al reenviar un consentimiento comprimido, y deja de fallar al descomprimir', async () => {
+      const { nuevas } = await mezcla(), guardada = (await valkey.hget(`consentimiento:${nuevas[0].consentimiento.id}`, 'firma'))!;
+      // Lo que hacía la versión anterior para saber si el reenvío era el mismo: abrir la firma como JSON.
+      expect(() => JSON.parse(descifrar(guardada))).toThrow();
+      // Esta versión lo reconoce como repetido, con el ajuste apagado.
+      expect((await v1(nuevas[0])).map((r) => r.estado)).toEqual(['repetido']);
+      await reescribirFirmas(valkey, 'sin-comprimir');
+      expect(JSON.parse(descifrar((await valkey.hget(`consentimiento:${nuevas[0].consentimiento.id}`, 'firma'))!))).toEqual(nuevas[0].consentimiento.firma);
+      expect((await v1(nuevas[0])).map((r) => r.estado)).toEqual(['repetido']);
     });
 
     it('las que no abre con esta CLAVE_DATOS las cuenta y las deja como están', async () => {

@@ -24,7 +24,11 @@ try {
   const n = (x: number) => x.toLocaleString('es-MX');
   console.log(`${accion === 'estado' ? 'Hay' : 'Había'}: ${n(c.comprimidas)} comprimidas (${n(c.caracteresComprimidas)} caracteres) y ${n(c.sinComprimir)} sin comprimir (${n(c.caracteresSinComprimir)} caracteres).`);
   if (accion !== 'estado') console.log(`Reescritas: ${n(c.cambiadas)}.`);
-  if (c.sinAbrir) console.log(`${n(c.sinAbrir)} no se pudieron abrir con esta CLAVE_DATOS y no se tocaron.`);
+  if (c.sinAbrir) {
+    console.log(`${n(c.sinAbrir)} no se pudieron leer (otra CLAVE_DATOS, dañadas o no son un consentimiento) y no se tocaron:`);
+    for (const llave of c.llavesSinAbrir.slice(0, 100)) console.log(`  ${llave}`);
+    if (c.sinAbrir > 100) console.log(`  y ${n(c.sinAbrir - 100)} más.`);
+  }
   if (c.movidas) console.log(`${n(c.movidas)} cambiaron mientras se leían: vuelve a correr el comando.`);
   if (c.sinAbrir || c.movidas) process.exitCode = 1;
 } finally {
