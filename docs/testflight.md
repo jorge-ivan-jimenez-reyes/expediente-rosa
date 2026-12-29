@@ -13,7 +13,7 @@ Archiva en Release, firma con firma automática y sube. `SOLO_EXPORTAR=1` deja e
 
 Antes, una sola vez (falta):
 
-1. Cuenta del Apple Developer Program de pago. El equipo de `ios/project.yml` (`DM6LT3HA8M`) es un Personal Team gratuito y no puede subir a App Store Connect.
+1. Cuenta del Apple Developer Program de pago. Estado al 29-dic-2026: no existe todavía. La inscripción a nombre de una organización pide número D-U-N-S y tarda días; el paso a paso está en [apple-cuenta-organizacion.md](apple-cuenta-organizacion.md). Hasta entonces nada de este documento se puede ejecutar más allá del build sin firma. El equipo de `ios/project.yml` (`DM6LT3HA8M`) es un Personal Team gratuito y no puede subir a App Store Connect.
 2. Registrar el bundle id `org.eira.expedienterosa` en ese equipo y crear la app en App Store Connect (nombre «Expediente Rosa», idioma principal español de México).
 3. Una llave de API de App Store Connect con rol App Manager: Users and Access › Integrations › App Store Connect API. De ahí salen `ASC_KEY_ID`, `ASC_ISSUER_ID` y el `.p8`, que se guarda fuera del repo.
 4. Un servidor público con HTTPS para `API_URL_PUBLICA`. Sin él el build de Release falla a propósito: la app que se entrega no puede apuntar a localhost ni a un túnel. También se puede dejar fijo en `ios/Config/Local.xcconfig`, que git ignora (ver `ios/Config/Release.xcconfig`).
