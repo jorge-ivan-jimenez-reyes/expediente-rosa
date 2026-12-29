@@ -1,4 +1,5 @@
-// Cuánta memoria ocupa cada tipo de llave y si la base cabe en el `maxmemory` de despliegue/valkey.conf.
+// Cuánta memoria ocupa cada tipo de llave y si la base cabe en el `maxmemory` de producción:
+// VALKEY_MAXMEMORY (512mb, 1gb) si viene; si no, el de despliegue/valkey.conf.
 //   VALKEY_URL=redis://127.0.0.1:6418 pnpm carga:memoria
 // Solo lee. La cuenta es lineal, con lo que ocupa hoy cada paciente: firmas, reintentos y bitácora crecen por su lado.
 import { readFileSync } from 'node:fs';
@@ -23,7 +24,9 @@ for (let c = '0', i = 0; i === 0 || c !== '0'; i++) {
 const info = await db.info('memory'), dato = (k: string) => Number(new RegExp(`^${k}:([\\d.]+)`, 'm').exec(info)![1]);
 const usada = dato('used_memory'), pacientes = await db.scard('pacientes');
 for (const [f, { n, bytes }] of [...por].sort((a, b) => b[1].bytes - a[1].bytes)) if (bytes > 0.2 * MB) console.log([f.padEnd(36), String(n).padStart(7), `${(bytes / MB).toFixed(1).padStart(7)} MB`, `${Math.round(bytes / n)} B`].join('\t'));
-const [, cifra, unidad] = /^maxmemory (\d+)(mb|gb)/m.exec(readFileSync(new URL('../../despliegue/valkey.conf', import.meta.url), 'utf8'))!;
+const ajuste = process.env.VALKEY_MAXMEMORY, partes = /^maxmemory (\d+)(mb|gb)$/m.exec(ajuste ? `maxmemory ${ajuste}` : readFileSync(new URL('../../despliegue/valkey.conf', import.meta.url), 'utf8'));
+if (!partes) { console.error(`VALKEY_MAXMEMORY (${ajuste}) se escribe como 512mb o 1gb.`); process.exit(2); }
+const [, cifra, unidad] = partes;
 const tope = Number(cifra) * (unidad === 'gb' ? 1024 : 1);
 console.log(`\nTotal ${(usada / MB).toFixed(0)} MB (RSS ${(dato('used_memory_rss') / MB).toFixed(0)}) · ${pacientes} pacientes, ${Math.round(usada / pacientes)} B cada una · tope de producción ${tope} MB: ${usada / MB < tope ? `cabe, al ${Math.round((usada / MB / tope) * 100)}%` : 'NO CABE'}`);
 // El tope no es la meta: al pasar del 75% ya hay que hacer algo (docs/despliegue.md).

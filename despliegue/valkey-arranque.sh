@@ -15,13 +15,15 @@ megas() {
     *"$2") n=${1%"$2"} f=1 ;;
     *) return 1 ;;
   esac
-  case $n in '' | 0* | *[!0-9]*) return 1 ;; esac
+  # Seis cifras como mucho: con más, la multiplicación se desborda y un número enorme pasaría por cero.
+  case $n in '' | 0* | *[!0-9]* | ???????*) return 1 ;; esac
   echo $((n * f))
 }
 m=$(megas "$maxmemory" mb gb) || { echo "VALKEY_MAXMEMORY ($maxmemory) se escribe como 512mb o 1gb" >&2; exit 1; }
 t=$(megas "$tope" m g) || { echo "VALKEY_MEM_LIMIT ($tope) se escribe como 1024m o 1g" >&2; exit 1; }
-# Al reescribir el AOF Valkey ocupa más que maxmemory. Si el tope no le deja lugar, el sistema lo mata.
-[ "$m" -lt "$t" ] || { echo "VALKEY_MAXMEMORY ($maxmemory) tiene que ser menor que VALKEY_MEM_LIMIT ($tope), el tope del contenedor" >&2; exit 1; }
+# Al reescribir el AOF Valkey llegó a ocupar 1.7 veces lo guardado. Si el tope no le deja ese
+# lugar, el sistema lo mata.
+[ $((m * 2)) -le "$t" ] || { echo "VALKEY_MAXMEMORY ($maxmemory) tiene que ser como mucho la mitad de VALKEY_MEM_LIMIT ($tope), el tope del contenedor" >&2; exit 1; }
 umask 077
 huella() { sha256sum | cut -d' ' -f1; }
 hash=$(printf %s "$VALKEY_CONTRASENA" | huella)
