@@ -4,7 +4,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { aceptar, comoRol } from './ayuda';
-import { paciente, estudio, visita, alta, est, vis, act, type Ev } from './fallas';
+import { paciente, estudio, visita, alta, est, vis, act, inyectar, type Ev } from './fallas';
 import { clave, claveComunidad } from '../src/texto';
 
 type Api = typeof import('../src/index');
@@ -169,5 +169,67 @@ describe('resumen rápido', () => {
     await reconstruirResumen();
     expect(await sumas()).toEqual(llevadas);
   }, 60_000);
+
+  // La anotación va en el mismo script que el dato. Se corta la conexión en cada escritura posible y, sin
+  // reintentar nada, se compara: si un dato hubiera entrado sin su anotación, el rápido daría otra cosa.
+  it('una caída en cualquier escritura no deja un dato sin anotar', async () => {
+    const otro = valkey.duplicate();
+    const { caerEn } = inyectar(valkey, otro);
+    try {
+      let n = 1, cortes = 0;
+      for (; ; n++) {
+        await valkey.flushdb();
+        await preparar();
+        const p = paciente({ nombre: 'Ofelia', apellidoPaterno: 'Rentería', edad: 50, comunidad: 'Huejuquilla', municipio: 'Huejuquilla el Alto, Jalisco' });
+        const q = paciente({ nombre: 'Marta', apellidoPaterno: 'Cisneros', edad: 39, comunidad: 'Metlatónoc' }), pap = estudio(p.id, { tipo: 'papanicolaou', resultado: 'pendiente' });
+        await sync(alta(p), est(pap));
+        await iguales('antes'); // deja abiertas las sesiones y las sumas al día
+        const revivir = caerEn(n);
+        const pasos = [
+          () => post('/api/sync', { dispositivo: 'tel-1', eventos: [alta(q), vis(visita(p.id, { comunidad: 'Tepic', estado: 'Nayarit' })), est(estudio(q.id, { resultado: 'anormal', fecha: '2026-01-10' }))] }),
+          () => post('/api/sync', { dispositivo: 'tel-1', eventos: [act(p.id, { comunidad: 'Metlatónoc', municipio: 'Metlatónoc, Guerrero' })] }),
+          () => post(`/api/estudios/${pap.id}/interpretacion`, { pacienteId: p.id, resultado: 'anormal', patologo: 'Dra. Patóloga' }, patologa),
+          () => post('/api/duplicados/resolver', { a: p.id, b: q.id, decision: 'unir' }),
+        ];
+        for (const paso of pasos) await Promise.resolve().then(paso).catch(() => null);
+        const cayo = revivir();
+        await iguales(`caída en la escritura ${n}`);
+        if (!cayo) break;
+        cortes++;
+      }
+      expect(cortes).toBeGreaterThan(8);
+    } finally {
+      otro.disconnect();
+    }
+  }, 120_000);
+
+  it('si no dejan de escribir, contesta con el cálculo completo en vez de cuentas atrasadas', async () => {
+    const p = paciente({ nombre: 'Ofelia', apellidoPaterno: 'Rentería', edad: 50, comunidad: 'Huejuquilla' });
+    await sync(alta(p));
+    expect((await iguales('antes')).porComunidad.map((x: any) => x.comunidad)).toEqual(['Huejuquilla']);
+    // Otra escritura a la misma paciente cada vez que el resumen va a sumar: nunca la alcanza.
+    const evalOriginal = valkey.eval.bind(valkey);
+    let escrituras = 0;
+    const escribir = async () => {
+      await valkey.hset(`paciente:${p.id}`, 'comunidad', `Otra ${escrituras}`);
+      await valkey.hset('resumen:sucias', p.id, await valkey.incr('resumen:reloj'));
+    };
+    await escribir();
+    (valkey as any).eval = async (...a: any[]) => {
+      if (a[2] === 'resumen:sucias' && a[3] === 'resumen:aporte') {
+        escrituras++;
+        await escribir();
+      }
+      return (evalOriginal as any)(...a);
+    };
+    try {
+      const r = await get('/api/resumen');
+      expect(escrituras).toBe(3);
+      expect(r.porComunidad.map((x: any) => x.comunidad)).toEqual(['Otra 3']);
+    } finally {
+      (valkey as any).eval = evalOriginal;
+    }
+    expect((await iguales('después')).porComunidad.map((x: any) => x.comunidad)).toEqual(['Otra 3']);
+  });
 });
 }

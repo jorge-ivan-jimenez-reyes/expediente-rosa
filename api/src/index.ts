@@ -2211,11 +2211,12 @@ for i = 1, #ARGV, 3 do
   end
 end
 return hechas`;
-/** Vuelve a sumar a las anotadas. Con escrituras llegando sin parar puede quedar alguna para la siguiente petición. */
+/** Vuelve a sumar a las anotadas. Dice si quedaron al día: con escrituras llegando sin parar, tres vueltas pueden no alcanzar. */
 async function resumenAlDia() {
-  for (let vuelta = 0; vuelta < 3; vuelta++) {
+  for (let vuelta = 0; ; vuelta++) {
     const sucias = Object.entries(await valkey.hgetall(K.resumenSucias));
-    if (!sucias.length) return;
+    if (!sucias.length) return true;
+    if (vuelta === 3) return false;
     for (const lote of enLotes(sucias)) {
       const aportes = new Map((await cargarLote(lote.map(([id]) => id))).map((x) => [x.llave, aporteDe(x)]));
       await valkey.eval(SCRIPT_RESUMEN_SUMAR, 3, K.resumenSucias, K.resumenAporte, K.resumenLugares, ...lote.flatMap(([id, marca]) => [id, marca, aportes.get(id) ?? '']));
@@ -2242,8 +2243,9 @@ export async function reconstruirResumen() {
   await resumenAlDia();
   return n as number;
 }
-async function resumenRapido(f: TFiltros): Promise<TResumen> {
-  await resumenAlDia();
+/** Sin respuesta si las sumas no quedaron al día: se contesta con el cálculo completo, nunca con cuentas atrasadas. */
+async function resumenRapido(f: TFiltros): Promise<TResumen | null> {
+  if (!await resumenAlDia()) return null;
   const { tipos, resultados, etapas } = cuentasEnCero();
   let personasUnicas = 0, visitas = 0, total = 0;
   // De cada grupo, sus cuentas y cuánto pesa cada forma de escribirlo: se enseña la más usada.
@@ -2345,7 +2347,7 @@ async function resumenCompleto(f: TFiltros): Promise<TResumen> {
 app.get('/resumen', solo(...COORD), sinUnionEnMedio(async (c) => {
   const q = Filtros.safeParse(c.req.query());
   if (!q.success) return c.json({ error: q.error.issues }, 400);
-  const f = q.data, r = await (c.req.query('completo') === '1' ? resumenCompleto(f) : resumenRapido(f));
+  const f = q.data, r = (c.req.query('completo') === '1' ? null : await resumenRapido(f)) ?? await resumenCompleto(f);
   const orden = <T extends { personas: number; estudios: number }>(xs: T[]) => xs.filter((g) => g.personas || g.estudios).sort((a, b) => b.personas - a.personas || b.estudios - a.estudios);
   return c.json({
     corte: new Date().toISOString(),

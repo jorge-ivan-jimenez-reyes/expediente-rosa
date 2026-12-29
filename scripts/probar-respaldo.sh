@@ -27,7 +27,9 @@ desde() { perl -MTime::HiRes=time -e 'printf "%.1f", time - $ARGV[0]' "$1"; }
 # Huella de TODO: cada llave con su tipo, su contenido en bytes y la fecha exacta en que vence.
 # No usa DUMP: el mismo contenido puede serializarse distinto antes y después de cargarlo.
 # `huella expedientes` deja fuera lo que restaurar cambia a propósito: sesiones, dispositivos, la época
-# y, de cada cuenta, si está suspendida y su generación.
+# y, de cada cuenta, si está suspendida y su generación. También las cuatro llaves de las sumas del resumen:
+# no son datos, la API las rehace desde los expedientes en cada arranque, y restaurar la arranca. Que
+# quedaron bien se comprueba aparte, más abajo, contra el cálculo que recorre a todas.
 huella() { dc exec -T -e SOLO="${1:-}" api node --input-type=module - <<'JS'
 import { createHash } from 'node:crypto';
 import Valkey from 'iovalkey';
@@ -46,7 +48,7 @@ const llaves = [];
 let cursor = '0';
 do { const [c, l] = await v.scanBuffer(cursor, 'COUNT', 1000); cursor = String(c); llaves.push(...l); } while (cursor !== '0');
 const expedientes = process.env.SOLO === 'expedientes';
-const unicas = [...new Set(llaves.filter((k) => !expedientes || !/^(sesion:|dispositivo:|epoca$)/.test(k.toString())).map((k) => k.toString('hex')))].sort();
+const unicas = [...new Set(llaves.filter((k) => !expedientes || !/^(sesion:|dispositivo:|epoca$|resumen:(aporte|lugares|sucias|reloj)$)/.test(k.toString())).map((k) => k.toString('hex')))].sort();
 const deRestaurar = ['suspendida', 'generacion'].map((x) => Buffer.from(x).toString('hex'));
 const h = createHash('sha256');
 for (let i = 0; i < unicas.length; i += 500) {
@@ -151,6 +153,11 @@ igual "su token de antes sigue sin servir" "$(sirve "$TOKEN")" 401
 usuario reactivar --todas "$(usuario lista | sed -n 's/.*--todas //p')" >/dev/null
 igual "con el código de la lista se reactivan las que quedan" "$(usuario lista | grep -c SUSPENDIDA || true)" 0
 CON=(-H "authorization: Bearer $(token prueba "$CLAVE")" -H 'content-type: application/json')
+# Las sumas del resumen no viajan en la huella: recién rehechas, tienen que dar lo que da recorrer a todas.
+resumen() { curl -s --max-time 30 "${CON[@]}" "$URL/resumen$1" | sed 's/"corte":"[^"]*",//'; }
+RAPIDO=$(resumen "")
+[[ "$RAPIDO" == *'"personasUnicas":'[1-9]* ]] && ok "el resumen cuenta a las restauradas" || falla "el resumen salió vacío: $RAPIDO"
+igual "el resumen rápido da lo mismo que el completo" "$RAPIDO" "$(resumen "?completo=1")"
 
 echo "Lo restaurado queda en disco"
 curl -s "${CON[@]}" "$URL/pacientes/$(uuid 1)" | grep -q '"consentimiento":"2026-12-23"' && ok "el consentimiento se descifra" || falla "el consentimiento no se lee"
