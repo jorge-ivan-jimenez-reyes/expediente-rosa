@@ -271,6 +271,8 @@ Para regresar a mano a una versión que ya había pasado, `scripts/actualizar.sh
 
 Hay una excepción: la versión de antes de `idExterno` (el commit `e12eea5` y los anteriores). Al arrancar, esta versión pasa el campo `idEira` de cada ficha a `idExterno` y borra el nombre viejo. La API anterior arranca sobre esa base, pero busca `idEira` y ya no lo encuentra: el identificador de la organización deja de verse y de poder corregirse. Para regresar a esa versión hay que restaurar el respaldo que se hizo antes de actualizar. `scripts/verificar-migracion.sh` lo comprueba de ida y de vuelta con datos ficticios, sin Docker.
 
+Otra: si encendiste `FIRMAS_COMPRIMIDAS`, antes de regresar a una versión que no las lee hay que descomprimirlas. Los pasos están en «Firmas comprimidas», dentro de «Capacidad».
+
 ## Comprobar
 
 `scripts/probar-produccion.sh` levanta una copia aparte con secretos desechables y revisa puertos, permisos de Valkey, sesión obligatoria, cifrado, que lo confirmado sobreviva a matar Valkey y que la API se niegue a arrancar mal configurada.
@@ -303,7 +305,35 @@ Propuesta, sin aplicar todavía, porque cambia la máquina y el costo:
 | `mem_limit` de la API | 512 MB | 512 MB, igual | Lo más que usó fueron 326 MB con 20 teléfonos, y 384 en el peor caso del asistente |
 | Máquina | t4g.small, 2 GB | 4 GB | Los picos de los dos suman más de 1.4 GB, sin contar el sistema ni los respaldos |
 
-Comprimir la firma antes de cifrarla la bajó de unos 4,140 a 1,435 caracteres en una muestra. No está hecho: una versión anterior de la API no podría leerlas, y eso impide regresar.
+### Firmas comprimidas
+
+Comprimir la firma antes de cifrarla la baja de unos 4,110 a 1,430 caracteres, un 65% menos: `pnpm carga:firmas` lo mide con 2,000 firmas ficticias, sin Valkey. Como las firmas son la mitad de la memoria, es cerca de un tercio de lo que ocupa cada paciente. Esa cuenta sale de la muestra: no se ha repetido `carga:completa` con las firmas comprimidas.
+
+Una API anterior a este cambio no sabe leer una firma comprimida: `GET /pacientes/:id/consentimientos` le falla. Por eso viene apagado y se enciende en dos pasos.
+
+1. **Despliega esta versión con el ajuste apagado**, como en «Actualizar». Lee los dos formatos y sigue escribiendo el de siempre, así que regresar a la versión anterior no pide nada.
+2. **Enciende la escritura** cuando ya no pienses regresar a una versión que no las lea: pon `FIRMAS_COMPRIMIDAS=1` en `.env` y recrea la API. Desde ahí las firmas nuevas se guardan comprimidas; las que ya estaban se quedan igual y se siguen leyendo.
+
+   ```bash
+   docker compose -f compose.prod.yml up -d --force-recreate --wait api
+   firmas() { docker compose -f compose.prod.yml exec api node dist/firmas.js "$@"; }
+   firmas estado      # cuántas hay de cada formato y cuánto ocupan; solo lee
+   firmas comprimir   # opcional: comprime también las que ya estaban
+   ```
+
+**Para regresar** a una versión que no las lee, primero deja todas sin comprimir, con esta versión todavía corriendo:
+
+```bash
+scripts/respaldar.sh
+sed -i 's/^FIRMAS_COMPRIMIDAS=.*/FIRMAS_COMPRIMIDAS=/' .env
+docker compose -f compose.prod.yml up -d --force-recreate --wait api   # deja de escribir comprimidas
+firmas descomprimir
+firmas estado      # tiene que decir 0 comprimidas
+```
+
+Y luego el regreso de «Actualizar». `comprimir` y `descomprimir` se corren con la API atendiendo, se pueden cortar y repetir, y cambian cada firma solo si sigue como la leyeron. Las que no abren con la `CLAVE_DATOS` de ahora no se tocan y el comando lo dice. Descomprimir vuelve a ocupar la memoria de antes: revisa `pnpm carga:memoria` antes de hacerlo en una base que ya no cabría. Sin Docker es `node dist/firmas.js` en `api/`, con `VALKEY_URL` y `CLAVE_DATOS` de esa instalación.
+
+Los conflictos que traen una firma se guardan sin comprimir, y sin `CLAVE_DATOS` (la demo local) tampoco se comprime.
 
 **Tiempos**, en milisegundos, con la API en 512 MB. Donde hay menos de 20 muestras, el p95 es simplemente la más lenta:
 

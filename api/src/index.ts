@@ -22,6 +22,7 @@ import { deCursor, paginaDuplicados } from './duplicados';
 import { clave, claveComunidad } from './texto';
 import { leerOrganizacion, pendientesDe, publica, textoFirmado } from './organizacion';
 import { decidirSeguimiento, estaIncompleto, limiteDe, type Seguimiento } from './reglas';
+import { abrirFirma, sellarFirma } from './firmas';
 import { cifradosEn, cifrar, descifrar, seAbre, sePuedeDescifrar, cifradoActivo, huellaDe } from './cifrado';
 import { guardarVector, camposVector, hayModuloSearch, crearIndice, indiceListo, knn, llaveVector } from './busqueda';
 import { armar, revisar, usarModelo, type Fuente, type BitacoraA } from './asistente';
@@ -191,7 +192,7 @@ type ConsentimientoGuardado = Omit<TConsentimiento, 'firma'> & { firma: TConsent
 const abrirConsentimiento = ({ textoDesconocido, ...h }: Record<string, string>) => ({
   ...h, version: descifrar(h.version), huellaTexto: descifrar(h.huellaTexto),
   // null = no está, o no se guardó con la CLAVE_DATOS de ahora.
-  firma: h.firma && sePuedeDescifrar(h.firma) ? JSON.parse(descifrar(h.firma)) : null,
+  firma: h.firma ? abrirFirma(h.firma) : null,
   ...(textoDesconocido ? { textoDesconocido: true } : {}),
 }) as ConsentimientoGuardado;
 async function leerConsentimientos(pacienteId: string): Promise<ConsentimientoGuardado[]> {
@@ -719,7 +720,7 @@ const aplicarConsentimiento = (recibido: TConsentimiento, origen: Origen, cierre
   const { version, huellaTexto, firma, ...datos } = recibido;
   const guardado: Record<string, string> = {
     ...datos, pacienteId: viva.id, sincronizo: origen.sincronizo,
-    version: cifrar(version), huellaTexto: cifrar(huellaTexto), firma: cifrar(JSON.stringify(firma)),
+    version: cifrar(version), huellaTexto: cifrar(huellaTexto), firma: sellarFirma(firma),
     // No se rechaza: la paciente sí firmó. Alguien tiene que ver qué texto fue.
     ...(textoFirmado(ORGANIZACION, version, huellaTexto) ? {} : { textoDesconocido: '1' }),
     ...(viva.id === recibido.pacienteId ? {} : { fichaOriginal: recibido.pacienteId }),

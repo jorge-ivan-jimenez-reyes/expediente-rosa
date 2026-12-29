@@ -3,7 +3,7 @@
 import ejemplo from '../../contrato/ejemplos/sync-respuesta.json';
 import organizacion from '../../panel/organizaciones/ejemplo.json';
 import protocolo1 from '../../contrato/ejemplos/protocolo-1.json';
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,6 +18,8 @@ process.env.ORGANIZACION = join(mkdtempSync(join(tmpdir(), 'org-')), 'o.json');
 writeFileSync(process.env.ORGANIZACION, JSON.stringify({ ...organizacion, nombre: 'Organización Ficticia', estados: ['Puebla'], consentimiento: texto('demo-1', protocolo1.textoDeEjemplo), consentimientosAnteriores: [texto('demo-0', ['Texto anterior.'])] }));
 
 const { default: raiz, valkey, cerrar } = await import('../src/index');
+const { firmaComprimida, reescribirFirmas } = await import('../src/firmas');
+const { descifrar, reiniciarLlave } = await import('../src/cifrado');
 const app = comoRol(raiz, valkey, 'coordinacion');
 
 const DIA = 24 * 60 * 60 * 1000;
@@ -372,5 +374,94 @@ describe('consentimiento', () => {
     expect(await v1(c)).toEqual([{ llave: c.llave, estado: 'rechazado', motivo: 'paciente-pendiente', reintentable: true }]);
     expect((await v1(alta(p), c)).map((r) => r.estado)).toEqual(['aplicado', 'aplicado']);
     expect((await post('/api/sync', { dispositivo: 'tel', eventos: [firmado(p.id)] })).status).toBe(400);
+  });
+
+  // La API lee los dos formatos, escribe comprimido solo con FIRMAS_COMPRIMIDAS=1 y hay camino de regreso.
+  describe('firmas comprimidas', () => {
+    const trazada = (semilla: number) => ({ metodo: 'dedo', trazos: [Array.from({ length: 200 }, (_, i) => [Math.round(1000 + i * 37) / 1e4, Math.round(3000 + 900 * Math.sin((i + semilla) * 0.37)) / 1e4])] });
+    // Así la leía la API antes de este cambio.
+    const comoAntes = (guardado: string) => JSON.parse(descifrar(guardado));
+    const cruda = async (ev: { consentimiento: { id: string } }) => (await valkey.hget(`consentimiento:${ev.consentimiento.id}`, 'firma'))!;
+    const deUna = async (pacienteId: string, ev: { consentimiento: { id: string } }) => (await get(`/api/pacientes/${pacienteId}/consentimientos`)).find((x: any) => x.id === ev.consentimiento.id).firma;
+    const comprimiendo = async <T>(fn: () => Promise<T>) => { process.env.FIRMAS_COMPRIMIDAS = '1'; try { return await fn(); } finally { delete process.env.FIRMAS_COMPRIMIDAS; } };
+    /** Una paciente con una firma sin comprimir y dos comprimidas. */
+    async function mezcla() {
+      const p = persona(), vieja = firmado(p.id, { firma: trazada(1) }), nuevas = [firmado(p.id, { firma: trazada(2) }), firmado(p.id, { firma: trazada(3) })];
+      expect((await v1(alta(p), vieja)).map((r) => r.estado)).toEqual(['aplicado', 'aplicado']);
+      expect((await comprimiendo(() => v1(...nuevas))).map((r) => r.estado)).toEqual(['aplicado', 'aplicado']);
+      return { p, vieja, nuevas };
+    }
+    // Las demás pruebas de este archivo dejaron firmas sin comprimir: se cuenta contra lo que había.
+    afterEach(async () => { delete process.env.FIRMAS_COMPRIMIDAS; await reescribirFirmas(valkey, 'sin-comprimir'); });
+
+    it('apagado por omisión: lo que guarda lo lee una versión anterior', async () => {
+      const p = persona(), c = firmado(p.id, { firma: trazada(1) });
+      await v1(alta(p), c);
+      expect(firmaComprimida(await cruda(c))).toBe(false);
+      expect(comoAntes(await cruda(c))).toEqual(trazada(1));
+    });
+
+    it('con FIRMAS_COMPRIMIDAS=1 guarda comprimida, ocupa menos de la mitad y la devuelve igual', async () => {
+      const p = persona(), c = firmado(p.id, { firma: trazada(1) }), sin = firmado(p.id, { firma: trazada(1) });
+      await v1(alta(p), sin);
+      expect((await comprimiendo(() => v1(c))).map((r) => r.estado)).toEqual(['aplicado']);
+      const guardada = await cruda(c);
+      expect(guardada).toMatch(/^enc:v1:/);
+      expect(firmaComprimida(guardada)).toBe(true);
+      expect(guardada.length).toBeLessThan((await cruda(sin)).length / 2);
+      expect(await deUna(p.id, c)).toEqual(trazada(1));
+      expect((await get(`/api/pacientes/${p.id}`)).firmaGuardada).toBe(true);
+      // Repetir el envío no la cambia.
+      expect((await comprimiendo(() => v1(c))).map((r) => r.estado)).toEqual(['repetido']);
+      expect(await cruda(c)).toBe(guardada);
+    });
+
+    it('lectura mezclada: una paciente con firmas de los dos formatos', async () => {
+      const { p, vieja, nuevas } = await mezcla();
+      expect(await Promise.all([vieja, ...nuevas].map(async (c) => firmaComprimida(await cruda(c))))).toEqual([false, true, true]);
+      expect(await deUna(p.id, vieja)).toEqual(trazada(1));
+      expect(await deUna(p.id, nuevas[0])).toEqual(trazada(2));
+      expect(await deUna(p.id, nuevas[1])).toEqual(trazada(3));
+    });
+
+    it('el regreso: una versión anterior no lee las comprimidas, y después de descomprimir las lee todas', async () => {
+      const habia = await reescribirFirmas(valkey);
+      expect(habia).toMatchObject({ comprimidas: 0, sinAbrir: 0 });
+      const { p, vieja, nuevas } = await mezcla(), intacta = await cruda(vieja);
+      for (const c of nuevas) { const guardada = await cruda(c); expect(() => comoAntes(guardada)).toThrow(); }
+
+      const cuenta = { comprimidas: 2, sinComprimir: habia.sinComprimir + 1, sinAbrir: 0, movidas: 0 };
+      expect(await reescribirFirmas(valkey)).toMatchObject({ ...cuenta, cambiadas: 0 }); // sin destino solo cuenta
+      expect(await reescribirFirmas(valkey, 'sin-comprimir')).toMatchObject({ ...cuenta, cambiadas: 2 });
+
+      expect(comoAntes(await cruda(nuevas[0]))).toEqual(trazada(2));
+      expect(comoAntes(await cruda(nuevas[1]))).toEqual(trazada(3));
+      expect(await cruda(vieja)).toBe(intacta); // la que ya estaba sin comprimir no se reescribe
+      expect(await deUna(p.id, nuevas[0])).toEqual(trazada(2));
+      // Repetirlo no hace nada.
+      expect(await reescribirFirmas(valkey, 'sin-comprimir')).toMatchObject({ comprimidas: 0, sinComprimir: habia.sinComprimir + 3, cambiadas: 0 });
+    });
+
+    it('comprimir las ya guardadas ahorra más de la mitad y no toca nada más del consentimiento', async () => {
+      const p = persona(), c = firmado(p.id, { firma: trazada(4) });
+      await v1(alta(p), c);
+      const antes = await valkey.hgetall(`consentimiento:${c.consentimiento.id}`);
+      const cuenta = await reescribirFirmas(valkey, 'comprimida');
+      expect(cuenta).toMatchObject({ comprimidas: 0, cambiadas: cuenta.sinComprimir, sinAbrir: 0, movidas: 0 });
+      const despues = await valkey.hgetall(`consentimiento:${c.consentimiento.id}`);
+      expect(despues.firma.length).toBeLessThan(antes.firma.length / 2);
+      expect({ ...despues, firma: '' }).toEqual({ ...antes, firma: '' });
+      expect(await deUna(p.id, c)).toEqual(trazada(4));
+      expect(await reescribirFirmas(valkey)).toMatchObject({ comprimidas: cuenta.sinComprimir, sinComprimir: 0 });
+    });
+
+    it('las que no abre con esta CLAVE_DATOS las cuenta y las deja como están', async () => {
+      const { nuevas } = await mezcla(), antes = await cruda(nuevas[0]), total = await reescribirFirmas(valkey), buena = process.env.CLAVE_DATOS!;
+      try {
+        process.env.CLAVE_DATOS = randomBytes(32).toString('base64'); reiniciarLlave();
+        expect(await reescribirFirmas(valkey, 'sin-comprimir')).toMatchObject({ comprimidas: 0, sinComprimir: 0, cambiadas: 0, sinAbrir: total.comprimidas + total.sinComprimir });
+      } finally { process.env.CLAVE_DATOS = buena; reiniciarLlave(); }
+      expect(await cruda(nuevas[0])).toBe(antes);
+    });
   });
 });

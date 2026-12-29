@@ -27,10 +27,17 @@ export const cifradoActivo = () => obtenerLlave() !== null;
 
 export function cifrar(texto: string): string {
   const k = obtenerLlave();
-  if (!k) return texto;
+  return k ? sellar(Buffer.from(texto, 'utf8'), k) : texto;
+}
+/** Como `cifrar`, para bytes que no son texto (una firma comprimida). Sin llave no hay dónde guardarlos: null. */
+export function cifrarBytes(bytes: Buffer): string | null {
+  const k = obtenerLlave();
+  return k ? sellar(bytes, k) : null;
+}
+function sellar(claro: Buffer, k: Buffer): string {
   const iv = randomBytes(12);
   const c = createCipheriv('aes-256-gcm', k, iv);
-  const datos = Buffer.concat([c.update(texto, 'utf8'), c.final()]);
+  const datos = Buffer.concat([c.update(claro), c.final()]);
   return `${PREFIJO}${iv.toString('base64')}:${c.getAuthTag().toString('base64')}:${datos.toString('base64')}`;
 }
 
@@ -44,14 +51,19 @@ function abrir(valor: string): string | null {
   if (!k) return null;
   const claro = conLlave(valor, k);
   if (claro === null) console.error('[cifrado] un valor no se pudo descifrar con la CLAVE_DATOS actual');
-  return claro;
+  return claro?.toString('utf8') ?? null;
 }
-function conLlave(valor: string, k: Buffer): string | null {
+/** Los bytes de un valor cifrado, sin suponer que son texto. null si no está cifrado o la llave actual no lo abre. */
+export function abrirBytes(valor: string): Buffer | null {
+  const k = obtenerLlave();
+  return k && valor.startsWith(PREFIJO) ? conLlave(valor, k) : null;
+}
+function conLlave(valor: string, k: Buffer): Buffer | null {
   try {
     const [iv, tag, datos] = valor.slice(PREFIJO.length).split(':');
     const d = createDecipheriv('aes-256-gcm', k, Buffer.from(iv, 'base64'));
     d.setAuthTag(Buffer.from(tag, 'base64'));
-    return Buffer.concat([d.update(Buffer.from(datos, 'base64')), d.final()]).toString('utf8');
+    return Buffer.concat([d.update(Buffer.from(datos, 'base64')), d.final()]);
   } catch {
     return null;
   }
