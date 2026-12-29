@@ -413,6 +413,19 @@ export async function correrLlena(o: { url: string; contenedor: string; caidas?:
       sinProtocolo: { estado: viejo.x.status, yaHabianEntrado: viejo.x.entraron, de: viejo.x.c.eventos.length, lectura: viejo.lectura },
       alHaberLugar: anotar('memoria, al haber lugar', await revisar(db, [uno.x.c, viejo.x.c], new Map([...uno.x.t.desenlaces, ...confirmados]), `(${finBitacora}`)),
     };
+    // Abrir una ficha deja un renglón en la bitácora de lecturas, que es una escritura: con la memoria llena del todo
+    // no se puede anotar y la ficha no se entrega (503). Lo que no lleva fichas se sigue leyendo, /api/salud lo dice,
+    // y al haber lugar se entrega otra vez sin reiniciar nada.
+    const unaFicha = await db.srandmember('pacientes'), abrir = async () => (await directo('GET', `/pacientes/${unaFicha}`)).status, salud = async () => (await directo('GET', '/salud')).datos?.lecturas?.ok;
+    const fichaAntes = await abrir();
+    await db.config('SET', 'maxmemory', '1');
+    let fichaLlena: number, totalesLlena: number, saludLlena: unknown;
+    try { fichaLlena = await abrir(); totalesLlena = (await directo('GET', '/estadisticas')).status; saludLlena = await salud(); } finally { await db.config('SET', 'maxmemory', tope); }
+    const fichaDespues = await abrir(), saludDespues = await salud();
+    informe.fichaConMemoriaLlena = { antes: fichaAntes, llena: fichaLlena, totalesLlena, saludLlena, alHaberLugar: fichaDespues, saludAlHaberLugar: saludDespues };
+    if (fichaAntes !== 200 || fichaDespues !== 200 || saludDespues !== true) problemas.push(`memoria: la ficha no se abre con lugar (${fichaAntes}, ${fichaDespues}, salud ${saludDespues})`);
+    if (fichaLlena !== 503 || saludLlena !== false) problemas.push(`memoria: llena, abrir una ficha contestó ${fichaLlena} y /api/salud lecturas.ok=${saludLlena}; se esperaba 503 y false`);
+    if (totalesLlena !== 200) problemas.push(`memoria: llena no dejó leer los totales (${totalesLlena})`);
     avisar('memoria llena, lista');
 
     informe.respaldo = await probarRespaldo();

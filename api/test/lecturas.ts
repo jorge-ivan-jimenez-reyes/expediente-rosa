@@ -5,7 +5,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { comoRol } from './ayuda';
 
-const { default: raiz, api, valkey, SIN_LECTURA, MAX_IDS_LECTURA, comandoLectura } = await import('../src/index');
+const { default: raiz, api, valkey, SIN_LECTURA, MAX_IDS_LECTURA, comandoLectura, diasLecturas } = await import('../src/index');
 const coord = comoRol(raiz, valkey, 'coordinacion', 'Coordinación Ficticia');
 const enfermera = comoRol(raiz, valkey, 'enfermeria', 'Enfermera Ficticia');
 const medico = comoRol(raiz, valkey, 'medico', 'Médica Ficticia');
@@ -59,7 +59,8 @@ describe('bitácora de lecturas', () => {
   });
   afterAll(async () => { await valkey.del('lecturas'); }); // lo demás lo borra quien lo carga
 
-  const firmas = (rutas: { method: string; path: string }[]) => [...new Set(rutas.filter((r) => r.method !== 'ALL').map((r) => `${r.method} ${r.path}`))];
+  // Un `use()` queda registrado como ALL con comodín y no es una ruta. Un `all('/algo')` sí lo es, y cuenta como las demás.
+  const firmas = (rutas: { method: string; path: string }[]) => [...new Set(rutas.filter((r) => r.method !== 'ALL' || !r.path.includes('*')).map((r) => `${r.method} ${r.path}`))];
   const conLee = firmas(api.routes.filter((r) => (r.handler as { lectura?: boolean }).lectura));
 
   describe('ninguna ruta entrega fichas sin dejar renglón', () => {
@@ -98,7 +99,7 @@ describe('bitácora de lecturas', () => {
       'GET /api/duplicados': { como: coord, ruta: () => '/api/duplicados', renglon: (d) => { expect(d.pares).toHaveLength(1); return { n: '2', pacientes: expect.stringContaining(gemela.id) }; } },
       'GET /api/seguimiento': { como: medico, ruta: () => '/api/seguimiento', renglon: () => ({ n: '1', pacienteId: ana.id }) },
       'GET /api/seguimiento/incompletos': { como: medico, ruta: () => '/api/seguimiento/incompletos?comunidad=Lecturas', renglon: (d) => ({ n: String(new Set(d.map((f: any) => f.paciente.id)).size), comunidad: 'lecturas' }) },
-      'GET /api/jornada/:comunidad/en-vivo': { como: enfermera, ruta: () => '/api/jornada/Lecturas/en-vivo', renglon: () => ({ enVivo: '1', comunidad: 'lecturas', rol: 'enfermeria' }) },
+      'GET /api/jornada/:comunidad/en-vivo': { como: enfermera, ruta: () => '/api/jornada/Lecturas/en-vivo', renglon: () => ({ enVivo: '1', comunidad: 'lecturas', rol: 'enfermeria' }) }, // al primer aviso, no al abrir
       'GET /api/buscar': { como: enfermera, ruta: () => '/api/buscar?nombre=Anastasia&apellidoPaterno=Robledo&apellidoMaterno=Dimas', renglon: (d) => { expect(d.resultados.map((x: any) => x.paciente.id)).toContain(ana.id); return d.resultados.length === 1 ? { n: '1', pacienteId: ana.id } : { n: String(d.resultados.length), pacientes: expect.stringContaining(ana.id) }; } },
       'GET /api/conflictos': { como: coord, ruta: () => '/api/conflictos', renglon: (d) => { expect(d).toHaveLength(1); return { n: '2', pacientes: expect.stringContaining(bea.id) }; } },
       'GET /api/bitacora': { como: coord, ruta: () => `/api/bitacora?pacienteId=${ana.id}`, renglon: (d) => { expect(d.length).toBeGreaterThan(0); return { n: '1', pacienteId: ana.id }; } },
@@ -119,7 +120,13 @@ describe('bitácora de lecturas', () => {
       if (firma.endsWith('/en-vivo')) {
         const ctrl = new AbortController(), r = await como.request(ruta(), { signal: ctrl.signal });
         expect(r.status).toBe(200);
-        await r.body!.getReader().read();
+        const lector = r.body!.getReader(), texto = new TextDecoder();
+        let recibido = texto.decode((await lector.read()).value);
+        // Abrir el tablero trae conteos: todavía no hay renglón. Llega con el primer aviso, y los demás ya no escriben.
+        expect(recibido).toContain('event: estado');
+        expect(await valkey.xlen('lecturas')).toBe(antes);
+        await sync(est(estudio(ana.id, { tipo: 'ultrasonido' })), est(estudio(bea.id, { tipo: 'ultrasonido' })));
+        while ((recibido.match(/event: estudio\n/g) ?? []).length < 2) recibido += texto.decode((await lector.read()).value);
         ctrl.abort();
       } else {
         const r = await como.request(ruta(), init);
@@ -131,7 +138,7 @@ describe('bitácora de lecturas', () => {
       expect(nuevos[0]).toMatchObject({ ruta: firma.replace(' /api', ' '), login: expect.any(String), autor: expect.any(String), rol: expect.any(String), ...renglon(cuerpo) });
       // La bitácora de cambios no se toca, salvo en las dos rutas que ya anotaban ahí antes.
       const yaAnotaban = ['GET /api/pacientes/:id/consentimientos', 'POST /api/asistente'].includes(firma);
-      expect(await valkey.xlen('eventos') - eventos).toBe(yaAnotaban ? 1 : 0);
+      expect(await valkey.xlen('eventos') - eventos).toBe(firma.endsWith('/en-vivo') ? 2 : yaAnotaban ? 1 : 0); // en vivo: los dos estudios que mandó la prueba
     });
   });
 
@@ -155,27 +162,87 @@ describe('bitácora de lecturas', () => {
     });
 
     it('lo que no entregó fichas no deja renglón: 404, 403, 400 y listas vacías', async () => {
-      for (const [como, ruta] of [[medico, `/api/pacientes/${randomUUID()}`], [enfermera, '/api/bitacora'], [enfermera, '/api/pacientes'], [enfermera, '/api/pacientes?comunidad=Nadie'], [enfermera, '/api/buscar?nombre=Xochitl&apellidoPaterno=Wwww']] as const) {
+      for (const [como, ruta] of [[medico, `/api/pacientes/${randomUUID()}`], [enfermera, '/api/bitacora'], [enfermera, '/api/pacientes'], [enfermera, '/api/pacientes?comunidad=Nadie']] as const) {
         const { nuevos } = await alPedir(como, ruta);
         expect(nuevos, ruta).toEqual([]);
       }
     });
 
-    it('un 304 también cuenta: el teléfono volvió a pedir la comunidad', async () => {
-      const primera = await enfermera.request('/api/pacientes?comunidad=Lecturas');
-      const { r, nuevos } = await alPedir(enfermera, '/api/pacientes?comunidad=Lecturas', { headers: { 'if-none-match': primera.headers.get('etag')! } });
-      expect(r.status).toBe(304);
-      expect(nuevos).toMatchObject([{ ruta: 'GET /pacientes', n: '4' }]);
+    it('una búsqueda deja renglón solo si enseñó fichas', async () => {
+      // Por bloques no sale nadie. Con valkey-search salen las más cercanas aunque no se parezcan, y eso sí es haberlas visto.
+      const { cuerpo, nuevos } = await alPedir(enfermera, '/api/buscar?nombre=Xochitl&apellidoPaterno=Wwww');
+      const ids = cuerpo.resultados.map((x: any) => x.paciente.id) as string[];
+      if (cuerpo.motor === 'bloques') expect(ids).toEqual([]);
+      if (!ids.length) expect(nuevos).toEqual([]);
+      else {
+        expect(nuevos).toMatchObject([{ ruta: 'GET /buscar', n: String(ids.length) }]);
+        expect((nuevos[0]!.pacienteId ?? nuevos[0]!.pacientes)!.split(',').sort()).toEqual(ids.slice().sort());
+      }
     });
 
-    it('si el renglón no se puede escribir, la ficha no se entrega', async () => {
-      const real = valkey.call.bind(valkey);
-      const falla = vi.spyOn(valkey, 'call').mockImplementation(((cmd: string, ...args: unknown[]) => (cmd === 'xadd' && args[0] === 'lecturas' ? Promise.reject(new Error('sin disco')) : real(cmd, ...(args as string[])))) as never);
-      const silencio = vi.spyOn(console, 'error').mockImplementation(() => {});
-      const r = await medico.request(`/api/pacientes/${ana.id}`);
-      falla.mockRestore(); silencio.mockRestore();
-      expect(r.status).toBe(500);
-      expect(await r.text()).not.toContain('Anastasia');
+    it('abrir o reconectar el tablero en vivo sin que llegue un aviso no deja renglón, aunque la comunidad no exista', async () => {
+      const antes = await valkey.xlen('lecturas');
+      for (const comunidad of ['Lecturas', 'Lecturas', 'Texto%20libre%20de%20la%20URL']) {
+        const ctrl = new AbortController(), r = await enfermera.request(`/api/jornada/${comunidad}/en-vivo`, { signal: ctrl.signal });
+        expect(new TextDecoder().decode((await r.body!.getReader().read()).value)).toContain('event: estado');
+        ctrl.abort();
+      }
+      expect(await valkey.xlen('lecturas')).toBe(antes);
+    });
+
+    it('lo viejo se recorta en la misma escritura, a los LECTURAS_DIAS (365 si no se dice)', async () => {
+      const cuenta = { nombre: 'x', login: 'x', rol: 'medico' as const }, hace = (dias: number) => `${Date.now() - dias * 86_400_000}-0`;
+      expect(diasLecturas()).toBe(365);
+      const [, , minid, aprox, desde] = comandoLectura('GET /x', cuenta, { pacientes: ['a'] }, 1_000_000_000_000);
+      expect([minid, aprox, desde]).toEqual(['MINID', '~', 1_000_000_000_000 - 365 * 86_400_000]);
+      process.env.LECTURAS_DIAS = '30';
+      try {
+        expect(diasLecturas()).toBe(30);
+        await valkey.del('lecturas');
+        // El recorte es aproximado: suelta bloques enteros. Con 500 renglones vencidos se van casi todos.
+        for (let i = 0; i < 500; i++) await valkey.xadd('lecturas', `${Date.now() - 40 * 86_400_000 + i}-0`, 'ruta', 'vieja');
+        await valkey.xadd('lecturas', hace(10), 'ruta', 'reciente');
+        await medico.request(`/api/pacientes/${ana.id}`);
+        const quedan = await renglones();
+        expect(quedan.filter((f) => f.ruta === 'vieja').length).toBeLessThan(200);
+        expect(quedan.slice(-2).map((f) => f.ruta)).toEqual(['reciente', 'GET /pacientes/:id']);
+      } finally { delete process.env.LECTURAS_DIAS; await valkey.del('lecturas'); }
+      for (const mala of ['0', '-3', 'abc', '1.5']) { process.env.LECTURAS_DIAS = mala; expect(diasLecturas(), mala).toBe(365); }
+      delete process.env.LECTURAS_DIAS;
+    });
+
+    it('un 304 no deja renglón: no lleva fichas, y bajarlas la primera vez ya quedó anotado', async () => {
+      const primera = await alPedir(enfermera, '/api/pacientes?comunidad=Lecturas');
+      expect(primera.nuevos).toMatchObject([{ ruta: 'GET /pacientes', n: '4' }]);
+      const { r, nuevos } = await alPedir(enfermera, '/api/pacientes?comunidad=Lecturas', { headers: { 'if-none-match': primera.r.headers.get('etag')! } });
+      expect(r.status).toBe(304);
+      expect(nuevos).toEqual([]);
+    });
+
+    it('si el renglón no se puede escribir, la ficha no se entrega, /api/salud lo dice y al volver se entrega otra vez', async () => {
+      const salud = async () => ((await (await raiz.request('/api/salud')).json()) as any).lecturas;
+      expect(await salud()).toEqual({ ok: true });
+      const real = valkey.call.bind(valkey), eventos = await valkey.xlen('eventos');
+      // Lo que contesta Valkey con la memoria llena y `noeviction`.
+      const falla = vi.spyOn(valkey, 'call').mockImplementation(((cmd: string, ...args: unknown[]) => (cmd === 'xadd' && args[0] === 'lecturas' ? Promise.reject(new Error("OOM command not allowed when used memory > 'maxmemory'.")) : real(cmd, ...(args as string[])))) as never);
+      const silencio = vi.spyOn(console, 'error').mockImplementation(() => {}), aviso = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        for (const [como, ruta] of [[medico, `/api/pacientes/${ana.id}`], [enfermera, '/api/pacientes?comunidad=Lecturas'], [coord, `/api/pacientes/${ana.id}/consentimientos`]] as const) {
+          const r = await como.request(ruta), texto = await r.text();
+          expect(r.status, ruta).toBe(503);
+          expect(JSON.parse(texto)).toMatchObject({ motivo: 'lectura-sin-anotar' });
+          expect(texto).not.toMatch(/Anastasia|Robledo|LEC-ANA|trazos/);
+        }
+        expect(await valkey.xlen('eventos'), 'no queda dicho que vio las firmas si no las vio').toBe(eventos);
+        expect(silencio.mock.calls.join()).toContain('[lecturas] no se pudo anotar GET /pacientes/:id');
+        expect(await salud()).toMatchObject({ ok: false, desde: expect.stringMatching(/^20\d\d-/) });
+        // Lo que no entrega fichas sigue contestando.
+        expect((await coord.request('/api/estadisticas')).status).toBe(200);
+      } finally { falla.mockRestore(); }
+      expect((await medico.request(`/api/pacientes/${ana.id}`)).status).toBe(200);
+      expect(await salud()).toEqual({ ok: true });
+      expect(aviso.mock.calls.join()).toContain('[lecturas] ya se pueden anotar otra vez');
+      silencio.mockRestore(); aviso.mockRestore();
     });
   });
 
@@ -214,15 +281,23 @@ describe('bitácora de lecturas', () => {
       for (let i = 0; i < N; i++) await valkey.call(xadd as string, ...(args as string[]));
       const msRenglon = (performance.now() - t0) / N;
       const bytes = Number(await valkey.call('memory', 'usage', 'lecturas', 'samples', '0')) / N;
+      // El renglón más grande: una lista de MAX_IDS_LECTURA fichas.
+      const [x50, ...a50] = comandoLectura('GET /seguimiento', cuenta, { pacientes: Array.from({ length: MAX_IDS_LECTURA }, () => randomUUID()) });
+      await valkey.del('lecturas');
+      for (let i = 0; i < 200; i++) await valkey.call(x50 as string, ...(a50 as string[]));
+      const bytesLista = Number(await valkey.call('memory', 'usage', 'lecturas', 'samples', '0')) / 200;
+      await valkey.del('lecturas');
+      for (let i = 0; i < N; i++) await valkey.call(xadd as string, ...(args as string[]));
 
       // La misma ficha, de punta a punta, con su renglón.
       const tiempos: number[] = [];
       for (let i = 0; i < 200; i++) { const t = performance.now(); await medico.request(`/api/pacientes/${ana.id}`); tiempos.push(performance.now() - t); }
       tiempos.sort((a, b) => a - b);
       const aof = (await valkey.config('GET', 'appendfsync') as string[])[1], enc = (await valkey.config('GET', 'appendonly') as string[])[1];
-      console.log(`[lecturas] renglón: ${msRenglon.toFixed(3)} ms y ${bytes.toFixed(0)} bytes (N=${N}); abrir una ficha con su renglón: p50 ${tiempos[100]!.toFixed(2)} ms, p95 ${tiempos[190]!.toFixed(2)} ms; appendonly=${enc} appendfsync=${aof}`);
+      console.log(`[lecturas] renglón: ${msRenglon.toFixed(3)} ms y ${bytes.toFixed(0)} bytes (N=${N}), con lista de ${MAX_IDS_LECTURA} fichas ${bytesLista.toFixed(0)} bytes; abrir una ficha con su renglón: p50 ${tiempos[100]!.toFixed(2)} ms, p95 ${tiempos[190]!.toFixed(2)} ms; appendonly=${enc} appendfsync=${aof}`);
       expect(await valkey.xlen('lecturas')).toBe(N + 200);
       expect(bytes).toBeLessThan(400);
+      expect(bytesLista).toBeLessThan(4000);
       expect(msRenglon).toBeLessThan(50); // holgado: con AOF `always` manda el disco
     });
   });

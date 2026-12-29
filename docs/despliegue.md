@@ -474,23 +474,65 @@ pnpm caidas --llena --contenedor <el de ese Valkey>
 
 ## Bitácora de lecturas
 
-Además de la bitácora de cambios hay otra que anota quién leyó fichas. Va en su propio stream de Valkey, `lecturas`, y tampoco se recorta.
+Además de la bitácora de cambios hay otra que anota quién leyó fichas. Va en su propio stream de Valkey, `lecturas`.
 
-**Qué guarda.** Un renglón por petición que entregó datos de pacientes: la ruta, el nombre y el login de la cuenta, su rol, la hora y de quién eran las fichas. Si fue una, su id; si fueron hasta 50, la lista de ids; si fueron más, solo cuántas y, cuando se pidió por comunidad, de cuál. Del tablero en vivo queda quién lo abrió y de qué comunidad. No guarda nombres, folios, resultados ni lo que se tecleó para buscar. Lleva los mismos identificadores que la bitácora de cambios, en claro como ahí: ninguno de los datos que van cifrados con `CLAVE_DATOS`.
+**Qué guarda.** Un renglón por petición que entregó datos de pacientes: la ruta, el nombre y el login de la cuenta, su rol, la hora y de quién eran las fichas. Si fue una, su id; si fueron hasta 50, la lista de ids; si fueron más, solo cuántas y, cuando se pidió por comunidad, de cuál. No guarda nombres, folios, resultados ni lo que se tecleó para buscar. Lleva los mismos identificadores que la bitácora de cambios, en claro como ahí: ninguno de los datos que van cifrados con `CLAVE_DATOS`.
 
 **Qué rutas.** Abrir una ficha, bajar una comunidad, buscar, seguimiento e incompletos, la cola de patología, duplicados, conflictos, firmas, la bitácora de cambios, el asistente cuando su respuesta nombra pacientes, y la propia bitácora de lecturas. Las que solo dan cifras o escriben están en `SIN_LECTURA` (`api/src/index.ts`) con su porqué. Una ruta nueva que no lleve `lee()` ni esté en esa lista hace fallar las pruebas (`api/test/lecturas.ts`).
 
-**Si no se puede anotar, no se entrega.** El renglón se escribe antes de contestar. Una petición que no entregó fichas (404, 403, lista vacía) no deja renglón.
+**Qué no cuenta como lectura.** Lo que no entregó fichas: un 404, un 403, una lista vacía, y un 304, porque el teléfono ya tenía esas fichas y bajarlas quedó anotado la primera vez. Abrir o reconectar el tablero en vivo tampoco: trae conteos. El renglón del tablero se escribe con el primer aviso que le llega a esa conexión, que es el primero que trae el folio de una paciente, y es uno por conexión.
 
 **Quién la ve.** Solo coordinación, igual que la de cambios, y consultarla también queda anotado:
 
 ```bash
 GET /api/bitacora/lecturas?pacienteId=<id>&limite=50   # quién abrió la ficha de una paciente
 GET /api/bitacora/lecturas?login=<cuenta>              # qué leyó una cuenta
+GET /api/bitacora/lecturas?limite=500&antes=<id>       # la página anterior: <id> es el del último renglón recibido
 ```
 
 Una descarga de más de 50 fichas no nombra a cada paciente: para saber quién se llevó la ficha de alguien hay que mirar también las descargas de su comunidad. El panel todavía no tiene pantalla para esto.
 
-**Cuánto cuesta.** Medido el 29-dic-2026 en una laptop, con Valkey 8.1 y el AOF en `always`, una sola corrida de `pnpm test reto1`: cada renglón tarda de 3.5 a 4 ms en escribirse, casi todo el `fsync`, y ocupa 134 bytes; abrir una ficha con su renglón quedó en 9 ms de p50 y 12 ms de p95. No es la máquina de AWS: con un disco más lento el renglón tarda lo que tarde su `fsync`. Un millón de lecturas son unos 134 MB de memoria: cuenta con eso al dimensionar, porque esta bitácora crece con el uso aunque no entren pacientes.
+### Si no se puede anotar, no se entrega
+
+El renglón se escribe antes de contestar. Si Valkey rechaza esa escritura, la ruta contesta 503 con `"motivo": "lectura-sin-anotar"` y no manda la ficha. Es a propósito: una lectura sin rastro es justo lo que esta bitácora existe para evitar.
+
+La consecuencia hay que conocerla. Valkey corre con `maxmemory` y `noeviction`, así que **con la memoria llena nadie puede abrir una ficha, bajar una comunidad ni buscar**, además de no poder capturar. Lo que no lleva fichas (totales, resumen, jornadas, entrar) sigue contestando. No se pierde nada y no hay que reiniciar: en cuanto hay memoria, se entrega otra vez.
+
+Cómo se ve:
+
+- `curl -s https://expediente.ejemplo.org/api/salud` trae `"lecturas":{"ok":false,"desde":"…"}`. En `true` todo va bien. `ok` de arriba sigue en `true` porque la API está viva: quien vigile tiene que mirar también `lecturas.ok`.
+- En la bitácora de la API, un renglón por lectura rechazada: `[lecturas] no se pudo anotar GET /pacientes/:id; no se entrega: OOM command not allowed…`, y `[lecturas] ya se pueden anotar otra vez` cuando vuelve.
+- En el teléfono y en el panel, el mensaje «No se pudo anotar esta consulta en la bitácora de lecturas, así que no se entrega».
+
+Qué hacer: subir `maxmemory` (`valkey-cli config set maxmemory 1gb` y luego en `despliegue/valkey.conf`) o bajar `LECTURAS_DIAS` y reiniciar la API. No hay alarma para esto: quien vigile el servidor tiene que mirar `used_memory` contra `maxmemory` (`valkey-cli info memory`) y actuar al pasar del 75%.
+
+El simulacro `pnpm caidas --llena --contenedor NOMBRE` lo comprueba abriendo una ficha de verdad con la memoria llena: espera 503, `lecturas.ok` en `false`, los totales en 200 y, al haber lugar, la ficha en 200.
+
+### Cuánto se guarda y cuánto ocupa
+
+Cada escritura recorta lo que ya venció, así que el stream no crece sin tope. `LECTURAS_DIAS` dice cuántos días se guardan; por omisión, 365. Va en `.env` y se aplica al reiniciar la API. El recorte es aproximado: Valkey suelta bloques enteros, así que puede quedar un poco más de lo pedido, nunca menos.
+
+**Una organización puede estar obligada a guardar más.** Las normas de expediente clínico y de protección de datos de cada país fijan plazos, a veces de varios años. Antes de guardar datos reales, pregunta cuál te aplica y pon ese número, o exporta antes de que se recorte:
+
+```bash
+# Con una sesión de coordinación, de la más nueva a la más vieja, 500 por página.
+curl -s -H "Authorization: Bearer $TOKEN" "https://expediente.ejemplo.org/api/bitacora/lecturas?limite=500" > lecturas-1.json
+# Repite con antes=<id del último renglón del archivo anterior> hasta que llegue una lista vacía.
+```
+
+El respaldo de `scripts/respaldar.sh` también la lleva completa, tal como estaba ese día. Si la exportas cada mes y guardas los archivos donde guardas los respaldos, no se pierde nada al recortar.
+
+Medido el 29-dic-2026 en una laptop, con Valkey 8.1 y el AOF en `always` (`pnpm test reto1` imprime las cifras): un renglón de una ficha tarda de 3.5 a 4 ms en escribirse, casi todo el `fsync`, y ocupa 134 bytes; uno con lista de 50 fichas ocupa 2,078. Abrir una ficha con su renglón quedó en 10 ms de p50 y 12 ms de p95. No es la máquina de AWS: con un disco más lento el renglón tarda lo que tarde su `fsync`.
+
+Lo que ocupa un año, con 365 días guardados. El uso es un supuesto: cuenta tus renglones de un día con `valkey-cli xlen lecturas` y ajusta.
+
+| Lecturas al día | Todas de una ficha | Una de cada cinco con lista de 50 |
+|---|---|---|
+| 500, una brigada chica | 24 MB | 95 MB |
+| 2,000 | 98 MB | 382 MB |
+| 5,000 | 245 MB | 954 MB |
+
+Con `maxmemory` en 512 MB y las pacientes ocupando lo suyo (unos 10.7 KB cada una), 2,000 lecturas al día con listas ya no caben un año: sube `maxmemory` o guarda menos días y exporta. Las listas pesan porque llevan los ids; la descarga de una comunidad de más de 50 fichas pesa lo mismo que una ficha.
 
 **Regresar.** Una versión anterior de la API ignora el stream `lecturas` y lee la base igual. No hay migración.
+

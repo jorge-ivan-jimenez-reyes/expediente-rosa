@@ -1224,31 +1224,55 @@ const ver = (c: { get: (k: 'cuenta') => Cuenta }, clase: Parameters<typeof vista
 // Quién, cuándo, por qué ruta y de quién eran las fichas que se llevó. Nunca lo leído ni lo que se buscó.
 // Lleva lo mismo que la bitácora de cambios (ids de ficha, login y nombre de la cuenta), y nada de lo que va cifrado.
 // Una escritura por petición: una ficha va con su id; hasta MAX_IDS_LECTURA, con la lista; más, solo cuántas.
-type Leido = { pacientes: string[]; comunidad?: string; enVivo?: true };
+type Leido = { pacientes: string[]; comunidad?: string; enVivo?: true; anotada?: boolean };
 export const MAX_IDS_LECTURA = 50;
+/**
+ * Cuántos días se guarda cada renglón. El stream se recorta solo, en la misma escritura: sin tope llenaría
+ * la memoria de Valkey (`noeviction`) y, como sin renglón no se entrega, nadie podría abrir una ficha.
+ */
+export const diasLecturas = () => { const d = Number(process.env.LECTURAS_DIAS); return Number.isInteger(d) && d >= 1 ? d : 365; };
 /** La ruta dice de quién son las fichas que entrega. Sin fichas (lista vacía) no queda renglón. */
 function leyo(c: Context<Entorno>, pacientes: Iterable<string | null | undefined>, extra: Omit<Leido, 'pacientes'> = {}) {
   c.set('lectura', { pacientes: [...new Set([...pacientes].filter((id): id is string => !!id))], ...extra });
 }
-export const comandoLectura = (ruta: string, cuenta: Pick<Cuenta, 'nombre' | 'login' | 'rol'>, { pacientes, comunidad, enVivo }: Leido): Comando => {
+export const comandoLectura = (ruta: string, cuenta: Pick<Cuenta, 'nombre' | 'login' | 'rol'>, { pacientes, comunidad, enVivo }: Leido, ahora = Date.now()): Comando => {
   const n = pacientes.length;
-  return ['xadd', K.lecturas, '*', 'ruta', ruta, 'autor', cuenta.nombre, 'login', cuenta.login, 'rol', cuenta.rol,
+  // MINID aproximado: Valkey suelta bloques enteros ya vencidos, sin recorrer el stream en cada escritura.
+  return ['xadd', K.lecturas, 'MINID', '~', ahora - diasLecturas() * 86_400_000, '*', 'ruta', ruta, 'autor', cuenta.nombre, 'login', cuenta.login, 'rol', cuenta.rol,
     ...(enVivo ? ['enVivo', 1] : ['n', n]), ...(n === 1 ? ['pacienteId', pacientes[0]!] : n > 1 && n <= MAX_IDS_LECTURA ? ['pacientes', pacientes.join(',')] : []),
     ...(comunidad ? ['comunidad', comunidad] : [])];
 };
+/** Lo que dice /api/salud: si la última lectura se pudo anotar. Mientras no, ninguna ruta con lee() entrega fichas. */
+const estadoLecturas: { ok: boolean; desde?: string } = { ok: true };
+/** Escribe el renglón. Si no se pudo, lo dice: quien llama no entrega. */
+async function anotarLectura(ruta: string, cuenta: Pick<Cuenta, 'nombre' | 'login' | 'rol'>, leido: Leido) {
+  const [xadd, ...args] = comandoLectura(ruta, cuenta, leido);
+  try {
+    await valkey.call(xadd as string, ...args);
+    if (!estadoLecturas.ok) console.warn('[lecturas] ya se pueden anotar otra vez');
+    estadoLecturas.ok = true; delete estadoLecturas.desde;
+    return true;
+  } catch (e) {
+    if (estadoLecturas.ok) { estadoLecturas.ok = false; estadoLecturas.desde = new Date().toISOString(); }
+    console.error(`[lecturas] no se pudo anotar ${ruta}; no se entrega: ${(e as Error).message}`);
+    return false;
+  }
+}
+const SIN_ANOTAR = (c: Context) => c.json({ error: 'No se pudo anotar esta consulta en la bitácora de lecturas, así que no se entrega. Avisa a quien administra el servidor.', motivo: 'lectura-sin-anotar' }, 503);
+const rutaDe = (c: Context) => `${c.req.method} ${routePath(c).replace(/^\/api/, '')}`;
 /**
- * Va en toda ruta que entrega datos de pacientes (lo comprueba test/lecturas.test.ts recorriendo app.routes).
+ * Va en toda ruta que entrega datos de pacientes (lo comprueba test/lecturas.ts recorriendo app.routes).
  * El renglón se escribe antes de contestar: si no se pudo anotar, o la ruta no dijo de quién eran, no se entrega.
+ * Un 304 no deja renglón: no lleva fichas, el teléfono ya las tenía y eso quedó anotado cuando las bajó.
  */
 const lee = () => Object.assign(createMiddleware<Entorno>(async (c, next) => {
-  const ruta = `${c.req.method} ${routePath(c).replace(/^\/api/, '')}`;
+  const ruta = rutaDe(c);
   await next();
-  if (c.res.status >= 400) return;
+  if (c.res.status >= 300) return;
   const leido = c.get('lectura');
   if (!leido) throw new Error(`[lecturas] ${ruta} entregó datos sin decir de quién eran`);
-  if (!leido.pacientes.length && !leido.enVivo) return;
-  const [xadd, ...args] = comandoLectura(ruta, c.get('cuenta'), leido);
-  await valkey.call(xadd as string, ...args);
+  if (leido.anotada || (!leido.pacientes.length && !leido.enVivo)) return;
+  if (!(await anotarLectura(ruta, c.get('cuenta'), leido))) { c.res = undefined; c.res = SIN_ANOTAR(c); }
 }), { lectura: true as const });
 /**
  * Las rutas que no llevan `lee()`, y por qué. Una ruta nueva que no esté aquí tiene que llevarlo.
@@ -1272,7 +1296,8 @@ export const SIN_LECTURA: Record<string, string> = {
 };
 
 app.get('/organizacion', (c) => c.json(publica(ORGANIZACION)));
-app.get('/salud', async (c) => c.json({ ok: true, valkey: await valkey.ping(), cifrado: cifradoActivo(), version: process.env.VERSION ?? 'desarrollo' }));
+// `lecturas.ok` en false: la bitácora de lecturas no se puede escribir (casi siempre, Valkey sin memoria) y no se están entregando fichas.
+app.get('/salud', async (c) => c.json({ ok: true, valkey: await valkey.ping(), cifrado: cifradoActivo(), lecturas: estadoLecturas, version: process.env.VERSION ?? 'desarrollo' }));
 
 const segura = () => ({ httpOnly: true, sameSite: 'Strict', secure: process.env.NODE_ENV === 'production' }) as const;
 const cookieSesion = () => ({ ...segura(), path: '/api', maxAge: DIAS_SESION * 86400 });
@@ -1424,8 +1449,10 @@ app.get('/pacientes/:id/consentimientos', solo(...COORD), lee(), async (c) => {
   if (!(await valkey.hexists(K.paciente(id), 'id'))) return c.json({ error: 'no existe' }, 404);
   const leido = await leerSinUnion(async () => { const viva = await fichaViva(id); return { viva, firmas: await leerConsentimientos(viva.id) }; });
   if (!leido) return UNIENDO();
+  // Primero la lectura y luego el aviso en la bitácora de cambios: si la lectura no se pudo anotar, no se entrega y tampoco queda dicho que las vio.
+  leyo(c, [leido.viva.id], { anotada: true });
+  if (!(await anotarLectura(rutaDe(c), c.get('cuenta'), c.get('lectura')!))) return SIN_ANOTAR(c);
   await bitacora({ tipo: 'consentimiento-consultado', ...deQuien(leido.viva, id), ...firma(c) });
-  leyo(c, [leido.viva.id]);
   return c.json(leido.firmas);
 });
 
@@ -1613,8 +1640,11 @@ app.get('/jornada/:comunidad', solo(...BRIGADA), async (c) => c.json(ver(c, 'con
 
 app.get('/jornada/:comunidad/en-vivo', solo(...BRIGADA), lee(), (c) => {
   const comunidad = c.req.param('comunidad');
-  // Cada aviso trae el id y el folio de una paciente; cuántos serán no se sabe al abrir. Queda quién abrió el tablero y de qué comunidad.
-  leyo(c, [], { comunidad: claveComunidad(comunidad), enVivo: true });
+  // Abrir el tablero, o reconectarlo, no entrega fichas: trae conteos. Los avisos sí traen el id y el folio de una paciente,
+  // así que el renglón se escribe antes del primero que se manda en esta conexión: uno por conexión, y solo si hubo avisos.
+  leyo(c, []);
+  const ruta = rutaDe(c);
+  let anotada = false;
   return streamSSE(c, async (stream) => {
     const cola: string[] = [];
     let despertar: (() => void) | null = null;
@@ -1637,6 +1667,9 @@ app.get('/jornada/:comunidad/en-vivo', solo(...BRIGADA), lee(), (c) => {
       const rol = abierto ? await rolAhora() : null;
       if (!rol) break; // cerró el tablero, o le cerraron la sesión con él abierto
       if (cola.length && abierto) { // uno por vuelta: la sesión se revisa antes de cada mensaje
+        // La comunidad sale de un aviso que alguien publicó ahí, así que existe: lo que venga en la URL de un tablero sin avisos no se anota.
+        if (!anotada && !(await anotarLectura(ruta, c.get('cuenta'), { pacientes: [], comunidad: claveComunidad(comunidad), enVivo: true }))) break; // sin renglón no se entrega
+        anotada = true;
         const aviso = JSON.parse(cola.shift()!) as { tipo: string };
         await stream.writeSSE({ event: aviso.tipo, data: JSON.stringify(vista(rol, 'aviso', aviso)) });
       }
@@ -1991,12 +2024,13 @@ app.get('/bitacora', solo(...COORD), lee(), async (c) => {
 
 // Quién leyó qué. Solo coordinación, como la bitácora de cambios; y consultarla también queda anotado.
 // De una lista de más de MAX_IDS_LECTURA fichas solo se sabe cuántas eran y, si se pidió por comunidad, de cuál.
-const Lecturas = z.object({ limite: z.coerce.number().int().min(1).max(500).default(50), pacienteId: z.string().optional(), login: z.string().optional() });
+// `antes` es el `id` del último renglón recibido: así se pagina hacia atrás, por ejemplo para exportarla antes de que se recorte.
+const Lecturas = z.object({ limite: z.coerce.number().int().min(1).max(500).default(50), pacienteId: z.string().optional(), login: z.string().optional(), antes: z.string().regex(/^\d+-\d+$/).optional() });
 app.get('/bitacora/lecturas', solo(...COORD), lee(), async (c) => {
   const q = Lecturas.safeParse(c.req.query());
   if (!q.success) return c.json({ error: q.error.issues }, 400);
-  const { limite, pacienteId, login } = q.data, out = [], vistas: string[] = [];
-  for (let fin = '+'; out.length < limite;) {
+  const { limite, pacienteId, login, antes } = q.data, out = [], vistas: string[] = [];
+  for (let fin = antes ? `(${antes}` : '+'; out.length < limite;) {
     const filas = (await valkey.xrevrange(K.lecturas, fin, '-', 'COUNT', 500)) as [string, string[]][];
     for (const [sid, plano] of filas) {
       const f = Object.fromEntries(chunk2(plano)) as Record<string, string>, pacientes = f.pacienteId ? [f.pacienteId] : f.pacientes?.split(',') ?? [];

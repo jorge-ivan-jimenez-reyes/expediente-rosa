@@ -45,6 +45,8 @@ services:
       # 1 = las firmas nuevas se guardan comprimidas. Solo después de desplegar la versión que las lee:
       # docs/despliegue.md, «Firmas comprimidas».
       FIRMAS_COMPRIMIDAS: ${FIRMAS_COMPRIMIDAS:-}
+      # Días que se guarda la bitácora de lecturas. Ver docs/despliegue.md.
+      LECTURAS_DIAS: ${LECTURAS_DIAS:-365}
       # A la API solo se llega por el proxy: el límite de intentos cuenta la IP que él anota.
       PROXY_CONFIANZA: "1"
       # Trabajadores de la API. Experimental con más de 1: ver «Capacidad» en docs/despliegue.md.
