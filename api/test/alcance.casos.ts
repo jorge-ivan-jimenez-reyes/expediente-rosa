@@ -71,7 +71,8 @@ beforeEach(async () => {
 });
 
 // Una por cada ruta que toca pacientes. `ajena`: lo que pide una cuenta de Tuxpan sobre Zozocolco.
-// - `rechaza`: la petición entera responde 403.
+// - `rechaza`: la petición entera se rechaza: 403 si pidió una comunidad ajena, o el mismo 404 que si el id no existiera.
+// El /sync de aquí es el formato de antes; el protocolo 1, que rechaza por evento, tiene sus pruebas abajo.
 // - `quita`: es una lista de varias comunidades; responde 200 sin la fila ajena (y con la propia, para que valga).
 type Caso = { como: Rol; ajena: () => [string, RequestInit?]; propia: () => [string, RequestInit?] } & ({ rechaza: true } | { quita: true });
 const de = (x: typeof propia) => ({
@@ -85,8 +86,6 @@ const CASOS: Record<string, Caso[]> = {
   'POST /api/sync': [
     { como: 'enfermeria', rechaza: true, ajena: () => ['/api/sync', lote(est(estudio(ajena.p.id)))], propia: () => ['/api/sync', lote(est(estudio(propia.p.id)))] },
     { como: 'enfermeria', rechaza: true, ajena: () => ['/api/sync', lote(alta(paciente(OTRA)))], propia: () => ['/api/sync', lote(alta(paciente('tuxpán')))] },
-    // Con el protocolo nuevo, igual.
-    { como: 'medico', rechaza: true, ajena: () => ['/api/sync', json({ protocolo: 1, dispositivo: 'tel-1', eventos: [est(estudio(ajena.p.id))] })], propia: () => ['/api/sync', json({ protocolo: 1, dispositivo: 'tel-1', eventos: [est(estudio(propia.p.id))] })] },
   ],
   'GET /api/pacientes': [{ como: 'enfermeria', rechaza: true, ajena: () => [`/api/pacientes?comunidad=${OTRA}`], propia: () => [`/api/pacientes?comunidad=${SUYA}`] }],
   'GET /api/pacientes/:id': [
@@ -149,12 +148,21 @@ describe('una cuenta de otra comunidad', () => {
       const antes = await todo(coord);
       const r = await quien(caso.como).request(...caso.ajena());
       if ('rechaza' in caso) {
-        expect(r.status).toBe(403);
-        expect(await r.json()).toMatchObject({ motivo: 'otra-comunidad' });
+        if (ALCANCE[firma]!.tipo === 'paciente' || ALCANCE[firma]!.tipo === 'estudio') {
+          // Igual, byte por byte, que pedir un id que no existe: probar ids no dice cuáles hay.
+          const [ruta, init] = caso.ajena(), nadie = randomUUID();
+          const noExiste = await quien(caso.como).request(ruta.replace(/[0-9a-f-]{36}/, nadie), init);
+          expect(r.status).toBe(404);
+          expect([noExiste.status, await noExiste.text()]).toEqual([404, await r.text()]);
+        } else {
+          expect(r.status).toBe(403);
+          expect(await r.json()).toMatchObject({ motivo: 'otra-comunidad' });
+        }
         expect(await todo(coord), 'la ficha ajena no cambió').toBe(antes);
         // La misma petición sobre una paciente de su comunidad sí pasa la revisión.
         const suya = await quien(caso.como).request(...caso.propia());
         expect(suya.status, 'con una paciente de su comunidad').not.toBe(403);
+        expect(suya.status, 'con una paciente de su comunidad').not.toBe(404);
         expect(suya.status).toBeLessThan(500);
       } else {
         expect(r.status).toBe(200);
@@ -168,13 +176,68 @@ describe('una cuenta de otra comunidad', () => {
     });
   }
 
-  it('en /sync no se guarda nada del lote: lo propio que venía junto tampoco', async () => {
+  it('en /sync con el formato de antes, que no sabe rechazar un evento, no se guarda nada del lote', async () => {
     const nueva = paciente(SUYA), r = await enfermera.request('/api/sync', lote(alta(nueva), est(estudio(ajena.p.id))));
     expect(r.status).toBe(403);
     expect((await r.json() as any).ajenas).toBe(1);
     expect((await coord.request(`/api/pacientes/${nueva.id}`)).status).toBe(404);
     // Sin el registro ajeno, el mismo lote entra.
     expect((await enfermera.request('/api/sync', lote(alta(nueva), est(estudio(nueva.id))))).status).toBe(200);
+  });
+
+  const v1 = (...eventos: object[]) => json({ protocolo: 1, dispositivo: 'tel-1', eventos });
+  it('en /sync, protocolo 1: lo propio del lote entra y lo ajeno se rechaza evento por evento, reintentable', async () => {
+    const nueva = paciente(SUYA), suyo = estudio(nueva.id), ajeno = estudio(ajena.p.id), deOtra = paciente(OTRA);
+    const eventos = [est(ajeno), alta(nueva), alta(deOtra), est(suyo), est(estudio(deOtra.id))];
+    const r = await enfermera.request('/api/sync', v1(...eventos));
+    expect(r.status).toBe(200); // la cola del teléfono no se atora
+    const { resultados } = await r.json() as any, rechazo = { estado: 'rechazado', motivo: 'otra-comunidad', reintentable: true };
+    expect(resultados).toEqual([
+      { llave: (eventos[0] as any).llave, ...rechazo }, expect.objectContaining({ llave: (eventos[1] as any).llave, estado: 'aplicado' }),
+      { llave: (eventos[2] as any).llave, ...rechazo }, expect.objectContaining({ llave: (eventos[3] as any).llave, estado: 'aplicado' }),
+      { llave: (eventos[4] as any).llave, ...rechazo },
+    ]);
+    const guardada = await (await coord.request(`/api/pacientes/${nueva.id}`)).json() as any;
+    expect(guardada.estudios.map((e: any) => e.id)).toEqual([suyo.id]);
+    expect((await coord.request(`/api/pacientes/${deOtra.id}`)).status).toBe(404);
+    expect(JSON.stringify(await (await coord.request(`/api/pacientes/${ajena.p.id}`)).json())).not.toContain(ajeno.id);
+    // Cuando coordinación le asigna la comunidad, el mismo evento, con la misma llave, entra.
+    await asignarComunidades(valkey, enfermera.login, [SUYA, OTRA]);
+    try {
+      expect((await (await enfermera.request('/api/sync', v1(eventos[0]!))).json() as any).resultados[0].estado).toBe('aplicado');
+    } finally { await asignarComunidades(valkey, enfermera.login, [SUYA]); }
+  });
+
+  it('en /sync, protocolo 1: tampoco se lleva a una ajena a su comunidad ni entra un alta con el id de una ajena', async () => {
+    const mudar = { llave: randomUUID(), tipo: 'actualizacion', actualizacion: { pacienteId: ajena.p.id, versionBase: 1, campos: { comunidad: SUYA }, autor: 'enf-1', fecha: '2026-11-22T10:00:00Z' } };
+    const r = await (await enfermera.request('/api/sync', v1(mudar, alta({ ...ajena.p, comunidad: SUYA })))).json() as any;
+    expect(r.resultados.map((x: any) => x.motivo)).toEqual(['otra-comunidad', 'otra-comunidad']);
+    expect((await (await coord.request(`/api/pacientes/${ajena.p.id}`)).json() as any).comunidad).toBe(OTRA);
+  });
+
+  it('la búsqueda no pierde a las propias cuando hay más ajenas que `k` por delante', async () => {
+    const r0 = await coord.request('/api/sync', lote(...[1, 2, 3, 4].map(() => alta(paciente(OTRA)))));
+    expect(r0.status).toBe(200);
+    const buscar = async (como: Pick<Cliente, 'request'>) => (await (await como.request(`/api/buscar?nombre=Elvira&apellidoPaterno=Montes&apellidoMaterno=Lara&comunidad=${OTRA}&k=2`)).json() as any).resultados.map((x: any) => x.paciente);
+    // Para que valga: sin límite, las dos primeras son de la otra comunidad.
+    expect((await buscar(coord)).map((p: any) => p.comunidad)).toEqual([OTRA, OTRA]);
+    expect((await buscar(enfermera)).map((p: any) => p.id)).toEqual([propia.p.id]);
+  });
+
+  it('un posible duplicado de otra comunidad: el teléfono solo sabe que existe; el par queda para coordinación', async () => {
+    const gemela = paciente(SUYA); // mismo nombre y nacimiento que la ajena y que la propia
+    for (const cuerpo of [v1(alta(gemela)), lote(alta(paciente(SUYA)))]) {
+      const r = await enfermera.request('/api/sync', cuerpo), texto = await r.text(), d = JSON.parse(texto);
+      expect(r.status).toBe(200);
+      expect(texto).not.toContain(ajena.p.id);
+      expect(d.posiblesDuplicados.map((x: any) => x.con)).toContain(propia.p.id);
+      expect(d.duplicadosFuera).toBe(1);
+    }
+    expect(JSON.stringify(await (await coord.request('/api/duplicados')).json())).toContain(ajena.p.id);
+    // A coordinación y a una cuenta sin asignación les llega como antes.
+    const completo = await (await coord.request('/api/sync', v1(alta(paciente(SUYA))))).json() as any;
+    expect(completo.posiblesDuplicados.map((x: any) => x.con)).toContain(ajena.p.id);
+    expect(completo.duplicadosFuera).toBeUndefined();
   });
 
   it('no puede llevarse a una paciente ajena a su comunidad, ni mandar una suya a otra', async () => {
@@ -221,11 +284,11 @@ describe('la asignación en la cuenta', () => {
     const ver = async () => (await e.request(`/api/pacientes/${ajena.p.id}`)).status;
     expect(await ver()).toBe(200);
     await asignarComunidades(valkey, e.login, [SUYA]);
-    expect(await ver()).toBe(403);
+    expect(await ver()).toBe(404);
     await asignarComunidades(valkey, e.login, [SUYA, OTRA]);
     expect(await ver()).toBe(200);
     await asignarComunidades(valkey, e.login, []); // ninguna
-    expect(await ver()).toBe(403);
+    expect(await ver()).toBe(404);
     await asignarComunidades(valkey, e.login, null); // sin asignación
     expect(await ver()).toBe(200);
   });
@@ -241,7 +304,23 @@ describe('la asignación en la cuenta', () => {
     const e = await cuenta('enfermeria', [SUYA]);
     await valkey.hset(`usuario:${e.login}`, 'comunidades', 'no-es-json');
     expect((await leerCuenta(valkey, e.login))!.comunidades).toEqual([]);
-    expect((await e.request(`/api/pacientes/${propia.p.id}`)).status).toBe(403);
+    expect((await e.request(`/api/pacientes/${propia.p.id}`)).status).toBe(404);
+  });
+
+  it('asignar y quitar comunidades queda en la bitácora', async () => {
+    const e = await cuenta('enfermeria');
+    await asignarComunidades(valkey, e.login, [SUYA, OTRA]);
+    await asignarComunidades(valkey, e.login, null);
+    const filas = (await valkey.xrange('eventos', '-', '+')).map(([, plano]) => Object.fromEntries(plano.flatMap((_, i) => (i % 2 ? [] : [[plano[i], plano[i + 1]]]))));
+    expect(filas.filter((f) => f.cuenta === e.login)).toEqual([
+      { tipo: 'comunidades-asignadas', autor: 'consola', cuenta: e.login, comunidades: JSON.stringify([SUYA, OTRA]) },
+      { tipo: 'comunidades-asignadas', autor: 'consola', cuenta: e.login, comunidades: 'todas' },
+    ]);
+    const visibles = await (await coord.request('/api/bitacora')).json() as any[];
+    expect(visibles.filter((f) => f.tipo === 'comunidades-asignadas' && f.cuenta === e.login)).toHaveLength(2);
+    const antes = await valkey.xlen('eventos');
+    await asignarComunidades(valkey, 'nadie', [SUYA]);
+    expect(await valkey.xlen('eventos')).toBe(antes); // una cuenta que no existe no deja rastro
   });
 
   it('una cuenta que no existe no se puede asignar', async () => {

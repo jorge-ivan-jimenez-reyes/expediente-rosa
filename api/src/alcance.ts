@@ -5,7 +5,7 @@
 // - Coordinación ve todo, tenga o no asignación.
 // - Una cuenta sin asignación (todas las de antes de este cambio) entra a todo, como antes.
 // - Se revisa en un solo lugar, `revisarAlcance`, que corre antes de cada ruta. Cada ruta declara aquí
-//   su regla; una ruta sin regla responde 403 a todos (test/alcance.test.ts recorre las rutas).
+//   su regla; una ruta sin regla responde 403 a todos (test/alcance.casos.ts recorre las rutas).
 // - Manda la comunidad de la ficha (la viva, si se unió a otra), no la del lugar de la visita.
 import type { Context, Next } from 'hono';
 import { matchedRoutes } from 'hono/route';
@@ -19,13 +19,13 @@ type Regla =
   | { tipo: 'coordinacion' }
   /** La comunidad viene en la petición y la ruta solo devuelve lo de esa. Sin ella, a una cuenta asignada no se le contesta. */
   | { tipo: 'comunidad'; en: 'ruta' | 'consulta' }
-  /** `:param` es el id de una paciente. */
-  | { tipo: 'paciente'; param: string }
+  /** `:param` es el id de una paciente. `noExiste`: lo que la ruta contesta con 404 si no existe; una ajena recibe lo mismo. */
+  | { tipo: 'paciente'; param: string; noExiste: string }
   /** `:param` es el id de un estudio. */
-  | { tipo: 'estudio'; param: string }
+  | { tipo: 'estudio'; param: string; noExiste: string }
   /** Devuelve filas de varias comunidades: se quitan las ajenas. `filas`: el campo que las trae, si no es el cuerpo entero. */
   | { tipo: 'lista'; filas?: string; comunidadDe: (fila: any) => unknown }
-  /** El lote de un teléfono: cada evento dice o toca a una paciente. */
+  /** El lote de un teléfono: cada evento dice o toca a una paciente. Se revisa evento por evento. */
   | { tipo: 'sync' };
 
 const COORD: Regla = { tipo: 'coordinacion' };
@@ -41,16 +41,16 @@ export const ALCANCE: Record<string, Regla> = {
 
   'POST /api/sync': { tipo: 'sync' },
   'GET /api/pacientes': { tipo: 'comunidad', en: 'consulta' },
-  'GET /api/pacientes/:id': { tipo: 'paciente', param: 'id' },
+  'GET /api/pacientes/:id': { tipo: 'paciente', param: 'id', noExiste: 'no existe' },
   'GET /api/seguimiento': { tipo: 'lista', comunidadDe: deSuPaciente },
   'GET /api/seguimiento/incompletos': { tipo: 'lista', comunidadDe: deSuPaciente },
-  'POST /api/seguimiento/:estudioId/atendido': { tipo: 'estudio', param: 'estudioId' },
+  'POST /api/seguimiento/:estudioId/atendido': { tipo: 'estudio', param: 'estudioId', noExiste: 'no está en seguimiento' },
   'GET /api/jornada/:comunidad': { tipo: 'comunidad', en: 'ruta' },
   'GET /api/jornada/:comunidad/en-vivo': { tipo: 'comunidad', en: 'ruta' },
   'GET /api/buscar': { tipo: 'lista', filas: 'resultados', comunidadDe: deSuPaciente },
   'GET /api/patologia': { tipo: 'lista', comunidadDe: deSuPaciente },
-  'POST /api/estudios/:id/interpretacion': { tipo: 'estudio', param: 'id' },
-  'POST /api/estudios/:id/avisado': { tipo: 'estudio', param: 'id' },
+  'POST /api/estudios/:id/interpretacion': { tipo: 'estudio', param: 'id', noExiste: 'no existe' },
+  'POST /api/estudios/:id/avisado': { tipo: 'estudio', param: 'id', noExiste: 'no existe' },
   // Conteos por comunidad, sin nombres: cada cuenta ve las jornadas de las suyas.
   'GET /api/jornadas': { tipo: 'lista', comunidadDe: (fila) => fila?.comunidad },
 
@@ -88,15 +88,30 @@ function parametro(patron: string, camino: string, param: string): string | null
   try { return decodeURIComponent(parte); } catch { return null; }
 }
 
-/** Las comunidades de un lote de /sync a las que esta cuenta no entra. Lee el cuerpo como venga: todavía no está validado. */
-async function ajenasDelLote(cuenta: Cuenta, cuerpo: any, leer: Lecturas): Promise<number> {
+/**
+ * Lo que la revisión le deja a la ruta, en `c.get('alcance')`. La decisión se toma aquí; la ruta solo la aplica
+ * donde filtrar la respuesta ya sería tarde (antes de cortar una lista, o evento por evento en /sync).
+ */
+export type Alcance = {
+  /** Si la cuenta entra a las pacientes de esa comunidad. */
+  entra(comunidad: unknown): boolean;
+  /** Si la cuenta entra a esa paciente, por id. Una que no existe no es de nadie: entra. */
+  entraAPaciente(id: string): Promise<boolean>;
+  /** En /sync: la posición de los eventos que tocan a una paciente ajena. */
+  ajenas: Set<number>;
+};
+/** Con lo que /sync rechaza un evento ajeno, en el protocolo que rechaza por evento. Reintentable: la asignación puede cambiar. */
+export const RECHAZO_AJENO = { estado: 'rechazado', motivo: 'otra-comunidad', reintentable: true } as const;
+
+/** La posición de los eventos de un lote de /sync a los que esta cuenta no entra. Lee el cuerpo como venga: todavía no está validado. */
+async function ajenasDelLote(cuenta: Cuenta, cuerpo: any, leer: Lecturas): Promise<Set<number>> {
   const eventos: any[] = Array.isArray(cuerpo?.eventos) ? cuerpo.eventos : [];
   const deAlta = new Map<string, unknown>(); // las que nacen en este mismo lote
   for (const ev of eventos) if (ev?.tipo === 'alta' && typeof ev.paciente?.id === 'string') deAlta.set(ev.paciente.id, ev.paciente.comunidad);
-  let ajenas = 0;
+  const ajenas = new Set<number>();
   const yaLeidas = new Map<string, string | null>();
   const guardada = async (id: string) => { if (!yaLeidas.has(id)) yaLeidas.set(id, await leer.comunidadDePaciente(id)); return yaLeidas.get(id)!; };
-  for (const ev of eventos) {
+  for (const [i, ev] of eventos.entries()) {
     const dato = ev?.tipo === 'alta' ? ev.paciente : ev?.[ev?.tipo];
     const id = ev?.tipo === 'alta' ? dato?.id : dato?.pacienteId;
     if (typeof id !== 'string') continue; // mal formado: la ruta lo rechaza
@@ -106,7 +121,7 @@ async function ajenasDelLote(cuenta: Cuenta, cuerpo: any, leer: Lecturas): Promi
     if (ev.tipo === 'alta') comunidades.push(dato.comunidad);
     // Cambiarla de comunidad: hay que entrar a las dos, o se la podría llevar a una propia.
     if (ev.tipo === 'actualizacion' && dato?.campos?.comunidad !== undefined) comunidades.push(dato.campos.comunidad);
-    if (comunidades.some((c) => c !== null && !entraA(cuenta, c))) ajenas++;
+    if (comunidades.some((c) => c !== null && !entraA(cuenta, c))) ajenas.add(i);
   }
   return ajenas;
 }
@@ -127,6 +142,12 @@ export function revisarAlcance(leer: Lecturas) {
     if (regla.tipo === 'sin-pacientes') return next();
     const cuenta = c.get('cuenta') as Cuenta | undefined;
     if (!cuenta) return c.json({ error: 'Necesitas entrar de nuevo.' }, 401);
+    const alcance: Alcance = {
+      entra: (comunidad) => entraA(cuenta, comunidad),
+      entraAPaciente: async (id) => { if (sinLimite(cuenta)) return true; const comunidad = await leer.comunidadDePaciente(id); return comunidad === null || entraA(cuenta, comunidad); },
+      ajenas: new Set(),
+    };
+    c.set('alcance', alcance);
     if (regla.tipo === 'coordinacion') return cuenta.rol === 'coordinacion' ? next() : c.json(NO, 403);
     if (sinLimite(cuenta)) return next();
 
@@ -139,14 +160,19 @@ export function revisarAlcance(leer: Lecturas) {
       if (id === null) return c.json(NO, 403);
       const pacienteId = regla.tipo === 'paciente' ? id : await leer.pacienteDeEstudio(id);
       const comunidad = pacienteId === null ? null : await leer.comunidadDePaciente(pacienteId);
-      // Lo que no existe sigue de largo: la ruta contesta su 404 sin haber enseñado nada.
-      return comunidad === null || entraA(cuenta, comunidad) ? next() : c.json(OTRA, 403);
+      // Lo que no existe sigue de largo: la ruta contesta su 404 sin haber enseñado nada. Una ajena recibe ese
+      // mismo 404: con otra respuesta, probar ids diría cuáles existen.
+      return comunidad === null || entraA(cuenta, comunidad) ? next() : c.json({ error: regla.noExiste }, 404);
     }
     if (regla.tipo === 'sync') {
-      // Entero o nada: rechazar solo un evento haría que el teléfono lo diera por perdido. Con 403 conserva
-      // su cola y sube todo cuando coordinación le asigne la comunidad que falta.
-      const ajenas = await ajenasDelLote(cuenta, await c.req.json().catch(() => null), leer);
-      return ajenas ? c.json({ ...OTRA, error: `El envío trae ${ajenas} registro(s) de pacientes de una comunidad que tu cuenta no tiene asignada. No se guardó nada: pídele a coordinación que te la asigne y vuelve a sincronizar.`, ajenas }, 403) : next();
+      // Con el protocolo que contesta evento por evento, la ruta rechaza solo los ajenos (RECHAZO_AJENO) y lo
+      // propio del mismo lote entra: un 403 al lote entero dejaba atorada la cola del teléfono.
+      // El formato de antes solo sabe contar aplicados y repetidos: ahí no hay cómo decir «este no», y callarlo
+      // haría que el teléfono lo diera por guardado. Ese sí se rechaza entero.
+      const cuerpo: any = await c.req.json().catch(() => null);
+      alcance.ajenas = await ajenasDelLote(cuenta, cuerpo, leer);
+      if (alcance.ajenas.size && cuerpo?.protocolo === undefined) return c.json({ ...OTRA, error: `El envío trae ${alcance.ajenas.size} registro(s) de pacientes de una comunidad que tu cuenta no tiene asignada. No se guardó nada: pídele a coordinación que te la asigne y vuelve a sincronizar.`, ajenas: alcance.ajenas.size }, 403);
+      return next();
     }
 
     // Lista: la ruta la arma completa y aquí se quitan las filas ajenas. Una fila sin comunidad no pasa.

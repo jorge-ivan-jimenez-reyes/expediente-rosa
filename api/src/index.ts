@@ -30,6 +30,7 @@ import { armar, revisar, usarModelo, type Fuente, type BitacoraA } from './asist
 import { alConfirmarPrincipal, esTrabajador, procesosDe, repartir } from './procesos';
 import { bitacoraDe, historiaArchivada, indexarBitacora, renglonesDe } from './archivado';
 import { revisarAlcance } from './alcance';
+import { RECHAZO_AJENO, revisarAlcance, type Alcance } from './alcance';
 import { entrar, salir, cuentaDeToken, leerCuenta, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
 
 // Antes de abrir la conexión: con una configuración insegura el proceso no llega a escuchar.
@@ -1142,7 +1143,7 @@ async function leerEpoca(): Promise<string> {
 
 // --- Rutas ------------------------------------------------------------------
 // Sin CORS: el panel se sirve desde esta misma API y la app de iPhone no lo necesita.
-type Entorno = { Bindings: Partial<HttpBindings>; Variables: { cuenta: Cuenta; token: string; lectura?: Leido } };
+type Entorno = { Bindings: Partial<HttpBindings>; Variables: { cuenta: Cuenta; token: string; alcance: Alcance; lectura?: Leido } };
 const app = new Hono<Entorno>().basePath('/api');
 
 // Todo /api pide sesión, salvo estas. Una ruta nueva queda cerrada por omisión
@@ -1421,10 +1422,22 @@ async function aplicarV1(crudo: unknown, base: Omit<Origen, 'llave'>, rol: Rol, 
   }
 }
 
+/**
+ * Los posibles duplicados que el teléfono puede ver. De una ficha de otra comunidad no se le entrega ni el id ni
+ * por qué se parece: solo cuántas hay (`duplicadosFuera`), para que avise a coordinación. El par queda igual en
+ * la cola de duplicados, que es de coordinación.
+ */
+async function duplicadosVisibles(alcance: Alcance, parecidas: Parecida[]) {
+  const posiblesDuplicados: Parecida[] = [];
+  for (const p of parecidas) if (await alcance.entraAPaciente(p.con)) posiblesDuplicados.push(p);
+  const fuera = parecidas.length - posiblesDuplicados.length;
+  return { posiblesDuplicados, ...(fuera ? { duplicadosFuera: fuera } : {}) };
+}
+
 app.post('/sync', solo(...BRIGADA), async (c) => {
   const cuerpo = await c.req.json();
   // El autor de cada evento es el que capturó (sin señal, en el teléfono); quien lo subió sale de la cuenta.
-  const { login: sincronizo, rol } = c.get('cuenta');
+  const { login: sincronizo, rol } = c.get('cuenta'), alcance = c.get('alcance');
   const posiblesDuplicados: Parecida[] = [];
   if (cuerpo?.protocolo !== undefined) {
     if (cuerpo.protocolo !== PROTOCOLO) return c.json({ error: 'Actualiza la app para poder sincronizar.', minimo: PROTOCOLO, maximo: PROTOCOLO }, 426);
@@ -1434,8 +1447,11 @@ app.post('/sync', solo(...BRIGADA), async (c) => {
     // Se restauró un respaldo: el teléfono tiene que mandar primero lo que esta base perdió. Una corrección hecha
     // encima de otra que ya no está quedaría en conflicto sin que nadie se hubiera contradicho.
     if (lote.data.epoca && lote.data.epoca !== epoca) return c.json({ error: 'El servidor se restauró de un respaldo.', epoca }, 409);
-    for (const ev of eventos) resultados.push(await aplicarV1(ev, { dispositivo, sincronizo }, rol, posiblesDuplicados));
-    return c.json({ protocolo: PROTOCOLO, epoca, resultados, posiblesDuplicados });
+    // Lo de una paciente de otra comunidad no se guarda: se rechaza ese evento y lo demás del lote entra.
+    for (const [i, ev] of eventos.entries()) resultados.push(alcance.ajenas.has(i)
+      ? { llave: typeof (ev as { llave?: unknown } | null)?.llave === 'string' ? (ev as { llave: string }).llave : null, ...RECHAZO_AJENO }
+      : await aplicarV1(ev, { dispositivo, sincronizo }, rol, posiblesDuplicados));
+    return c.json({ protocolo: PROTOCOLO, epoca, resultados, ...await duplicadosVisibles(alcance, posiblesDuplicados) });
   }
   const body = Sync.safeParse(cuerpo);
   if (!body.success) return c.json({ error: body.error.issues }, 400);
@@ -1447,7 +1463,7 @@ app.post('/sync', solo(...BRIGADA), async (c) => {
     if (marca.conflictoId) conflictos.push({ pacienteId: ev.tipo === 'alta' ? ev.paciente.id : pacienteDe(ev)!, campos: (marca.campos ?? []).map((k) => (k === 'idExterno' ? 'idEira' : k)) });
     if (estado === 'aplicado') aplicados++; else repetidos++;
   }
-  return c.json({ aplicados, repetidos, posiblesDuplicados, conflictos });
+  return c.json({ aplicados, repetidos, ...await duplicadosVisibles(alcance, posiblesDuplicados), conflictos });
 });
 
 // Antes de salir a la jornada: el teléfono baja las pacientes de esa comunidad
@@ -1735,6 +1751,7 @@ const Buscar = z.object({
 app.get('/buscar', solo(...BRIGADA), lee(), async (c) => {
   const q = Buscar.safeParse(c.req.query());
   if (!q.success) return c.json({ error: q.error.issues }, 400);
+  const { entra } = c.get('alcance'); // antes de cortar a k: si no, las ajenas le quitan el lugar a las propias
   const { k, ...resto } = q.data, datos = conEdadFechada(resto, hoy()); // la edad que se busca es la de hoy
   let m: 'valkey-search' | 'bloques' = await motorParaBuscar();
   const distancias = new Map<string, number>();
@@ -1750,7 +1767,7 @@ app.get('/buscar', solo(...BRIGADA), lee(), async (c) => {
   const orden = puntajes.sort((a, b) => b.puntaje - a.puntaje), mejores: { ficha: TPaciente; puntaje: number; razones: string[] }[] = [];
   while (orden.length && !(mejores.length >= k && mejores[k - 1]!.puntaje >= orden[0]!.puntaje)) {
     const lote = orden.splice(0, k), fichas = (await leerHashes(lote.map(({ id }) => K.paciente(id)))).map(abrirPaciente);
-    for (const [i, ficha] of fichas.entries()) if (ficha && ficha.id === lote[i]!.id && !(ficha as ReturnType<typeof fichaDe>).fusionadaEn) mejores.push({ ficha, ...comparar(datos, ficha as DatosPaciente) });
+    for (const [i, ficha] of fichas.entries()) if (ficha && ficha.id === lote[i]!.id && !(ficha as ReturnType<typeof fichaDe>).fusionadaEn && entra(ficha.comunidad)) mejores.push({ ficha, ...comparar(datos, ficha as DatosPaciente) });
     mejores.sort((a, b) => b.puntaje - a.puntaje);
   }
   leyo(c, mejores.slice(0, k).map(({ ficha }) => ficha.id)); // quiénes salieron; lo que se tecleó para buscar no se guarda

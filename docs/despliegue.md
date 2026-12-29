@@ -242,15 +242,23 @@ docker compose -f compose.prod.yml exec api node dist/usuario.js comunidades <lo
 docker compose -f compose.prod.yml exec api node dist/usuario.js lista                          # dice quién tiene cuáles
 ```
 
-- Una cuenta con comunidades asignadas solo lee y cambia a las pacientes cuya ficha dice una de ellas. Lo demás responde 403 con `motivo: "otra-comunidad"`, y en las listas (seguimiento, patología, búsqueda, jornadas) no aparece. Los nombres se comparan sin mayúsculas ni acentos.
+- Una cuenta con comunidades asignadas solo lee y cambia a las pacientes cuya ficha dice una de ellas. Los nombres se comparan sin mayúsculas ni acentos.
 - Coordinación ve todo, tenga o no asignación.
 - **Una cuenta sin asignación entra a todas las comunidades.** Así quedan las cuentas que ya existían y las recién creadas, para que actualizar no deje a nadie fuera. Antes de guardar datos reales, asígnale las suyas a cada cuenta que no sea de coordinación: `lista` marca las que siguen «sin asignación».
-- Aplica en la siguiente petición, sin volver a entrar. Cambiar la contraseña con `alta` conserva la asignación; `baja` la borra con la cuenta.
-- Manda la comunidad de la ficha, no el lugar de la visita. Si en una jornada se atiende a alguien de una comunidad que la cuenta no tiene, `/api/sync` rechaza el envío entero con 403 y no guarda nada; el teléfono conserva lo capturado y lo sube cuando coordinación le asigne esa comunidad.
-- La búsqueda solo enseña pacientes de las comunidades asignadas. Si la persona ya tenía ficha en otra, el alta nueva queda como posible duplicado para coordinación.
+- Aplica en la siguiente petición, sin volver a entrar. Cambiar la contraseña con `alta` conserva la asignación; `baja` la borra con la cuenta. Cada asignación queda en la bitácora (`comunidades-asignadas`, con la cuenta y la lista).
+- Manda la comunidad de la ficha, no el lugar de la visita.
+
+Qué recibe una cuenta cuando pide algo de otra comunidad:
+
+- Por id (una paciente o un estudio): el mismo 404 que si no existiera, para que probar ids no diga cuáles hay.
+- Una comunidad entera (`/api/pacientes?comunidad=`, el tablero de una jornada): 403 con `motivo: "otra-comunidad"`.
+- En las listas (seguimiento, patología, búsqueda, jornadas) no aparece. La búsqueda descarta las ajenas antes de quedarse con las mejores, así que no le quitan el lugar a las propias.
+- En `/api/sync` (protocolo 1) se rechaza solo ese registro, con `motivo: "otra-comunidad"` y `reintentable: true`; lo demás del envío se guarda. El registro se queda en la cola del teléfono, que lo vuelve a mandar en cada sincronización, y entra cuando coordinación le asigne esa comunidad a la cuenta. Mientras tanto la app lo enseña como un registro que no se pudo mandar. Los registros que dependen de un alta rechazada así esperan con ella.
+- En `/api/sync` con el formato de antes (sin `protocolo`), que no sabe rechazar un registro, se rechaza el envío entero con 403 y no se guarda nada.
+- Si un alta se parece a una ficha de otra comunidad, el teléfono no recibe ni el id ni en qué se parece: solo `duplicadosFuera`, cuántas hay. El par queda en la cola de duplicados de coordinación. El compromiso: quien captura no puede abrir la ficha que ya existía, así que se registra otra vez y coordinación las une después.
 - Volver a una versión anterior de la API no rompe nada, pero esa versión ignora la asignación: todas las cuentas vuelven a ver todo.
 
-Qué regla sigue cada ruta está en `api/src/alcance.ts`. Una ruta nueva sin regla responde 403 y hace fallar `api/test/alcance.test.ts`.
+Qué regla sigue cada ruta está en `api/src/alcance.ts`. Una ruta nueva sin regla responde 403 y hace fallar `api/test/alcance.casos.ts`.
 
 ## Respaldos
 

@@ -102,10 +102,11 @@ export async function darDeBaja(valkey: Valkey, login: string) {
  * A qué comunidades entra la cuenta. `null` quita la asignación (vuelve a entrar a todas); una lista
  * vacía la deja sin ninguna. Aplica en la siguiente petición, sin cerrar sesiones. false si no existe.
  */
-export async function asignarComunidades(valkey: Valkey, login: string, comunidades: string[] | null): Promise<boolean> {
-  const script = "if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end if ARGV[1] == '' then redis.call('HDEL', KEYS[1], 'comunidades') else redis.call('HSET', KEYS[1], 'comunidades', ARGV[1]) end return 1";
+export async function asignarComunidades(valkey: Valkey, login: string, comunidades: string[] | null, autor = 'consola'): Promise<boolean> {
+  // Queda en la bitácora, en la misma unidad: quién ve a quién es un cambio de permisos.
+  const script = "if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end redis.call('XADD', KEYS[2], '*', 'tipo', 'comunidades-asignadas', 'autor', ARGV[2], 'cuenta', ARGV[3], 'comunidades', ARGV[1] == '' and 'todas' or ARGV[1]) if ARGV[1] == '' then redis.call('HDEL', KEYS[1], 'comunidades') else redis.call('HSET', KEYS[1], 'comunidades', ARGV[1]) end return 1";
   const limpias = comunidades && [...new Set(comunidades.map((c) => c.trim().replace(/\s+/g, ' ')).filter(Boolean))];
-  return await valkey.eval(script, 1, K.usuario(normalizarLogin(login)), limpias ? JSON.stringify(limpias) : '') === 1;
+  return await valkey.eval(script, 2, K.usuario(normalizarLogin(login)), 'eventos', limpias ? JSON.stringify(limpias) : '', autor, normalizarLogin(login)) === 1;
 }
 /** Lo guardado en la cuenta. Si está pero no se puede leer, ninguna: nunca «todas» por un dato roto. */
 function comunidadesDe(guardado: string | undefined): { comunidades?: string[] } {
