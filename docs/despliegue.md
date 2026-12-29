@@ -285,15 +285,15 @@ El CI corre los tres en cada PR.
 
 ## Vigilancia
 
-`scripts/vigilar.sh` revisa el servidor y solo habla si algo anda mal: una línea por problema y termina en error. Si todo está bien no imprime nada.
+`scripts/vigilar.sh` revisa el servidor y solo habla si algo anda mal: una línea por problema y termina en error. Si todo está bien no imprime nada y termina en 0. Lo que no pudo revisar lo cuenta como problema.
 
 | Revisa | Avisa cuando |
 |---|---|
-| `/api/salud` | no responde `ok` |
-| Memoria de Valkey | pasa de 75 % de `maxmemory`. Al llegar al tope, Valkey rechaza las escrituras |
+| `/api/salud` | no responde `ok` con Valkey contestando |
+| Memoria de Valkey | pasa de 75 % de `maxmemory`, o Valkey quedó sin tope. Al llegar al tope, Valkey rechaza las escrituras. El porcentaje se cambia con `VIGILAR_MEMORIA_PCT` |
 | Disco de `DIR_DATOS` (por omisión, `/var/lib/docker`) | queda menos de 15 % libre |
 | `SLOWLOG` de Valkey | hubo comandos de más de 50 ms desde la revisión anterior. Dice cuántos y el nombre del más lento, nunca sus argumentos |
-| Último respaldo en `RESPALDO_DIR` | tiene más de 26 horas. Solo si `RESPALDO_DIR` está en `.env` |
+| Último respaldo en `RESPALDO_DIR` (por omisión, `respaldos/`) | tiene más de 26 horas o no hay ninguno. Uno vacío no cuenta. Solo si `RESPALDO_LLAVE_PUBLICA` está en `.env` |
 
 Prográmalo cada 15 minutos. Cron manda por correo lo que el script imprime, si la máquina tiene correo:
 
@@ -307,7 +307,7 @@ Para recibirlo en otro lado, pon en `.env` un comando en `VIGILAR_AVISO_CMD`. Re
 VIGILAR_AVISO_CMD=/usr/local/bin/avisar-al-equipo
 ```
 
-Mientras un problema siga, el aviso se repite en cada corrida; los comandos lentos se avisan una sola vez. Qué entrada fue la última avisada queda en `.vigilar-slowlog`, junto al repo.
+Un problema se avisa cuando aparece. Mientras siga, el script termina en error pero no lo vuelve a decir hasta pasadas 24 horas (`VIGILAR_REPETIR_HORAS`), y cuando se arregla lo dice una vez con `resuelto:`. Los comandos lentos se avisan una sola vez. Si `VIGILAR_AVISO_CMD` falla, lo intenta de nuevo en la corrida siguiente. Lo ya avisado queda en `.vigilar/`, junto al repo; ahí mismo pone un candado para que dos corridas no se encimen.
 
 En un servidor instalado antes de que existiera este script, la cuenta `api` de Valkey todavía no puede leer `SLOWLOG` y el script lo dice. Toma el permiso al reiniciar Valkey, que deja la API sin responder unos segundos: `docker compose -f compose.prod.yml restart valkey`.
 

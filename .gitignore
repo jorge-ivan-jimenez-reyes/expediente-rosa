@@ -14,7 +14,7 @@ android/.gradle
 android/.kotlin
 android/**/build
 respaldos/
-.vigilar-slowlog
+.vigilar/
 android/local.properties
 ios/Config/Local.xcconfig
 *.p8
