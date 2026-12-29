@@ -1,0 +1,12 @@
+// La app que se entrega (TestFlight y App Store) habla con un solo servidor: API_URL_PUBLICA.
+// Viene vacía a propósito: sin ella el build de Release falla (ver «Servidor de Release» en project.yml).
+// Se pone de una de estas dos formas, sin tocar este archivo:
+//   1. En la línea de comandos:  xcodebuild … API_URL_PUBLICA=https://servidor/api
+//      (scripts/ios-testflight.sh la toma de la variable de entorno API_URL_PUBLICA).
+//   2. En ios/Config/Local.xcconfig, que git ignora:  API_URL_PUBLICA = https:/$()/servidor/api
+//      («//» abre un comentario en un xcconfig: la URL se escribe con «:/$()/»).
+API_URL_PUBLICA =
+API_URL = $(API_URL_PUBLICA)
+API_URL_DISPOSITIVO = $(API_URL_PUBLICA)
+
+#include? "Local.xcconfig"

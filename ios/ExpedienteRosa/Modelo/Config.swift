@@ -4,7 +4,7 @@ enum Config {
     /// De aquí salen los nombres del Llavero, la tarea en segundo plano y los registros.
     static let identificador = Bundle.main.bundleIdentifier ?? "expediente-rosa"
 
-    /// URL de la API, de Info.plist. Solo en Debug se puede cambiar desde la app (llave "api_url"): en la que se
+    /// URL de la API, de Info.plist, que la toma de la configuración de build (ios/Config/*.xcconfig). Solo en Debug se puede cambiar desde la app (llave "api_url"): en la que se
     /// entrega, mandaría los expedientes y la sesión a donde alguien escriba.
     static var apiURL: URL {
         #if DEBUG
@@ -15,9 +15,10 @@ enum Config {
         #else
         let llave = "API_URL_DISPOSITIVO"   // un iPhone/iPad real no: usa el servidor publicado
         #endif
-        let s = Bundle.main.object(forInfoDictionaryKey: llave) as? String
-            ?? Bundle.main.object(forInfoDictionaryKey: "API_URL") as? String ?? "http://localhost:8787/api"
-        return URL(string: s)!
+        let s = (Bundle.main.object(forInfoDictionaryKey: llave) as? String)?.nilSiVacio
+            ?? (Bundle.main.object(forInfoDictionaryKey: "API_URL") as? String)?.nilSiVacio
+        // Sin servidor configurado no se inventa uno: la app sigue sirviendo sin señal y no sincroniza.
+        return s.flatMap(URL.init(string:)) ?? URL(string: "https://sin-servidor.invalid/api")!
     }
     /// Identificador del teléfono para la bitácora de sincronización.
     static var dispositivo: String {

@@ -110,7 +110,7 @@ Para un iPhone físico:
 
 1. En `ios/project.yml` cambia `DEVELOPMENT_TEAM` por tu equipo de firma y vuelve a correr `xcodegen`.
 2. Conecta el iPhone a la misma red Wi-Fi que la Mac, en una red de confianza, y abre la API a esa red con `API_BIND=0.0.0.0 docker compose up -d`. Saca la IP de la Mac con `ipconfig getifaddr en0`. Al terminar, `docker compose up -d` la vuelve a cerrar.
-3. En la app: Jornada → Servidor → escribe `http://<IP de la Mac>:8787/api` → «Usar servidor», y vuelve a entrar. Con registros sin mandar no deja cambiar. También se puede cambiar `API_URL_DISPOSITIVO` en `ios/project.yml` antes de correr `xcodegen`.
+3. En la app: Jornada → Servidor → escribe `http://<IP de la Mac>:8787/api` → «Usar servidor», y vuelve a entrar. Con registros sin mandar no deja cambiar. También se puede cambiar `API_URL_DISPOSITIVO` en `ios/Config/Debug.xcconfig` antes de correr `xcodegen`. Para subir a TestFlight: [docs/testflight.md](docs/testflight.md).
 4. Para cortar la señal usa modo avión o el mismo «Simular sin señal».
 
 ### Pruebas
