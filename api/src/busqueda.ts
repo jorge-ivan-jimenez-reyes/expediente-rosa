@@ -47,8 +47,13 @@ export async function hayModuloSearch(valkey: Valkey): Promise<boolean> {
 export async function crearIndice(valkey: Valkey) {
   const existentes = ((await valkey.call('FT._LIST')) as string[]).map(String);
   if (existentes.includes(INDICE)) return;
-  await valkey.call('FT.CREATE', INDICE, 'ON', 'HASH', 'PREFIX', '1', 'buscar:paciente:', 'SCHEMA',
-    'comunidad', 'TAG', 'v', 'VECTOR', 'HNSW', '6', 'TYPE', 'FLOAT32', 'DIM', String(DIM), 'DISTANCE_METRIC', 'COSINE');
+  try {
+    await valkey.call('FT.CREATE', INDICE, 'ON', 'HASH', 'PREFIX', '1', 'buscar:paciente:', 'SCHEMA',
+      'comunidad', 'TAG', 'v', 'VECTOR', 'HNSW', '6', 'TYPE', 'FLOAT32', 'DIM', String(DIM), 'DISTANCE_METRIC', 'COSINE');
+  } catch (e) {
+    // Otro proceso de la API lo creó entre la pregunta y la orden: ya está, que es lo que se quería.
+    if (!((await valkey.call('FT._LIST')) as string[]).map(String).includes(INDICE)) throw e;
+  }
 }
 
 // Un índice recién creado se llena en segundo plano y, hasta terminar, FT.SEARCH contesta vacío.

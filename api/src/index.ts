@@ -26,6 +26,7 @@ import { abrirFirma, sellarFirma } from './firmas';
 import { cifradosEn, cifrar, descifrar, seAbre, sePuedeDescifrar, cifradoActivo, huellaDe } from './cifrado';
 import { guardarVector, camposVector, hayModuloSearch, crearIndice, indiceListo, knn, llaveVector } from './busqueda';
 import { armar, revisar, usarModelo, type Fuente, type BitacoraA } from './asistente';
+import { alConfirmarPrincipal, esTrabajador, procesosDe, repartir } from './procesos';
 import { entrar, salir, cuentaDeToken, leerCuenta, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
 
 // Antes de abrir la conexión: con una configuración insegura el proceso no llega a escuchar.
@@ -2402,26 +2403,37 @@ raiz.get('/panel', (c) => c.redirect('/panel/'));
 raiz.use('/panel/*', serveStatic({ root: PANEL_DIR, rewriteRequestPath: (p) => p.replace(/^\/panel/, '') }));
 
 if (process.env.NODE_ENV !== 'test') {
-  if (!process.env.ORGANIZACION) console.warn(`[organizacion] falta ORGANIZACION: se atiende como ${ORGANIZACION.nombre}, que es de ejemplo`);
-  for (const p of pendientesDe(ORGANIZACION)) console.warn(`[organizacion] NO USAR CON PACIENTES REALES: ${p}`);
-  cifradoActivo(); // carga la llave al arrancar: avisa en el log si falta CLAVE_DATOS
-  // Si Valkey no contestó antes de confirmar la llave, se vuelve a intentar: hasta entonces todo responde 503.
-  const arrancar = () => { preparar().then((m) => console.log(`[busqueda] motor: ${m}`)).catch((e) => { console.error('[preparar]', e); if (e instanceof LlaveDistinta) process.exit(1); if (!llave.confirmada) setTimeout(arrancar, 5000); }); };
+  let procesos = 1;
+  try { procesos = procesosDe(process.env); } catch (e) { console.error(`[config] ${(e as Error).message}`); process.exit(1); }
+  // Con PROCESOS mayor que 1 el principal prepara la base y los trabajadores atienden. Lo que se hace una
+  // sola vez (avisos, llave, migraciones, calentar el modelo) queda en el principal; con uno solo, él hace todo.
+  const trabajador = esTrabajador(), atiende = trabajador || procesos === 1;
   esperarLlave();
-  arrancar();
-  // Si el modelo está activado, lo precalienta en segundo plano: la primera respuesta en frío tarda ~20–30 s.
-  usarModelo(ASISTENTE_BIN, { calentar: true }, 60_000).then((r) => console.log(
-    !r ? '[asistente] responde con cifras directas (ASISTENTE_MODELO=1 activa el modelo de Apple)'
-      : r.ok ? `[asistente] modelo de Apple listo (${r.ms} ms)`
-        : `[asistente] sin modelo: ${r.error}${r.error === 'sin binario' ? ` en ${ASISTENTE_BIN}` : ''}`));
-  const servidor = serve({ fetch: raiz.fetch, port: Number(process.env.PORT ?? 8787), hostname: process.env.ESCUCHA ?? '::' }, (i) => console.log(`API en http://localhost:${i.port}/api · panel en /panel`));
-  // `docker stop` manda SIGTERM: se terminan las peticiones en curso y se cierra Valkey.
-  // El tablero en vivo deja conexiones abiertas para siempre, así que hay un tope.
-  const apagar = () => {
-    servidor.close(() => { cerrar().finally(() => process.exit(0)); });
-    setTimeout(() => { if ('closeAllConnections' in servidor) servidor.closeAllConnections(); }, 3000).unref();
-  };
-  process.once('SIGTERM', apagar);
-  process.once('SIGINT', apagar);
+  if (trabajador) alConfirmarPrincipal(llave.confirmar);
+  else {
+    if (!process.env.ORGANIZACION) console.warn(`[organizacion] falta ORGANIZACION: se atiende como ${ORGANIZACION.nombre}, que es de ejemplo`);
+    for (const p of pendientesDe(ORGANIZACION)) console.warn(`[organizacion] NO USAR CON PACIENTES REALES: ${p}`);
+    cifradoActivo(); // carga la llave al arrancar: avisa en el log si falta CLAVE_DATOS
+    // Si Valkey no contestó antes de confirmar la llave, se vuelve a intentar: hasta entonces todo responde 503.
+    const arrancar = () => { preparar().then((m) => console.log(`[busqueda] motor: ${m}`)).catch((e) => { console.error('[preparar]', e); if (e instanceof LlaveDistinta) process.exit(1); if (!llave.confirmada) setTimeout(arrancar, 5000); }); };
+    arrancar();
+    // Si el modelo está activado, lo precalienta en segundo plano: la primera respuesta en frío tarda ~20–30 s.
+    usarModelo(ASISTENTE_BIN, { calentar: true }, 60_000).then((r) => console.log(
+      !r ? '[asistente] responde con cifras directas (ASISTENTE_MODELO=1 activa el modelo de Apple)'
+        : r.ok ? `[asistente] modelo de Apple listo (${r.ms} ms)`
+          : `[asistente] sin modelo: ${r.error}${r.error === 'sin binario' ? ` en ${ASISTENTE_BIN}` : ''}`));
+  }
+  if (!atiende) repartir(procesos, llave.espera, cerrar);
+  else {
+    const servidor = serve({ fetch: raiz.fetch, port: Number(process.env.PORT ?? 8787), hostname: process.env.ESCUCHA ?? '::' }, (i) => console.log(`API en http://localhost:${i.port}/api · panel en /panel`));
+    // `docker stop` manda SIGTERM: se terminan las peticiones en curso y se cierra Valkey.
+    // El tablero en vivo deja conexiones abiertas para siempre, así que hay un tope.
+    const apagar = () => {
+      servidor.close(() => { cerrar().finally(() => process.exit(0)); });
+      setTimeout(() => { if ('closeAllConnections' in servidor) servidor.closeAllConnections(); }, 3000).unref();
+    };
+    process.once('SIGTERM', apagar);
+    process.once('SIGINT', apagar);
+  }
 }
 export default raiz;

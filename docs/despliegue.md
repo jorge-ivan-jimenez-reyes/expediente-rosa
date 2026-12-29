@@ -416,6 +416,18 @@ El primer arranque con la base llena tardó 55 segundos en poner los datos al d�
 
 **Cuándo ya no basta:** la memoria pasa del 75% de `maxmemory`, un script pasa de 50 ms en `SLOWLOG`, o el resumen tarda más de lo que coordinación acepta esperar.
 
+**Varios procesos de la API (`PROCESOS`, experimental).** El tope de arriba es un solo procesador. Con `PROCESOS=2` en `.env` la API levanta dos trabajadores que atienden en el mismo puerto contra el mismo Valkey, y un proceso principal que no atiende: confirma la llave, corre las migraciones de arranque una sola vez y repone al trabajador que se caiga. Sin el ajuste, o con `PROCESOS=1`, todo sigue en un solo proceso, igual que antes. No cambia nada de lo guardado: se regresa quitando el ajuste y reiniciando la API.
+
+Por qué es seguro compartir la base: cada evento ya se aplicaba en una sola orden de Valkey (un script), que es lo que protege de dos peticiones simultáneas dentro de un mismo proceso, y eso vale igual entre procesos. Las sesiones, los límites de intentos y los avisos del tablero en vivo ya vivían en Valkey. `pnpm e2e` lo prueba con dos trabajadores: 24 teléfonos simulados suben a la vez sobre la misma ficha, cada lote dos veces, y cada evento queda una sola vez en la ficha, en la bitácora y en el tablero.
+
+Por qué sigue siendo experimental:
+
+- **No está medido.** Falta repetir `pnpm carga:completa` con dos procesos para saber cuánto sube de los 47 eventos por segundo. Valkey sigue siendo uno y con el AOF en `always` cada escritura espera al disco: el tope puede pasar a ser él.
+- **La memoria.** Cada trabajador usó hasta 326 MB con 20 teléfonos y el principal, que no atiende, unos 90 MB en reposo en una laptop: dos trabajadores no caben en el `mem_limit` de 512 MB de la API. Hay que subirlo a unos 350 MB por trabajador más 100 MB, y eso cuenta contra la máquina, que ya va justa. Si se queda corto, el sistema mata a un trabajador a media petición; el principal lo repone y el teléfono reintenta.
+- **Solo sirve con más de un núcleo libre.** En una máquina de 2 núcleos, Valkey y los respaldos también los usan.
+- **No se puede con `ASISTENTE_MODELO=1`**: el modelo atiende una llamada a la vez y esa fila es de cada proceso. La API no arranca con las dos cosas.
+- La verificación de contraseñas de aparatos nuevos se limita a dos a la vez por proceso, así que el total crece con `PROCESOS`, a 32 MB cada una.
+
 **Qué no está medido:**
 
 - Un corte de luz. Matar el proceso no es apagar la máquina.
