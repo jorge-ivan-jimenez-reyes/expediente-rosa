@@ -47,4 +47,9 @@ La página de Apple no publica una lista de países, así que no está confirmad
 
 ## Si se necesita TestFlight antes
 
-Una inscripción individual se activa mucho más rápido y alcanza para TestFlight interno. Tiene dos costos: los 99 USD no se recuperan y el bundle id queda registrado en esa cuenta, así que la app habría que transferirla a la organización cuando exista su cuenta. El bundle id no se puede cambiar después de la primera subida.
+Una inscripción individual se activa mucho más rápido y alcanza para TestFlight interno. Lo que hay que saber antes de pagarla:
+
+- Una persona física, aunque facture, se inscribe como individuo: Apple no acepta como organización a un negocio de una sola persona ni a un nombre comercial. En la App Store aparece su nombre legal.
+- Los 99 USD no se recuperan.
+- Una app solo se puede transferir a otra cuenta si ya tuvo una versión publicada en la App Store. Una app que solo vivió en TestFlight no se transfiere, y el bundle id no se cambia después de la primera subida. Por eso la beta en una cuenta individual va con un bundle id distinto al definitivo, y el definitivo se reserva para la cuenta de la organización.
+- Una cuenta individual se puede convertir en cuenta de organización pidiéndolo a Apple. Hay que ser fundador de la organización y dar su D-U-N-S.
