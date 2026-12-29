@@ -12,8 +12,8 @@ describe('PROCESOS', () => {
   });
 
   it('acepta un entero hasta el tope', () => {
-    expect(procesosDe({ PROCESOS: '2' })).toBe(2);
-    expect(procesosDe({ PROCESOS: ` ${MAX_PROCESOS} ` })).toBe(MAX_PROCESOS);
+    expect(procesosDe({ PROCESOS: '2' }, () => 0, { warn: () => {} })).toBe(2);
+    expect(procesosDe({ PROCESOS: ` ${MAX_PROCESOS} ` }, () => 0, { warn: () => {} })).toBe(MAX_PROCESOS);
   });
 
   it.each(['0', '-1', '1.5', 'dos', '2x', String(MAX_PROCESOS + 1)])('rechaza «%s» en vez de adivinar', (valor) => {
@@ -28,18 +28,26 @@ describe('PROCESOS', () => {
 
 describe('PROCESOS y la memoria del contenedor', () => {
   const MB = 1024 * 1024;
+  const callado = { warn: () => {} };
   it('con más de uno se niega a arrancar si el límite no alcanza, y dice cuánto hace falta', () => {
-    expect(() => procesosDe({ PROCESOS: '2' }, 512 * MB)).toThrow(/PROCESOS=2 pide al menos 800 MB.*512 MB.*MEMORIA_API/);
-    expect(() => procesosDe({ PROCESOS: '2' }, memoriaPara(2) - 1)).toThrow(/PROCESOS/);
+    expect(() => procesosDe({ PROCESOS: '2' }, () => 512 * MB, callado)).toThrow(/PROCESOS=2 pide al menos 800 MB.*512 MB.*MEMORIA_API/);
+    expect(() => procesosDe({ PROCESOS: '2' }, () => memoriaPara(2) - 1, callado)).toThrow(/PROCESOS/);
   });
-  it('con el límite suficiente, o sin límite, arranca', () => {
-    expect(procesosDe({ PROCESOS: '2' }, memoriaPara(2))).toBe(2);
-    expect(procesosDe({ PROCESOS: '2' }, 0)).toBe(2); // sin contenedor: no hay límite que leer
-    expect(procesosDe({ PROCESOS: '2' }, undefined)).toBe(2);
+  it('con el límite suficiente arranca sin avisos', () => {
+    const avisos: string[] = [];
+    expect(procesosDe({ PROCESOS: '2' }, () => memoriaPara(2), { warn: (m: string) => avisos.push(m) })).toBe(2);
+    expect(avisos).toEqual([]);
   });
-  it('con uno solo el límite no se mira: un servidor ya instalado arranca igual que antes', () => {
-    expect(procesosDe({}, 64 * MB)).toBe(1);
-    expect(procesosDe({ PROCESOS: '1' }, 64 * MB)).toBe(1);
+  it.each([0, undefined, Number.MAX_SAFE_INTEGER])('sin límite que leer (%s) arranca, pero avisa que nadie comprobó que quepan', (limite) => {
+    const avisos: string[] = [];
+    expect(procesosDe({ PROCESOS: '2' }, () => limite, { warn: (m: string) => avisos.push(m) })).toBe(2);
+    expect(avisos).toHaveLength(1);
+    expect(avisos[0]).toMatch(/PROCESOS=2 sin límite de memoria.*800 MB/);
+  });
+  it('con uno solo el límite ni se lee: un servidor ya instalado arranca igual que antes', () => {
+    const leer = () => { throw new Error('no se debe leer'); };
+    expect(procesosDe({}, leer)).toBe(1);
+    expect(procesosDe({ PROCESOS: '1' }, leer)).toBe(1);
   });
 });
 

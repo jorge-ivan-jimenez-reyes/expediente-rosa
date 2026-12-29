@@ -3,26 +3,31 @@
 // y lo que quedó a medias), reparte las conexiones y vuelve a levantar al trabajador que se caiga.
 // Con PROCESOS=1, o sin el ajuste, nada de esto corre: un solo proceso hace todo, como siempre.
 import cluster, { type Worker } from 'node:cluster';
+import { totalmem } from 'node:os';
 
 export const MAX_PROCESOS = 16;
 
 /** Cuántos trabajadores pide el ambiente. Un valor que no se entiende es un error, no un 1 silencioso. */
-export function procesosDe(env: NodeJS.ProcessEnv, limite: number | undefined = limiteDeMemoria()): number {
+export function procesosDe(env: NodeJS.ProcessEnv, leerLimite: () => number | undefined = limiteDeMemoria, registro: Pick<Console, 'warn'> = console): number {
   const crudo = env.PROCESOS?.trim();
   if (!crudo) return 1;
   const n = Number(crudo);
   if (!/^\d+$/.test(crudo) || n < 1 || n > MAX_PROCESOS) throw new Error(`PROCESOS tiene que ser un entero de 1 a ${MAX_PROCESOS}, y es «${crudo}»`);
   // El modelo del sistema rechaza llamadas simultáneas y la fila que las ordena vive en cada proceso.
   if (n > 1 && env.ASISTENTE_MODELO === '1') throw new Error('PROCESOS mayor que 1 no se puede usar con ASISTENTE_MODELO=1: el modelo atiende una llamada a la vez');
-  // Si no caben, el sistema mata a un trabajador a media petición. Sin contenedor no hay límite que leer.
-  if (n > 1 && limite && limite < memoriaPara(n)) throw new Error(`PROCESOS=${n} pide al menos ${memoriaPara(n) / MB} MB de memoria y el contenedor tiene ${Math.floor(limite / MB)} MB: sube MEMORIA_API en .env (por ejemplo MEMORIA_API=${memoriaPara(n) / MB}m) o quita PROCESOS`);
+  if (n === 1) return 1; // con uno solo no se mira la memoria: nada del contenedor puede impedir el arranque de siempre
+  // Si no caben, el sistema mata a un trabajador a media petición.
+  const limite = leerLimite(), falta = memoriaPara(n) / MB;
+  if (limite && limite < memoriaPara(n)) throw new Error(`PROCESOS=${n} pide al menos ${falta} MB de memoria y el contenedor tiene ${Math.floor(limite / MB)} MB: sube MEMORIA_API en .env (por ejemplo MEMORIA_API=${falta}m) o quita PROCESOS`);
+  // Sin contenedor, o con MEMORIA_API=0, no hay límite que leer: arranca, porque fuera de Docker es lo normal, pero lo dice.
+  if (!limite || limite >= totalmem()) registro.warn(`[config] PROCESOS=${n} sin límite de memoria: no se puede comprobar que quepan. Hacen falta unos ${falta} MB libres en la máquina.`);
   return n;
 }
 
 const MB = 1024 * 1024;
 /** Lo medido en «Capacidad»: hasta 326 MB por trabajador con 20 teléfonos, y el principal, que no atiende. */
 export const memoriaPara = (n: number) => (100 + 350 * n) * MB;
-/** El límite del contenedor en bytes; 0 o nada si no lo hay. */
+/** El límite del contenedor en bytes; 0, nada o la memoria entera de la máquina si no lo hay. */
 const limiteDeMemoria = () => (process as { constrainedMemory?: () => number }).constrainedMemory?.();
 
 /** Con un solo proceso nadie es trabajador, aunque el ambiente heredado (NODE_UNIQUE_ID) diga que nació de un cluster: él prepara y atiende. */
@@ -69,7 +74,8 @@ export function repartir(n: number, lista: Promise<void>, alCerrar: () => Promis
       if (!Object.keys(cluster.workers ?? {}).length) salir();
       return;
     }
-    if (!atendieron.delete(w.id) && ++sinAtender >= INTENTOS_AL_NACER) {
+    // Solo se rinde si nadie atiende: con uno sano, apagarlo por culpa del que no nace tiraría el servicio.
+    if (!atendieron.delete(w.id) && atendieron.size === 0 && ++sinAtender >= INTENTOS_AL_NACER) {
       registro.error(`[procesos] ningún trabajador logró atender en ${INTENTOS_AL_NACER} intentos (el último: ${senal ?? `código ${codigo}`}). La API se detiene.`);
       codigoSalida = 1;
       return apagar();

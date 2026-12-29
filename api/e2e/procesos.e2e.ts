@@ -180,6 +180,26 @@ describe('PROCESOS=2', () => {
     expect(veces(registro, '[busqueda] motor:')).toBe(1);
   });
 
+  it('con uno sano atendiendo y otro que muere siempre al nacer, el principal no se rinde ni mata al sano', async () => {
+    const [sano] = hijosDe(api.pid!);
+    const antes = veces(registro, 'terminó (');
+    const muertes = () => veces(registro, 'terminó (') - antes;
+    // Todo trabajador que no sea el sano muere en cuanto aparece, antes de llegar a escuchar.
+    const verdugo = setInterval(() => { for (const h of hijosDe(api.pid!)) if (h !== sano) { try { process.kill(h, 'SIGKILL'); } catch { /* ya no está */ } } }, 20);
+    try {
+      // El primero en morir es el otro sano, que sí atendía; los cinco que siguen mueren al nacer. Rendirse
+      // sería un sexto intento que no llega: el principal apagaría al sano y saldría con error.
+      await esperar(() => muertes() >= 6, 50_000);
+      expect(registro).not.toContain('ningún trabajador logró atender');
+      expect(api.exitCode).toBeNull();
+      expect(vivo(sano!)).toBe(true);
+      expect((await pedir(`/pacientes/${fichaId}`)).status).toBe(200);
+    } finally {
+      clearInterval(verdugo);
+    }
+    await esperar(() => hijosDe(api.pid!).length === 2 && (registro.match(/API en http/g) ?? []).length >= 4, 45_000);
+  }, 110_000);
+
   it('SIGTERM al principal apaga a todos y sale con 0', async () => {
     const hijos = hijosDe(api.pid!);
     expect(hijos).toHaveLength(2);
