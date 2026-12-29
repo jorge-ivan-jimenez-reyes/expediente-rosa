@@ -1,13 +1,11 @@
 // Los índices de «por avisar» e «incompletos»: lo que contestan las listas con el índice tiene que ser lo mismo
-// que recorriendo a todas las pacientes, pase lo que pase en medio. Valkey real en la DB 9 (se limpia).
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
-import { randomBytes } from 'node:crypto';
+// que recorriendo a todas las pacientes, pase lo que pase en medio.
+// Las 15 bases de Valkey ya tienen suite: estas pruebas corren al final de brigada.test.ts, en la suya.
+import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 import { aceptar, comoRol } from './ayuda';
 
-process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_INDICES ?? new URL('/9', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
-process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
-
-const { default: raiz, valkey, cerrar, indices, reconstruirIndices, preparar } = await import('../src/index');
+type Api = Pick<typeof import('../src/index'), 'default' | 'valkey' | 'indices' | 'reconstruirIndices' | 'preparar'>;
+export function pruebasDeIndices({ default: raiz, valkey, indices, reconstruirIndices, preparar }: Api) {
 const coord = comoRol(raiz, valkey, 'coordinacion'), medico = comoRol(raiz, valkey, 'medico');
 const enfermera = comoRol(raiz, valkey, 'enfermeria'), patologa = comoRol(raiz, valkey, 'patologia', 'Dra. Patóloga', '1234567');
 type Cuenta = typeof coord;
@@ -59,15 +57,6 @@ async function iguales() {
   return completa;
 }
 
-beforeAll(async () => {
-  expect(process.env.VALKEY_URL).toMatch(/\/9$/); // nunca borrar la DB de la demo
-  await valkey.flushdb();
-});
-beforeEach(async () => { await valkey.flushdb(); indices.listos = false; });
-afterAll(async () => {
-  await valkey.flushdb();
-  await cerrar();
-});
 
 type P = { id: string; comunidad: string };
 type E = { id: string; pacienteId: string; tipo: string; [k: string]: unknown };
@@ -128,6 +117,10 @@ async function historia(semilla: number, pasos: number, alPaso: (i: number) => P
   }
   return { pacientes, estudios, unidas };
 }
+
+describe('índices de seguimiento', () => {
+beforeEach(async () => { await valkey.flushdb(); indices.listos = false; });
+afterAll(() => { indices.listos = false; });
 
 describe('la lista con índice es la misma que recorriendo a todas', () => {
   for (const semilla of [1, 2, 3, 4]) {
@@ -215,3 +208,5 @@ describe('reconstruir', () => {
     expect(await valkey.sismember(AVISAR, p)).toBe(0);
   }, 60_000);
 });
+});
+}

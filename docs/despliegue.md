@@ -382,6 +382,21 @@ La meta era un p95 de 300 ms. Sola la cumplen casi todas las rutas de una ficha.
 
 Con 2,000 pacientes y los mismos 20 teléfonos, el seguimiento y los incompletos quedaron por debajo de 0.8 segundos.
 
+**Seguimiento de enfermería e incompletos ya no recorren a todas.** La tabla de arriba es de antes de este cambio. La API anota en dos índices (`indice:por-avisar` e `indice:incompletos`) las fichas que tienen algo por avisar o algo incompleto, en el mismo script de Valkey que guarda, cambia o une el estudio, y las dos listas buscan solo ahí. A cada ficha del índice se le aplica la regla de siempre, así que una ficha de más no cambia la lista.
+
+Medido en escala chica, sin Docker, con la API y un Valkey sin disco en la misma laptop y la laptop ocupada en otras cosas: 6,000 pacientes ficticias, 7,246 estudios, 405 por avisar y 282 incompletos, 20 lecturas por ruta.
+
+| Ruta | p50 antes | p95 antes | p50 después | p95 después |
+|---|---|---|---|---|
+| Seguimiento, enfermería | 72 | 118 | 19 | 63 |
+| Estudios incompletos | 125 | 233 | 28 | 110 |
+
+Lo que queda depende de cuántas fichas tienen algo pendiente y ya no de cuántas pacientes hay. **Falta repetir la medición completa con 60,000 pacientes** para confirmar el p95 de 300 ms: aquí no se pudo porque pide Docker.
+
+- **Bases que ya existen.** No hay nada que correr a mano. Cada vez que arranca, la API reconstruye los dos índices completos: agrega las fichas que faltan y saca las que sobran. Con 6,000 pacientes tardó 45 ms. Mientras termina, las dos listas se calculan como antes, recorriendo a todas.
+- **Regresar a la versión anterior.** Se puede: no conoce esas dos llaves y las ignora. Al volver a la nueva, el arranque las reconstruye con lo que la anterior haya guardado. Si quieres borrarlas, `DEL indice:por-avisar indice:incompletos`.
+- **No corras la versión anterior y la nueva a la vez contra la misma base.** La anterior guarda estudios sin anotarlos y a la nueva le faltarían en esas listas hasta su siguiente arranque.
+
 El primer arranque con la base llena tardó 55 segundos en poner los datos al día; los siguientes, medio segundo.
 
 **Lo que se pierde.** Se comparó el contenido completo de cada ficha antes y después: resultado, clasificación, nota, visitas, firmas, seguimiento, índices, decisión y bitácora.
