@@ -154,10 +154,15 @@ usuario reactivar --todas "$(usuario lista | sed -n 's/.*--todas //p')" >/dev/nu
 igual "con el código de la lista se reactivan las que quedan" "$(usuario lista | grep -c SUSPENDIDA || true)" 0
 CON=(-H "authorization: Bearer $(token prueba "$CLAVE")" -H 'content-type: application/json')
 # Las sumas del resumen no viajan en la huella: recién rehechas, tienen que dar lo que da recorrer a todas.
-resumen() { curl -s --max-time 30 "${CON[@]}" "$URL/resumen$1" | sed 's/"corte":"[^"]*",//'; }
-RAPIDO=$(resumen "")
-[[ "$RAPIDO" == *'"personasUnicas":'[1-9]* ]] && ok "el resumen cuenta a las restauradas" || falla "el resumen salió vacío: $RAPIDO"
-igual "el resumen rápido da lo mismo que el completo" "$RAPIDO" "$(resumen "?completo=1")"
+# El resumen solo lo ve coordinación, y la cuenta «prueba» es de enfermería: se pide con una cuenta de coordinación
+# dada de alta aquí, después de restaurar, que es cuando su contraseña y su sesión sirven.
+TOKEN_COORD=$(token coordina "$(cuenta coordina coordinacion)")
+[[ -n "$TOKEN_COORD" ]] && ok "una cuenta de coordinación nueva entra" || falla "la cuenta de coordinación no pudo entrar"
+resumen() { curl -s --max-time 30 -H "authorization: Bearer $TOKEN_COORD" "$URL/resumen$1" | sed 's/"corte":"[^"]*",//'; }
+RAPIDO=$(resumen ""); COMPLETO=$(resumen "?completo=1")
+for r in "$RAPIDO" "$COMPLETO"; do [[ "$r" == '{'*'"personasUnicas":'* ]] || falla "el resumen no contestó cifras, contestó: «${r}»"; done
+[[ "$COMPLETO" == *'"personasUnicas":'[1-9]* ]] && ok "el resumen cuenta a las restauradas" || falla "el resumen salió vacío: $COMPLETO"
+igual "el resumen rápido da lo mismo que el completo" "$RAPIDO" "$COMPLETO"
 
 echo "Lo restaurado queda en disco"
 curl -s "${CON[@]}" "$URL/pacientes/$(uuid 1)" | grep -q '"consentimiento":"2026-12-23"' && ok "el consentimiento se descifra" || falla "el consentimiento no se lee"
