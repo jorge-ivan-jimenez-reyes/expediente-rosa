@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import Valkey from 'iovalkey';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { apartarVacia, contenedorDe, crearCuentas, exigirDePrueba, Telefono, type Ev } from '../scripts/banco';
-import { entrar } from '../src/sesion';
+import { crearUsuario, entrar } from '../src/sesion';
 import { alUnir, cambiosDeMas, diferencias, fotoBase, fotos } from '../scripts/clinico';
 
 const URL_PRUEBA = process.env.VALKEY_URL_TEST_BANCO ?? new URL('/4', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
@@ -72,22 +72,46 @@ describe('solo en una base de prueba', () => {
     expect(await entrar(db, 'enfermera', 'secreto-dos-2', '203.0.113.1')).toMatchObject({ ok: false });
   }, 30_000);
 
+  // Una clínica de verdad que llamó a sus cuentas igual que las de la demostración.
+  const mismasCuentas = async (enfermera = { rol: 'enfermeria' as const, contrasena: 'secreto-uno-1' }) => {
+    await crearUsuario(db, { login: 'enfermera', nombre: 'Enfermera de verdad', ...enfermera });
+    await crearUsuario(db, { login: 'patologia', rol: 'patologia', nombre: 'Patóloga de verdad', contrasena: 'secreto-dos-2' });
+  };
+  const marcar = () => db.set('demo:marca', '2026-12-29T00:00:00.000Z');
+
   it.each([
-    ['con una cuenta que no está en el archivo', () => db.hset('usuario:ana', { login: 'ana', rol: 'coordinacion', nombre: 'Ana' }), ARCHIVO, 'no es de demostración'],
-    ['con pacientes', () => db.sadd('pacientes', 'p1'), ARCHIVO, 'ya tiene pacientes'],
+    ['con una cuenta que no está en el archivo', async () => { await marcar(); await db.hset('usuario:ana', { login: 'ana', rol: 'coordinacion', nombre: 'Ana' }); }, ARCHIVO, 'no es de demostración'],
+    ['con las mismas cuentas y contraseñas pero sin la marca', () => mismasCuentas(), ARCHIVO, 'no trae la marca'],
+    ['con cualquier dato y sin la marca', () => db.set('visita:1', 'x'), ARCHIVO, 'no trae la marca'],
+    ['con la marca y los mismos logins, si una contraseña es otra', async () => { await marcar(); await mismasCuentas({ rol: 'enfermeria', contrasena: 'la-de-la-clinica' }); }, ARCHIVO, 'no tiene el rol o la contraseña'],
+    ['con la marca y los mismos logins, si un rol es otro', async () => { await marcar(); await mismasCuentas({ rol: 'coordinacion' as never, contrasena: 'secreto-uno-1' }); }, ARCHIVO, 'no tiene el rol o la contraseña'],
+    ['con pacientes, aunque traiga la marca', async () => { await marcar(); await db.sadd('pacientes', 'p1'); }, ARCHIVO, 'ya tiene pacientes'],
     ['si una contraseña es corta', async () => {}, 'enfermera enfermeria corta', 'al menos 10'],
     ['si un rol no existe', async () => {}, 'enfermera jefa secreto-uno-1', 'rol desconocido'],
     ['si el archivo viene vacío', async () => {}, '# nada\n', 'ninguna cuenta'],
   ])('importar no toca nada %s', async (_que, llenar, archivo, porque) => {
     await llenar();
-    const antes = await todo(), r = importar(archivo);
-    expect(r.status).toBe(1);
-    expect(r.stderr).toContain(porque);
-    expect(r.stderr).not.toContain('secreto');
+    const antes = await todo();
+    for (const modo of [[], ['--revisar']]) {
+      if (modo.length && porque === 'ya tiene pacientes') continue; // --revisar no mira las pacientes: es lo que se va a borrar
+      const r = importar(archivo, ...modo);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(porque);
+      expect(r.stderr).not.toContain('secreto');
+    }
     expect(await todo()).toEqual(antes);
+  }, 60_000);
+
+  it('importar deja la marca de demostración, y una base vacía pasa sin ella', async () => {
+    expect(importar(ARCHIVO, '--revisar').status).toBe(0);
+    expect(await db.exists('demo:marca')).toBe(0); // revisar no escribe
+    await db.set('migracion:1', 'x'); await db.set('epoca', 'x'); // lo que la API escribe sola al arrancar no cuenta como datos
+    expect(importar(ARCHIVO).status).toBe(0);
+    expect(await db.exists('demo:marca')).toBe(1);
   }, 30_000);
 
-  it('importar --revisar dice si la base es de demostración sin escribir, aunque tenga pacientes', async () => {
+  it('importar --revisar reconoce la base que sembró importar sin escribir, aunque tenga pacientes', async () => {
+    expect(importar(ARCHIVO).status).toBe(0);
     await db.sadd('pacientes', 'p1');
     const antes = await todo();
     expect(importar(ARCHIVO, '--revisar').status).toBe(0);
@@ -95,7 +119,12 @@ describe('solo en una base de prueba', () => {
     expect(importar(ARCHIVO, '--revisar').status).toBe(1);
     await db.del('usuario:ana');
     expect(await todo()).toEqual(antes);
-  }, 30_000);
+    await db.hset('usuario:patologia', 'suspendida', '2026-12-29'); // una cuenta suspendida viene de restaurar un respaldo
+    expect(importar(ARCHIVO, '--revisar').status).toBe(1);
+    await db.hdel('usuario:patologia', 'suspendida');
+    await db.del('demo:marca');
+    expect(importar(ARCHIVO, '--revisar').status).toBe(1); // sin la marca ya no es suya
+  }, 60_000);
 });
 
 describe('la comparación del contenido clínico', () => {

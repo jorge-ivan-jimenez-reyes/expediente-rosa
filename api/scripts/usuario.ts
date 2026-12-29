@@ -17,14 +17,17 @@
 //   pnpm usuario importar [--revisar] < archivo
 //                                      (cuentas de un servidor de demostración con contraseñas que se
 //                                       conservan: una por línea, «login rol contraseña [Nombre completo]».
-//                                       Solo en una base sin pacientes y sin cuentas que no estén en el
-//                                       archivo. No imprime contraseñas. --revisar no escribe nada)
+//                                       Solo en una base de demostración: vacía, o con la marca que deja
+//                                       este mismo comando (demo:marca) y sin una sola cuenta que no esté
+//                                       en el archivo con ese rol y esa contraseña. Y sin pacientes.
+//                                       No imprime contraseñas. --revisar revisa lo mismo, menos las
+//                                       pacientes, y no escribe nada)
 //
 // VALKEY_URL dice a qué Valkey (por defecto redis://localhost:6379).
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import Valkey from 'iovalkey';
-import { cerrarSesiones, crearUsuario, darDeBaja, listarCuentas, normalizarLogin, reactivar, ROLES, type CuentaGuardada, type Rol } from '../src/sesion';
+import { cerrarSesiones, crearUsuario, darDeBaja, listarCuentas, normalizarLogin, reactivar, ROLES, tieneContrasena, type CuentaGuardada, type Rol } from '../src/sesion';
 
 export const DEMO_CONTRASENA = 'demo-rosa-2026';
 export const CUENTAS_DEMO: { login: string; rol: Rol; nombre: string; cedula?: string }[] = [
@@ -37,6 +40,18 @@ export const CUENTAS_DEMO: { login: string; rol: Rol; nombre: string; cedula?: s
 /** Cambia si cambia la lista de suspendidas: reactivar todas vale solo para la lista que se vio. */
 const codigoDe = (suspendidas: CuentaGuardada[]) => createHash('sha256').update(JSON.stringify(suspendidas)).digest('hex').slice(0, 8);
 const nuevaContrasena = () => randomBytes(12).toString('base64url');
+/** La deja `importar` al sembrar un servidor de demostración; scripts/demo-prod-reset.sh no borra una base con datos que no la traiga. */
+const MARCA_DEMO = 'demo:marca';
+/** Como con_datos de scripts/respaldo-comun.sh: las marcas migracion:* y la época no cuentan, la API las escribe sola. */
+const conDatos = async () => {
+  let cursor = '0';
+  do {
+    const [sigue, lote] = await valkey.scan(cursor, 'COUNT', 1000);
+    if (lote.some((k) => !k.startsWith('migracion:') && k !== 'epoca')) return true;
+    cursor = sigue;
+  } while (cursor !== '0');
+  return false;
+};
 const uso = () => { console.error('Uso: pnpm usuario alta <login> <rol> "<Nombre>" [cédula] | baja <login> | cerrar-sesiones <login> | lista | reactivar <login> | reactivar --todas <código> | demo | importar [--revisar] < archivo'); process.exit(2); };
 const [accion, ...resto] = process.argv.slice(2);
 const valkey = new Valkey(process.env.VALKEY_URL ?? 'redis://localhost:6379');
@@ -93,12 +108,23 @@ try {
     });
     if (!nuevas.length) throw new Error('el archivo no trae ninguna cuenta');
     if (new Set(nuevas.map((n) => n.login)).size !== nuevas.length) throw new Error('el archivo repite una cuenta');
-    // Con una base equivocada, estas contraseñas abrirían los expedientes de alguien más.
-    const ajenas = (await listarCuentas(valkey)).filter((c) => !nuevas.some((n) => n.login === c.login));
+    // Con una base equivocada, estas contraseñas abrirían los expedientes de alguien más, y el reinicio la borraría.
+    // Que los logins coincidan no basta: una clínica de verdad puede llamar a sus cuentas igual. Se exige
+    // lo que una base real no tiene por accidente: la marca que deja este comando al sembrar y, en cada
+    // cuenta que ya existe, el rol y la contraseña del archivo. Sin marca solo pasa una base vacía.
+    const cuentas = await listarCuentas(valkey);
+    const ajenas = cuentas.filter((c) => !nuevas.some((n) => n.login === c.login));
     if (ajenas.length) throw new Error(`esa base tiene cuentas que no están en el archivo (${ajenas.map((c) => c.login).join(', ')}): no es de demostración. No se tocó nada`);
-    if (revisar) console.log(`${nuevas.length} cuentas bien escritas; la base no tiene otras.`);
+    if (!await valkey.exists(MARCA_DEMO) && await conDatos()) throw new Error(`esa base tiene datos y no trae la marca de demostración (${MARCA_DEMO}): no la sembró el reinicio. No se tocó nada`);
+    for (const c of cuentas) {
+      const n = nuevas.find((x) => x.login === c.login)!;
+      if (c.rol !== n.rol || c.suspendida || !await tieneContrasena(valkey, c.login, n.contrasena)) throw new Error(`la cuenta ${c.login} de esa base no tiene el rol o la contraseña del archivo: no es de demostración. No se tocó nada`);
+    }
+    if (revisar) console.log(`${nuevas.length} cuentas bien escritas; la base es de demostración.`);
     else {
       if (await valkey.exists('pacientes')) throw new Error('esa base ya tiene pacientes. No se tocó nada');
+      // La marca va antes: si esto se corta a la mitad, la siguiente corrida todavía reconoce la base.
+      await valkey.set(MARCA_DEMO, new Date().toISOString());
       for (const n of nuevas) await crearUsuario(valkey, n);
       console.log(`Cuentas: ${nuevas.map((n) => n.login).join(', ')}`);
     }

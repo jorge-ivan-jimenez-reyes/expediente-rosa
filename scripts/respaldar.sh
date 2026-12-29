@@ -5,6 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/respaldo-comun.sh
+toma_candado; trap suelta_candado EXIT
 
 AJUSTES=$(dc config --environment)
 ajuste() { sed -n "s/^$1=//p" <<<"$AJUSTES"; }
@@ -24,7 +25,7 @@ esac
 mkdir -p "$CARPETA"; cd "$CARPETA"; CARPETA=$PWD; cd - >/dev/null
 NOMBRE="expediente-rosa-$(date -u +%Y%m%dT%H%M%SZ).rdb.age"
 PARCIAL="$CARPETA/.$NOMBRE.parcial"
-trap 'rm -f "$PARCIAL"' EXIT
+trap 'rm -f "$PARCIAL"; suelta_candado' EXIT
 dc exec -T valkey sh -c 'REDISCLI_AUTH=$(cat /run/valkey/respaldo) exec valkey-cli --user respaldo --rdb -' </dev/null \
   | dc run --rm -T age -r "$LLAVE" > "$PARCIAL" || falla "no se pudo copiar o cifrar la base"
 

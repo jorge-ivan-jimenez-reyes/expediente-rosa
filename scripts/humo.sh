@@ -43,11 +43,15 @@ echo "Sesión"
 igual "sin sesión, GET /api/pacientes" "$(pide a "$API/pacientes?comunidad=x")" 401
 igual "sin sesión, POST /api/sync" "$(pide a -X POST "${JSON[@]}" -d '{}' "$API/sync")" 401
 igual "contraseña equivocada" "$(pide a -X POST "${JSON[@]}" -d "{\"usuario\":\"$HUMO_USUARIO\",\"contrasena\":\"no-es-esta\"}" "$API/sesion")" 401
-CUERPO=$(node -e 'console.log(JSON.stringify({usuario:process.argv[1],contrasena:process.argv[2]}))' "$HUMO_USUARIO" "$HUMO_CONTRASENA")
-igual "login" "$(pide sesion -X POST "${JSON[@]}" -d "$CUERPO" "$API/sesion")" 200
+# La contraseña y el token viajan por el entorno y por archivos de $T (solo de este usuario), nunca como
+# argumento de node o de curl: los argumentos se ven con ps.
+export HUMO_USUARIO HUMO_CONTRASENA
+node -e 'console.log(JSON.stringify({usuario:process.env.HUMO_USUARIO,contrasena:process.env.HUMO_CONTRASENA}))' > "$T/entrada"
+igual "login" "$(pide sesion -X POST "${JSON[@]}" -d @"$T/entrada" "$API/sesion")" 200
 TOKEN=$(json sesion token)
 [[ -n "$TOKEN" ]] && ok "entrega token (rol $(json sesion cuenta.rol))" || mal "no entregó token"
-CON=(-H "authorization: Bearer $TOKEN")
+printf 'authorization: Bearer %s\n' "$TOKEN" > "$T/autorizacion"
+CON=(-H @"$T/autorizacion")
 igual "GET /api/sesion con el token" "$(pide a "${CON[@]}" "$API/sesion")" 200
 
 echo "Alta y sync"

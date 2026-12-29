@@ -97,6 +97,11 @@ done
 
 # --- Antes de tocar nada ------------------------------------------------------------------------
 [[ -f .env ]] || falla "falta .env; ver docs/despliegue.md, «Primera vez»"
+# Una operación a la vez: el mismo candado que toman respaldar.sh y demo-prod-reset.sh (scripts/respaldo-comun.sh).
+CANDADO="$PWD/.candado-operacion"
+mkdir "$CANDADO" 2>/dev/null || falla "ya corre otra operación sobre esta instalación (proceso $(cat "$CANDADO/pid" 2>/dev/null || echo desconocido)). Si ya no corre, borra $CANDADO. No cambió nada"
+echo $$ > "$CANDADO/pid"; export CANDADO_DE=$$
+trap 'rm -rf "$CANDADO"' EXIT
 [[ -z "$(git status --porcelain --untracked-files=no)" ]] || falla "hay cambios sin guardar en archivos del repo; guárdalos o deshazlos antes (git status)"
 ANTES_COMMIT=$(git rev-parse HEAD) || falla "esto no es una copia del repo"
 ANTES=$(git rev-parse --short HEAD)

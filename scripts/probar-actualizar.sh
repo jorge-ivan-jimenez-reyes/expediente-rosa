@@ -98,6 +98,16 @@ igual "queda corriendo la nueva" "$(cat "$ESTADO/corriendo")" "$V2"
 trae "dice de dónde a dónde" "$SALIDA" "$V1"
 no_trae "sin cambios en despliegue/, no recrea Valkey" "$LLAMADAS" "--force-recreate"
 no_trae "sin proxy, no usa el perfil tls" "$LLAMADAS" "--profile tls up"
+[[ ! -e "$S/.candado-operacion" ]] && ok "suelta el candado de operación" || mal "dejó el candado de operación"
+
+echo "Mientras corre otra operación (un respaldo, el reinicio de la demostración)"
+mkdir "$S/.candado-operacion"; echo $$ > "$S/.candado-operacion/pid"
+corre
+igual "no empieza" "$CODIGO" 1
+trae "dice que ya corre otra" "$SALIDA" "ya corre otra operación"
+igual "no respalda ni llama a docker" "$LLAMADAS" ""
+[[ "$(cat "$S/.candado-operacion/pid" 2>/dev/null)" == $$ ]] && ok "no le quita el candado" || mal "le quitó el candado a la otra"
+rm -rf "$S/.candado-operacion"
 
 echo "Regreso: la versión nueva no pasa el humo"
 V3=$(touch humo-falla && publica "versión 3: rompe el login")

@@ -184,17 +184,25 @@ Roles: `enfermeria`, `medico`, `coordinacion`, `patologia`. La contraseña se mu
 
 ## Servidor de demostración
 
-Para una instalación con datos ficticios que cualquiera puede probar: `scripts/demo-prod-reset.sh` la regresa a su punto de partida. **Borra toda la base**, así que tiene dos candados. Solo corre si `.env` trae `DEMO=1`, y se niega si la base tiene una cuenta que no esté en el archivo de cuentas de demostración, que es lo que tendría una base con gente de verdad. Nunca pongas `DEMO=1` en un servidor con datos reales.
+Para una instalación con datos ficticios que cualquiera puede probar: `scripts/demo-prod-reset.sh` la regresa a su punto de partida. **Borra toda la base**, así que tiene tres candados, y lo que no puede comprobar lo toma como un no:
+
+1. **El archivo `.env` trae la línea `DEMO=1`.** Se lee el archivo de la carpeta del repo y nada más: la línea exacta, sin comentar, y la última si se repite. Un `DEMO=1` heredado del entorno no cuenta, y sin `.env`, o con uno que no se puede leer, no corre. `DEMO_CUENTAS` se lee igual.
+2. **La base trae la marca de demostración.** Al sembrar, el reinicio deja la llave `demo:marca`, y en las corridas siguientes la exige. Una base con datos y sin esa marca no la sembró este script, y no se toca. La orden que borra vuelve a revisarla en el mismo paso en que borra.
+3. **Las cuentas de la base son las del archivo.** Ni una de más, y cada una con el rol y la contraseña del archivo. Que se llamen igual no basta: una clínica de verdad también puede tener `enfermera`, `medico` y `coordinacion`, pero no con esas contraseñas.
+
+La primera vez no hay marca, y por eso solo se acepta una base vacía: una instalación nueva, donde no hay nada que perder. No hay opción para saltarse la marca. Si el servidor de demostración ya tenía datos sembrados a mano, hay que quitarlos a mano una vez, con el volumen de Valkey (`docker compose -f compose.prod.yml down` y `docker volume rm` del volumen de datos), y después correr el reinicio.
+
+Nunca pongas `DEMO=1` en el `.env` de un servidor con datos reales.
 
 | En `.env` | |
 |---|---|
-| `DEMO` | `1`. Sin eso el script no toca nada. |
-| `DEMO_CUENTAS` | Archivo con las cuentas, fuera del repo. Obligatorio. |
+| `DEMO` | `1`, escrito así en el archivo. Sin eso el script no toca nada. |
+| `DEMO_CUENTAS` | Archivo con las cuentas, fuera del repo. Obligatorio, y también tiene que estar en el archivo. |
 | `DEMO_SEED` | Las pacientes ficticias. Por omisión, `seed/pacientes.json`. |
 | `DEMO_URL` | Por dónde entra la prueba de humo, por ejemplo `https://demo.ejemplo.org`. Por omisión, `http://127.0.0.1:8787`. |
 | `ORGANIZACION` | La de siempre; el script no elige ninguna. Con datos ficticios, `ejemplo`. |
 
-El archivo de cuentas lleva una por línea: `login rol contraseña [Nombre completo]`. Las contraseñas necesitan al menos 10 caracteres y no cambian entre un reinicio y otro, así que quien ya las tiene sigue entrando. Hace falta una cuenta de `coordinacion`: con ella se cargan las pacientes y corre el humo.
+El archivo de cuentas lleva una por línea: `login rol contraseña [Nombre completo]`. Las líneas que empiezan con `#` no cuentan. Las contraseñas necesitan al menos 10 caracteres y no cambian entre un reinicio y otro, así que quien ya las tiene sigue entrando. Por lo mismo, si cambias una contraseña o un rol en el archivo, el siguiente reinicio se niega, porque la base ya no coincide: para cambiarlos hay que empezar con una base vacía, como la primera vez. Hace falta una cuenta de `coordinacion`: con ella se cargan las pacientes y corre el humo.
 
 ```bash
 (umask 077; cat > /etc/expediente-rosa/cuentas-demo.txt <<FIN
@@ -210,7 +218,11 @@ scripts/demo-prod-reset.sh
 
 Lo que hace, en orden: revisa los candados; si hay `RESPALDO_LLAVE_PUBLICA`, corre `scripts/respaldar.sh` y no borra si el respaldo falla; detiene la API y vacía la base; la arranca, crea las cuentas y carga las pacientes; termina con `scripts/humo.sh`. Son unos segundos sin servicio. Queda exactamente lo del seed más la paciente del humo. Las sesiones abiertas se cierran y la base estrena época, así que un teléfono con capturas pendientes ve que la base es otra.
 
-Sale con error si algo falla, y entonces la demostración puede quedar vacía o a medias: vuelve a correrlo. En la máquina necesita `node` y `curl`, que usa el humo. En cron:
+Termina con 0 si quedó lista; con 1 si se negó o falló antes de borrar, y la base quedó como estaba; y con 2 si falló con el borrado ya empezado, y entonces la demostración quedó vacía o a medias: vuelve a correrlo, que la marca se borra al final y la base se sigue reconociendo. En los dos casos dice en qué paso quedó y, si la API estaba detenida, la vuelve a levantar.
+
+No corre a la vez que otro reinicio, un respaldo o una actualización: `demo-prod-reset.sh`, `respaldar.sh` y `actualizar.sh` toman el mismo candado, la carpeta `.candado-operacion` con el número del proceso que lo tiene, y el que llega segundo sale con error sin tocar nada. Si la máquina se apagó a media operación, el respaldo y el reinicio notan que ese proceso ya no existe y siguen; `actualizar.sh` pide borrar la carpeta a mano.
+
+En la máquina necesita `node` y `curl`, que usa el humo. En cron:
 
 ```
 0 4 * * * /ruta/a/expediente-rosa/scripts/demo-prod-reset.sh
@@ -317,7 +329,7 @@ Otra: si encendiste `FIRMAS_COMPRIMIDAS`, antes de regresar a una versión que n
 
 `scripts/probar-actualizar.sh` prueba `actualizar.sh` sin Docker, con un repo de juguete: la ida, y el regreso cuando la versión nueva no construye, no arranca o no pasa el humo.
 
-`scripts/probar-demo-reset.sh` comprueba el reinicio del servidor de demostración: sin `DEMO=1`, o con una cuenta que no es de la demostración, no borra ni reinicia nada; con `DEMO=1` quedan exactamente las pacientes del seed y la del humo, y las cuentas entran con las contraseñas de siempre.
+`scripts/probar-demo-reset.sh` comprueba el reinicio del servidor de demostración. Sin `DEMO=1` en el archivo `.env` (con `DEMO=0`, con `#DEMO=1` o sin archivo, y siempre con `DEMO=1` heredado en el entorno), con una cuenta que no es de la demostración, o con las mismas cuentas pero sin la marca o con otras contraseñas, no detiene la API ni borra una sola llave. Si el respaldo falla no borra, y si falla después de vaciar avisa y sale con 2. Con todo en orden quedan exactamente las pacientes del seed y la del humo, y las cuentas entran con las contraseñas de siempre. La primera parte no usa Docker (`SIN_DOCKER=1` corre solo esa).
 
 El CI corre los cuatro en cada PR.
 

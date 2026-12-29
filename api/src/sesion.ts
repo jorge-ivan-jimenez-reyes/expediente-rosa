@@ -73,6 +73,12 @@ async function coincide(contrasena: string, guardado: string): Promise<boolean> 
   return timingSafeEqual(esperado, await derivar(contrasena, Buffer.from(sal, 'base64'), esperado.length, [N, r, p].map(Number)));
 }
 
+/** Si esa es la contraseña de la cuenta. Sin límite de intentos ni sesión: para las herramientas de línea de órdenes. */
+export async function tieneContrasena(valkey: Valkey, login: string, contrasena: string): Promise<boolean> {
+  const hash = await valkey.hget(K.usuario(normalizarLogin(login)), 'hash');
+  return !!hash && coincide(contrasena, hash);
+}
+
 /** Alta o cambio de contraseña. En los dos casos los tokens anteriores dejan de valer. */
 export async function crearUsuario(valkey: Valkey, d: { login: string; rol: Rol; nombre: string; cedula?: string; contrasena: string }) {
   if (!/^\S.{0,79}$/.test(d.login.trim())) throw new Error('el usuario necesita de 1 a 80 caracteres'); // lo que acepta POST /sesion

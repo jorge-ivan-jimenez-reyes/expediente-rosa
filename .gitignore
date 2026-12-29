@@ -15,6 +15,7 @@ android/.kotlin
 android/**/build
 respaldos/
 .vigilar/
+.candado-operacion/
 android/local.properties
 ios/Config/Local.xcconfig
 *.p8
