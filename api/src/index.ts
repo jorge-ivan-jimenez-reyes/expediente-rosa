@@ -2328,7 +2328,8 @@ raiz.use('*', secureHeaders({
     styleSrc: ["'self'", "'unsafe-inline'"], // el panel pone medidas con style="…"; los scripts, solo de archivo
   },
   xFrameOptions: 'DENY',
-  strictTransportSecurity: false, // la pone el proxy, que es quien tiene https
+  // La pone el proxy, que es quien tiene https. HSTS=1 es para un proxy que no agrega cabeceras (un túnel).
+  strictTransportSecurity: process.env.HSTS === '1' ? 'max-age=31536000' : false,
 }));
 // Son expedientes: ni el navegador ni un proxy guardan copia. El ETag lo recuerda cada cliente.
 raiz.use('/api/*', async (c, next) => { await next(); c.header('Cache-Control', 'no-store'); });
@@ -2349,7 +2350,7 @@ if (process.env.NODE_ENV !== 'test') {
     !r ? '[asistente] responde con cifras directas (ASISTENTE_MODELO=1 activa el modelo de Apple)'
       : r.ok ? `[asistente] modelo de Apple listo (${r.ms} ms)`
         : `[asistente] sin modelo: ${r.error}${r.error === 'sin binario' ? ` en ${ASISTENTE_BIN}` : ''}`));
-  const servidor = serve({ fetch: raiz.fetch, port: Number(process.env.PORT ?? 8787), hostname: '::' }, (i) => console.log(`API en http://localhost:${i.port}/api · panel en /panel`));
+  const servidor = serve({ fetch: raiz.fetch, port: Number(process.env.PORT ?? 8787), hostname: process.env.ESCUCHA ?? '::' }, (i) => console.log(`API en http://localhost:${i.port}/api · panel en /panel`));
   // `docker stop` manda SIGTERM: se terminan las peticiones en curso y se cierra Valkey.
   // El tablero en vivo deja conexiones abiertas para siempre, así que hay un tope.
   const apagar = () => {
