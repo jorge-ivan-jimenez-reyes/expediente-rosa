@@ -252,12 +252,12 @@ La alarma `DiscoLleno` avisa por correo al pasar del 75 %. Las copias `anterior-
 ## Actualizar
 
 ```bash
-scripts/actualizar.sh            # a origin/main; o scripts/actualizar.sh <etiqueta, rama o commit>
+scripts/actualizar.sh            # a origin/main; o scripts/actualizar.sh <rama de origin, etiqueta o commit>
 ```
 
-Hace, en orden: respalda con `scripts/respaldar.sh` si `.env` trae `RESPALDO_LLAVE_PUBLICA`, anota el commit que corre, baja la referencia, pone `VERSION` en `.env` con el commit corto, construye, levanta con `docker compose -f compose.prod.yml up -d --build --wait` y revisa que `/api/salud` conteste con la versión nueva. Si `.env` o el entorno traen `HUMO_USUARIO` y `HUMO_CONTRASENA`, corre además `scripts/humo.sh` contra la API local; ese humo deja una paciente ficticia en la base, así que decide si lo quieres en una instalación con datos reales.
+Hace, en orden: respalda con `scripts/respaldar.sh` si `.env` trae `RESPALDO_LLAVE_PUBLICA`, anota el commit que corre, baja la referencia, pone `VERSION` en `.env` con el commit corto, construye, levanta con `docker compose -f compose.prod.yml up -d --build --wait` y revisa que `/api/salud` conteste con la versión nueva y con Valkey en `PONG`. Si `.env` o el entorno traen `HUMO_USUARIO` y `HUMO_CONTRASENA`, corre además `scripts/humo.sh` contra la API local; ese humo deja una paciente ficticia en la base, así que decide si lo quieres en una instalación con datos reales, y necesita `node` en el servidor.
 
-Si el respaldo falla, no cambia nada. Si falla la construcción, regresa el código y lo que corría nunca se detuvo. Si falla el arranque, la revisión de salud o el humo, regresa sola al commit anterior y lo vuelve a levantar, sin construir: la imagen anterior sigue en la máquina. En los tres casos termina con error y dice qué falló y qué versión quedó. Los datos se quedan como están.
+Si el respaldo falla, no cambia nada. Si falla la construcción, regresa el código y lo que corría nunca se detuvo. Si falla el arranque, la revisión de salud o el humo, regresa sola al commit anterior y lo vuelve a levantar, sin construir: la imagen anterior sigue en la máquina. En los tres casos termina con error y dice qué falló y qué versión quedó. Hace lo mismo si se corta la sesión o alguien lo interrumpe. Regresar no toca la base: si la versión nueva alcanzó a arrancar, lo que haya escrito (una migración, la paciente del humo) se queda, y el script lo avisa.
 
 | Termina con | |
 |---|---|
@@ -265,7 +265,7 @@ Si el respaldo falla, no cambia nada. Si falla la construcción, regresa el cód
 | 1 | No cambió nada, o regresó a la anterior y está corriendo. |
 | 2 | Tampoco levantó la anterior: no hay servicio y hay que entrar a ver. |
 
-Usa el perfil `tls` si el proxy ya corre. Solo recrea Valkey y el proxy cuando cambió algo en `despliegue/`, que es cuando hace falta para que tomen sus archivos nuevos; son unos segundos sin servicio. Se niega a correr si alguien editó archivos del repo en el servidor. `--sin-respaldo` es para una base vacía, que `respaldar.sh` no respalda.
+Usa el perfil `tls` si el proxy ya corre. Solo recrea Valkey y el proxy cuando cambió algo en `despliegue/`, que es cuando hace falta para que tomen sus archivos nuevos; son unos segundos sin servicio. Se niega a correr si alguien editó archivos del repo en el servidor, y también si `/api/salud` no reporta el commit en el que está la carpeta: eso pasa cuando una actualización se cortó sin poder regresar, y «la anterior» sería un commit que nunca corrió. Deja la carpeta en el commit que corre o usa `--forzar`. `VERSION` se cambia en una copia de `.env` que luego toma su lugar, así que un disco lleno no lo deja a medias. `--sin-respaldo` es para una base vacía, que `respaldar.sh` no respalda.
 
 Para regresar a mano a una versión que ya había pasado, `scripts/actualizar.sh <commit anterior>`. Restaura el respaldo solo si la versión nueva dañó los datos, porque se pierde lo capturado desde entonces.
 

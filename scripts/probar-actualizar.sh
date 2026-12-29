@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Ida y regreso de scripts/actualizar.sh, sin Docker ni red: un repo de juguete hace de servidor,
 # y `docker` y `curl` son dobles que anotan lo que se les pide. Lo que un commit de juguete trae
-# decide qué falla: el archivo `no-construye`, `no-arranca` o `humo-falla`.
+# decide qué falla: el archivo `no-construye`, `no-arranca`, `humo-falla` o `version-equivocada`.
 set -uo pipefail
 AQUI=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -21,10 +21,15 @@ version=$(sed -n 's/^VERSION=//p' .env | tail -1)
 echo "$version $*" >> "$BITACORA"
 case " $* " in
   *" ps "*) [[ -f "$ESTADO/proxy" ]] && echo proxy-1; exit 0 ;;
-  *" build "*) [[ -f no-construye ]] && { echo "doble: la imagen no construye" >&2; exit 17; }; exit 0 ;;
+  *" build "*)
+    [[ -f no-construye ]] && { echo "doble: la imagen no construye" >&2; exit 17; }
+    # Como si se cerrara la sesión a media construcción: la señal le llega al script, que es quien llamó.
+    [[ -f "$ESTADO/senal" ]] && { rm "$ESTADO/senal"; kill -HUP "$PPID"; }
+    exit 0 ;;
   *" up "*)
     [[ -f "$ESTADO/no-regresa" && " $* " != *" --build "* ]] && { echo "doble: tampoco arranca la anterior" >&2; exit 1; }
     [[ -f no-arranca ]] && { rm -f "$ESTADO/corriendo"; echo "doble: la API no quedó sana" >&2; exit 1; }
+    [[ -f version-equivocada ]] && version=otra
     echo "$version" > "$ESTADO/corriendo"; exit 0 ;;
   *" logs "*) echo "doble: últimas líneas del log"; exit 0 ;;
 esac
@@ -33,7 +38,7 @@ cat > "$T/bin/curl" <<'FIN'
 #!/usr/bin/env bash
 echo "curl $*" >> "$BITACORA"
 [[ -f "$ESTADO/corriendo" ]] || exit 7
-echo "{\"ok\":true,\"valkey\":\"PONG\",\"cifrado\":true,\"version\":\"$(cat "$ESTADO/corriendo")\"}"
+echo "{\"ok\":true,\"valkey\":\"$(cat "$ESTADO/valkey" 2>/dev/null || echo PONG)\",\"cifrado\":true,\"version\":\"$(cat "$ESTADO/corriendo")\"}"
 FIN
 chmod +x "$T/bin/docker" "$T/bin/curl"
 export PATH="$T/bin:$PATH" BITACORA="$T/bitacora" ESTADO="$T/estado"
@@ -70,7 +75,8 @@ chmod 600 "$S/.env"
 mkdir "$ESTADO"; echo "$V1" > "$ESTADO/corriendo"
 
 # corre [argumentos]: ejecuta el script del servidor y deja salida, código y bitácora nueva.
-corre() { : > "$BITACORA"; (cd "$S" && scripts/actualizar.sh "$@") > "$T/salida" 2>&1; CODIGO=$?; SALIDA=$(cat "$T/salida"); LLAMADAS=$(cat "$BITACORA"); }
+# ANTES_DE, si se pone, es una orden que corre antes en ese mismo proceso (un ulimit, otro PATH).
+corre() { : > "$BITACORA"; (cd "$S" && eval "${ANTES_DE:-:}" && scripts/actualizar.sh "$@") > "$T/salida" 2>&1; CODIGO=$?; SALIDA=$(cat "$T/salida"); LLAMADAS=$(cat "$BITACORA"); }
 en_servidor() { git -C "$S" rev-parse --short HEAD; }
 en_env() { sed -n 's/^VERSION=//p' "$S/.env"; }
 linea() { grep -n -m1 -- "$1" "$BITACORA" | cut -d: -f1; }
@@ -106,6 +112,8 @@ trae "dice que falló el humo" "$SALIDA" "humo"
 trae "enseña lo que dijo el humo" "$SALIDA" "20 bien, 1 mal"
 trae "dice a qué commit regresó" "$SALIDA" "$V2"
 trae "dice qué commit no sirvió" "$SALIDA" "$V3"
+trae "avisa que la nueva llegó a tocar la base" "$SALIDA" "pudo cambiarla"
+no_trae "y no promete que los datos están intactos" "$SALIDA" "los datos no se tocaron"
 
 echo "Regreso: la versión nueva no construye"
 git -C "$T/autor" rm -q humo-falla
@@ -117,6 +125,7 @@ igual "VERSION regresa" "$(en_env)" "$V2"
 no_trae "nunca detuvo lo que corría" "$LLAMADAS" " up "
 trae "dice que falló la construcción" "$SALIDA" "la construcción"
 trae "enseña el error" "$SALIDA" "la imagen no construye"
+trae "aquí sí puede decir que los datos no se tocaron" "$SALIDA" "los datos no se tocaron"
 
 echo "Regreso: la versión nueva no arranca"
 git -C "$T/autor" rm -q no-construye
@@ -179,15 +188,94 @@ trae "con el proxy corriendo, usa el perfil tls" "$LLAMADAS" "--profile tls up -
 rm "$ESTADO/proxy"
 
 echo "La versión que contesta no es la que se pidió"
-V8=$(cd "$T/autor" && echo ocho > version && publica "versión 8")
-cat > "$T/bin/curl" <<'FIN'
-#!/usr/bin/env bash
-echo '{"ok":true,"valkey":"PONG","cifrado":true,"version":"otra"}'
-FIN
+V8=$(cd "$T/autor" && touch version-equivocada && publica "versión 8: contesta con otra versión")
 corre
 igual "termina con error" "$CODIGO" 1
 igual "regresa" "$(en_servidor)" "$V7"
+igual "queda corriendo la anterior" "$(cat "$ESTADO/corriendo")" "$V7"
 trae "dice qué versión contestó" "$SALIDA" "otra"
+
+echo "Valkey no contesta PONG con la versión nueva"
+git -C "$T/autor" rm -q version-equivocada
+V9=$(cd "$T/autor" && echo nueve > version && publica "versión 9")
+echo LOADING > "$ESTADO/valkey"
+corre
+igual "termina con error" "$CODIGO" 1
+igual "regresa" "$(en_servidor)" "$V7"
+trae "dice qué contestó Valkey" "$SALIDA" "LOADING"
+rm "$ESTADO/valkey"
+
+echo "«main» es la rama de origin, no la copia local atrasada"
+igual "la rama local del servidor sigue en la primera versión" "$(git -C "$S" rev-parse --short main)" "$V1"
+corre main
+igual "termina bien" "$CODIGO" 0
+igual "queda en el commit de origin" "$(en_servidor)" "$V9"
+igual "VERSION es el de origin" "$(en_env)" "$V9"
+
+echo "No se puede escribir .env (disco lleno): queda idéntico"
+V10=$(cd "$T/autor" && echo diez > version && publica "versión 10")
+{ printf '# relleno '; head -c 60000 /dev/zero | tr '\0' x; echo; } >> "$S/.env"
+cp -p "$S/.env" "$T/env.antes"
+ANTES_DE='ulimit -f 16' corre
+igual "termina con error" "$CODIGO" 1
+cmp -s "$S/.env" "$T/env.antes" && ok ".env quedó byte por byte como estaba" || mal ".env cambió: mide $(wc -c < "$S/.env") y medía $(wc -c < "$T/env.antes")"
+igual "no deja copias de .env tiradas" "$(ls -a "$S" | grep -c '^\.env\.')" 0
+igual "el código regresa" "$(en_servidor)" "$V9"
+trae "dice que fue VERSION" "$SALIDA" "VERSION"
+no_trae "no construye ni levanta" "$LLAMADAS" " build"
+
+echo ".env es un enlace a otra carpeta"
+mkdir "$T/secretos" && mv "$S/.env" "$T/secretos/env" && ln -s "$T/secretos/env" "$S/.env"
+corre
+igual "termina bien" "$CODIGO" 0
+[[ -L "$S/.env" ]] && ok "el enlace sigue siendo enlace" || mal ".env dejó de ser un enlace"
+igual "VERSION cambió en el archivo de verdad" "$(sed -n 's/^VERSION=//p' "$T/secretos/env")" "$V10"
+igual "el archivo de verdad conserva sus permisos" "$(ls -l "$T/secretos/env" | cut -c1-10)" "-rw-------"
+trae "y su contenido" "$(cat "$T/secretos/env")" "VALKEY_CONTRASENA=ficticia"
+
+echo "Se corta la sesión a media construcción"
+V11=$(cd "$T/autor" && echo once > version && publica "versión 11")
+touch "$ESTADO/senal"
+corre
+igual "termina con error" "$CODIGO" 1
+igual "el código regresa" "$(en_servidor)" "$V10"
+igual "VERSION regresa" "$(en_env)" "$V10"
+trae "dice que fue una interrupción" "$SALIDA" "interrupción"
+no_trae "no levantó nada" "$LLAMADAS" " up "
+igual "sigue corriendo la de antes" "$(cat "$ESTADO/corriendo")" "$V10"
+
+echo "La carpeta dice un commit y corre otro (una corrida que se cortó sin poder regresar)"
+git -C "$S" checkout -q --detach "$V11"
+corre
+igual "se niega" "$CODIGO" 1
+trae "dice que no coinciden" "$SALIDA" "no coinciden"
+trae "dice cuál corre" "$SALIDA" "$V10"
+no_trae "no respalda, construye ni levanta" "$LLAMADAS" "compose -f compose.prod.yml build"
+igual "no mueve la carpeta" "$(en_servidor)" "$V11"
+git -C "$S" checkout -q --detach "$V10"
+rm "$ESTADO/corriendo"
+corre
+igual "también se niega si la API no contesta" "$CODIGO" 1
+trae "y lo dice" "$SALIDA" "«nada»"
+corre --forzar
+igual "con --forzar sigue" "$CODIGO" 0
+igual "y queda en la nueva" "$(en_servidor)" "$V11"
+igual "corriendo" "$(cat "$ESTADO/corriendo")" "$V11"
+
+echo "Hay cuenta de humo pero falta node"
+printf 'HUMO_USUARIO=enfermera\nHUMO_CONTRASENA=ficticia\n' >> "$S/.env"
+V12=$(cd "$T/autor" && echo doce > version && publica "versión 12")
+SIN_NODE=$(IFS=:; for d in $PATH; do [[ -x "$d/node" ]] || printf '%s:' "$d"; done)
+if (PATH=$SIN_NODE; command -v git && command -v awk && command -v bash && ! command -v node) >/dev/null; then
+  ANTES_DE="PATH='$SIN_NODE'" corre
+  igual "termina con error" "$CODIGO" 1
+  trae "dice que falta node" "$SALIDA" "necesita node"
+  no_trae "no construye" "$LLAMADAS" " build"
+  igual "no mueve nada" "$(en_servidor)" "$V11"
+else
+  echo "  --   no se puede quitar node del PATH sin perder git: se salta"
+fi
+grep -v '^HUMO_' "$T/secretos/env" > "$T/env" && cat "$T/env" > "$T/secretos/env"
 
 echo "Cambios locales en el servidor"
 echo local >> "$S/version"
