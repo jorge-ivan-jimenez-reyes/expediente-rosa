@@ -25,7 +25,7 @@ const info = await db.info('memory'), dato = (k: string) => Number(new RegExp(`^
 const usada = dato('used_memory'), pacientes = await db.scard('pacientes');
 for (const [f, { n, bytes }] of [...por].sort((a, b) => b[1].bytes - a[1].bytes)) if (bytes > 0.2 * MB) console.log([f.padEnd(36), String(n).padStart(7), `${(bytes / MB).toFixed(1).padStart(7)} MB`, `${Math.round(bytes / n)} B`].join('\t'));
 const ajuste = process.env.VALKEY_MAXMEMORY, partes = /^maxmemory (\d+)(mb|gb)$/m.exec(ajuste ? `maxmemory ${ajuste}` : readFileSync(new URL('../../despliegue/valkey.conf', import.meta.url), 'utf8'));
-if (!partes) { console.error(`VALKEY_MAXMEMORY (${ajuste}) se escribe como 512mb o 1gb.`); process.exit(2); }
+if (!partes) { console.error(ajuste ? `VALKEY_MAXMEMORY (${ajuste}) se escribe como 512mb o 1gb.` : 'despliegue/valkey.conf no trae un maxmemory en mb o gb.'); process.exit(2); }
 const [, cifra, unidad] = partes;
 const tope = Number(cifra) * (unidad === 'gb' ? 1024 : 1);
 console.log(`\nTotal ${(usada / MB).toFixed(0)} MB (RSS ${(dato('used_memory_rss') / MB).toFixed(0)}) · ${pacientes} pacientes, ${Math.round(usada / pacientes)} B cada una · tope de producción ${tope} MB: ${usada / MB < tope ? `cabe, al ${Math.round((usada / MB / tope) * 100)}%` : 'NO CABE'}`);

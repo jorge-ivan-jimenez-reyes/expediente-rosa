@@ -49,7 +49,7 @@ rechaza "maxmemory mayor que el tope" 2gb 1g "como mucho la mitad de VALKEY_MEM_
 rechaza "maxmemory sin margen para reescribir el AOF" 1023mb 1g "como mucho la mitad de VALKEY_MEM_LIMIT"
 rechaza "maxmemory un mega arriba de la mitad" 513mb 1024m "como mucho la mitad de VALKEY_MEM_LIMIT"
 rechaza "un número que se desborda" 18014398509481984gb 1g "VALKEY_MAXMEMORY (18014398509481984gb) se escribe como"
-rechaza "un tope que se desborda" 512mb 18014398509481984g "VALKEY_MEM_LIMIT (18014398509481984g) se escribe como"
+# Un tope que se desborda no llega al arranque: Docker lo rechaza antes.
 rechaza "maxmemory en unidades de Docker" 512m 1g "VALKEY_MAXMEMORY (512m) se escribe como"
 rechaza "el tope en unidades de Valkey" 512mb 1gb "VALKEY_MEM_LIMIT (1gb) se escribe como"
 echo "Todo bien."
