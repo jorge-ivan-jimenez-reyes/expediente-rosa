@@ -2,6 +2,7 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { createMiddleware } from 'hono/factory';
+import { routePath } from 'hono/route';
 import { streamSSE } from 'hono/streaming';
 import { serve, type HttpBindings } from '@hono/node-server';
 import Valkey from 'iovalkey';
@@ -67,6 +68,8 @@ const K = {
   par: (a: string, b: string) => `duplicado:${[a, b].sort().join('|')}`,
   distintas: (id: string) => `distintas:${id}`,
   eventos: 'eventos',
+  // Quién leyó fichas (stream aparte: no engorda la bitácora de cambios ni lo que recorre el asistente).
+  lecturas: 'lecturas',
   // C1: estudios anormales por atender, ordenados por fecha límite (score = epoch ms).
   seguimiento: 'seguimiento',
   segEstudio: (estudioId: string) => `seguimiento:estudio:${estudioId}`,
@@ -1122,7 +1125,7 @@ async function leerEpoca(): Promise<string> {
 
 // --- Rutas ------------------------------------------------------------------
 // Sin CORS: el panel se sirve desde esta misma API y la app de iPhone no lo necesita.
-type Entorno = { Bindings: Partial<HttpBindings>; Variables: { cuenta: Cuenta; token: string } };
+type Entorno = { Bindings: Partial<HttpBindings>; Variables: { cuenta: Cuenta; token: string; lectura?: Leido } };
 const app = new Hono<Entorno>().basePath('/api');
 
 // Todo /api pide sesión, salvo estas. Una ruta nueva queda cerrada por omisión
@@ -1216,6 +1219,57 @@ const quien = (c: { get: (k: 'cuenta') => Cuenta }) => c.get('cuenta').nombre;
 const firma = (c: { get: (k: 'cuenta') => Cuenta }) => ({ autor: quien(c), login: c.get('cuenta').login });
 /** Lo que esta cuenta puede ver de un dato (ver vista.ts). */
 const ver = (c: { get: (k: 'cuenta') => Cuenta }, clase: Parameters<typeof vista>[1], dato: object) => vista(c.get('cuenta').rol, clase, dato);
+
+// --- Bitácora de lecturas (stream `lecturas`) --------------------------------
+// Quién, cuándo, por qué ruta y de quién eran las fichas que se llevó. Nunca lo leído ni lo que se buscó.
+// Lleva lo mismo que la bitácora de cambios (ids de ficha, login y nombre de la cuenta), y nada de lo que va cifrado.
+// Una escritura por petición: una ficha va con su id; hasta MAX_IDS_LECTURA, con la lista; más, solo cuántas.
+type Leido = { pacientes: string[]; comunidad?: string; enVivo?: true };
+export const MAX_IDS_LECTURA = 50;
+/** La ruta dice de quién son las fichas que entrega. Sin fichas (lista vacía) no queda renglón. */
+function leyo(c: Context<Entorno>, pacientes: Iterable<string | null | undefined>, extra: Omit<Leido, 'pacientes'> = {}) {
+  c.set('lectura', { pacientes: [...new Set([...pacientes].filter((id): id is string => !!id))], ...extra });
+}
+export const comandoLectura = (ruta: string, cuenta: Pick<Cuenta, 'nombre' | 'login' | 'rol'>, { pacientes, comunidad, enVivo }: Leido): Comando => {
+  const n = pacientes.length;
+  return ['xadd', K.lecturas, '*', 'ruta', ruta, 'autor', cuenta.nombre, 'login', cuenta.login, 'rol', cuenta.rol,
+    ...(enVivo ? ['enVivo', 1] : ['n', n]), ...(n === 1 ? ['pacienteId', pacientes[0]!] : n > 1 && n <= MAX_IDS_LECTURA ? ['pacientes', pacientes.join(',')] : []),
+    ...(comunidad ? ['comunidad', comunidad] : [])];
+};
+/**
+ * Va en toda ruta que entrega datos de pacientes (lo comprueba test/lecturas.test.ts recorriendo app.routes).
+ * El renglón se escribe antes de contestar: si no se pudo anotar, o la ruta no dijo de quién eran, no se entrega.
+ */
+const lee = () => Object.assign(createMiddleware<Entorno>(async (c, next) => {
+  const ruta = `${c.req.method} ${routePath(c).replace(/^\/api/, '')}`;
+  await next();
+  if (c.res.status >= 400) return;
+  const leido = c.get('lectura');
+  if (!leido) throw new Error(`[lecturas] ${ruta} entregó datos sin decir de quién eran`);
+  if (!leido.pacientes.length && !leido.enVivo) return;
+  const [xadd, ...args] = comandoLectura(ruta, c.get('cuenta'), leido);
+  await valkey.call(xadd as string, ...args);
+}), { lectura: true as const });
+/**
+ * Las rutas que no llevan `lee()`, y por qué. Una ruta nueva que no esté aquí tiene que llevarlo.
+ * Las que escriben ya dejan su renglón en la bitácora de cambios.
+ */
+export const SIN_LECTURA: Record<string, string> = {
+  'GET /api/organizacion': 'datos de la organización',
+  'GET /api/salud': 'estado del servidor',
+  'POST /api/sesion': 'entrar', 'GET /api/sesion': 'la cuenta propia', 'DELETE /api/sesion': 'salir',
+  'POST /api/sync': 'escribe: cada evento queda en la bitácora de cambios; de las parecidas solo devuelve ids',
+  'POST /api/duplicados/resolver': 'escribe: queda en la bitácora de cambios',
+  'GET /api/decisiones': 'solo ids de fichas unidas o separadas, sin datos de nadie',
+  'POST /api/seguimiento/:estudioId/atendido': 'escribe: queda en la bitácora de cambios',
+  'GET /api/jornada/:comunidad': 'conteos del día, sin fichas',
+  'POST /api/conflictos/:id/resolver': 'escribe: queda en la bitácora de cambios',
+  'POST /api/estudios/:id/interpretacion': 'escribe: queda en la bitácora de cambios; devuelve lo que se acaba de capturar',
+  'POST /api/estudios/:id/avisado': 'escribe: queda en la bitácora de cambios',
+  'GET /api/resumen': 'cifras agregadas, sin fichas',
+  'GET /api/estadisticas': 'totales, sin fichas',
+  'POST /api/jornadas': 'jornadas programadas, sin pacientes', 'GET /api/jornadas': 'jornadas y conteos, sin fichas', 'DELETE /api/jornadas/:id': 'jornadas programadas, sin pacientes',
+};
 
 app.get('/organizacion', (c) => c.json(publica(ORGANIZACION)));
 app.get('/salud', async (c) => c.json({ ok: true, valkey: await valkey.ping(), cifrado: cifradoActivo(), version: process.env.VERSION ?? 'desarrollo' }));
@@ -1343,37 +1397,41 @@ app.post('/sync', solo(...BRIGADA), async (c) => {
 // para poder reconocerlas sin señal.
 // Quien baja sabe así de qué base es, aunque la hayan restaurado entre una petición y otra.
 const conEpoca = async (c: Context) => c.header('X-Epoca', await leerEpoca());
-app.get('/pacientes', solo(...BRIGADA), etag({ retainedHeaders: [...RETAINED_304_HEADERS, 'x-epoca'] }), sinUnionEnMedio(async (c) => {
+app.get('/pacientes', solo(...BRIGADA), lee(), etag({ retainedHeaders: [...RETAINED_304_HEADERS, 'x-epoca'] }), sinUnionEnMedio(async (c) => {
   const comunidad = c.req.query('comunidad')?.trim();
   // Todas de un golpe, nadie: con 60,000 son 75 MB y tumban la API. Las cifras del panel salen de /resumen.
   if (!comunidad) return c.json({ error: 'Elige una comunidad para bajar a sus pacientes.' }, 400);
   await conEpoca(c);
   const ids = await valkey.smembers(K.comunidad(comunidad));
   const pacientes = [];
-  for (const lote of enLotes(ids)) for (const p of await leerFichas(lote)) pacientes.push(ver(c, 'paciente', p));
+  const leidas: string[] = [];
+  for (const lote of enLotes(ids)) for (const p of await leerFichas(lote)) { leidas.push(p.id); pacientes.push(ver(c, 'paciente', p)); }
+  leyo(c, leidas, { comunidad: claveComunidad(comunidad) });
   return c.json(pacientes);
 }));
 
-app.get('/pacientes/:id', solo(...TODOS), sinUnionEnMedio(async (c) => {
+app.get('/pacientes/:id', solo(...TODOS), lee(), sinUnionEnMedio(async (c) => {
   await conEpoca(c);
   const p = await leerPaciente(c.req.param('id')!);
   if (!p) return c.json({ error: 'no existe' }, 404);
+  leyo(c, [p.id]);
   return c.json(ver(c, 'paciente', { ...p, ...(await resumenConsentimiento(p.id)), ...(await leerHistorial(p.id)) }));
 }));
 
 // Las firmas, solo para coordinación, y queda anotado que las vio. De una ficha unida, las de la que quedó.
-app.get('/pacientes/:id/consentimientos', solo(...COORD), async (c) => {
+app.get('/pacientes/:id/consentimientos', solo(...COORD), lee(), async (c) => {
   const id = c.req.param('id');
   if (!(await valkey.hexists(K.paciente(id), 'id'))) return c.json({ error: 'no existe' }, 404);
   const leido = await leerSinUnion(async () => { const viva = await fichaViva(id); return { viva, firmas: await leerConsentimientos(viva.id) }; });
   if (!leido) return UNIENDO();
   await bitacora({ tipo: 'consentimiento-consultado', ...deQuien(leido.viva, id), ...firma(c) });
+  leyo(c, [leido.viva.id]);
   return c.json(leido.firmas);
 });
 
 // Cola de revisión para la coordinadora: ella decide, nunca el sistema solo.
 const Paginado = z.object({ limite: z.coerce.number().int().min(1).max(500).default(50), cursor: z.string().max(2000).optional() });
-app.get('/duplicados', solo(...COORD), async (c) => {
+app.get('/duplicados', solo(...COORD), lee(), async (c) => {
   const q = Paginado.safeParse(c.req.query());
   if (!q.success) return c.json({ error: q.error.issues }, 400);
   const cursor = q.data.cursor ? deCursor(q.data.cursor) : undefined;
@@ -1384,6 +1442,7 @@ app.get('/duplicados', solo(...COORD), async (c) => {
     const [a, b] = [fichas[2 * i], fichas[2 * i + 1]];
     return { ...par, a: a && ver(c, 'paciente', a), b: b && ver(c, 'paciente', b) };
   });
+  leyo(c, fichas.map((p) => p?.id));
   return c.json({ ...pagina, pares });
 });
 
@@ -1438,9 +1497,14 @@ async function porAvisar(comunidad?: string) {
 }
 
 // C1: lo anormal tiene que llegar a tratamiento. Vencidos primero.
-app.get('/seguimiento', solo(...BRIGADA), sinUnionEnMedio(async (c) => {
+app.get('/seguimiento', solo(...BRIGADA), lee(), sinUnionEnMedio(async (c) => {
   const comunidad = c.req.query('comunidad');
-  if (c.get('cuenta').rol === 'enfermeria') return c.json((await porAvisar(comunidad)).map((f) => ver(c, 'seguimiento', f)));
+  const filtro = comunidad ? { comunidad: claveComunidad(comunidad) } : {};
+  if (c.get('cuenta').rol === 'enfermeria') {
+    const filas = await porAvisar(comunidad);
+    leyo(c, filas.map((f) => f.paciente.id), filtro);
+    return c.json(filas.map((f) => ver(c, 'seguimiento', f)));
+  }
   const ahora = Date.now();
   const filas = await valkey.zrange(K.seguimiento, 0, -1, 'WITHSCORES');
   const infos = await leerHashes(chunk2(filas).map(([id]) => K.segEstudio(id)));
@@ -1448,11 +1512,12 @@ app.get('/seguimiento', solo(...BRIGADA), sinUnionEnMedio(async (c) => {
   // De quién es lo dice la ficha donde está el estudio. Lo anotado en `info` solo vale si el estudio ya no aparece.
   const pacientes: (TPaciente | null)[] = [];
   for (const lote of enLotes(infos.map((x, i) => K.paciente(estudios[i]?.pacienteId ?? x.pacienteId ?? '')))) pacientes.push(...(await leerHashes(lote)).map(abrirPaciente));
-  const out = [];
+  const out = [], leidas: string[] = [];
   for (const [i, [estudioId, puntaje]] of chunk2(filas).entries()) {
     const limite = Number(puntaje), info = infos[i], estudio = estudios[i]?.e, p = pacientes[i];
     if (!p) continue;
     if (comunidad && claveComunidad(p.comunidad) !== claveComunidad(comunidad)) continue;
+    leidas.push(p.id);
     out.push(ver(c, 'seguimiento', {
       estudioId, tipo: info.tipo ?? estudio?.tipo, fecha: info.fecha ?? estudio?.fecha, motivo: info.motivo ?? (estudio && decidirSeguimiento(estudio)?.motivo) ?? 'resultado anormal',
       fechaLimite: new Date(limite).toISOString(), resultado: estudio?.resultado, interpretadoEn: estudio?.interpretadoEn,
@@ -1462,6 +1527,7 @@ app.get('/seguimiento', solo(...BRIGADA), sinUnionEnMedio(async (c) => {
       ...(estudio?.avisadoEn ? { avisadoEn: estudio.avisadoEn } : {}), // avisar no lo cierra: falta que la atiendan
     }));
   }
+  leyo(c, leidas, filtro);
   return c.json(out);
 }));
 
@@ -1476,7 +1542,7 @@ async function* conflictosDeEstudio() {
 /** Un teléfono lo marcó anormal, pero patología todavía no lo lee: no tiene plazo, y tampoco se queda callado. */
 const porConfirmar = (e: TEstudioGuardado) => e.etapa === 'en-laboratorio' && !!e.declarado
   && !!decidirSeguimiento({ tipo: e.tipo, resultado: 'pendiente', ...e.declarado });
-app.get('/seguimiento/incompletos', solo('medico', 'coordinacion'), sinUnionEnMedio(async (c) => {
+app.get('/seguimiento/incompletos', solo('medico', 'coordinacion'), lee(), sinUnionEnMedio(async (c) => {
   const comunidad = c.req.query('comunidad');
   const esImagen = (e: TEstudio) => e.tipo === 'mastografia' || e.tipo === 'ultrasonido';
   const plazos = await valkey.zrange(K.seguimiento, 0, -1, 'WITHSCORES');
@@ -1512,6 +1578,7 @@ app.get('/seguimiento/incompletos', solo('medico', 'coordinacion'), sinUnionEnMe
       out.push(fila(p, e, motivo));
     }
   }
+  leyo(c, out.map((f) => f.paciente.id), comunidad ? { comunidad: claveComunidad(comunidad) } : {});
   return c.json(out.sort((a, b) => Date.parse(a.fecha) - Date.parse(b.fecha)));
 }));
 // Se quita solo lo que se leyó: patología pudo escribir otro resultado en medio.
@@ -1544,8 +1611,10 @@ app.post('/seguimiento/:estudioId/atendido', solo('medico', 'coordinacion'), asy
 // C2: tablero de la jornada. Foto del día y, en vivo, cada alta/estudio/duplicado.
 app.get('/jornada/:comunidad', solo(...BRIGADA), async (c) => c.json(ver(c, 'conteo', await leerConteo(c.req.param('comunidad'), c.req.query('dia') ?? hoy()))));
 
-app.get('/jornada/:comunidad/en-vivo', solo(...BRIGADA), (c) => {
+app.get('/jornada/:comunidad/en-vivo', solo(...BRIGADA), lee(), (c) => {
   const comunidad = c.req.param('comunidad');
+  // Cada aviso trae el id y el folio de una paciente; cuántos serán no se sabe al abrir. Queda quién abrió el tablero y de qué comunidad.
+  leyo(c, [], { comunidad: claveComunidad(comunidad), enVivo: true });
   return streamSSE(c, async (stream) => {
     const cola: string[] = [];
     let despertar: (() => void) | null = null;
@@ -1598,7 +1667,7 @@ const Buscar = z.object({
   edad: z.coerce.number().int().min(0).max(120).optional(), nacimiento: z.string().optional(),
   comunidad: z.string().optional(), k: z.coerce.number().int().min(1).max(50).default(10),
 });
-app.get('/buscar', solo(...BRIGADA), async (c) => {
+app.get('/buscar', solo(...BRIGADA), lee(), async (c) => {
   const q = Buscar.safeParse(c.req.query());
   if (!q.success) return c.json({ error: q.error.issues }, 400);
   const { k, ...resto } = q.data, datos = conEdadFechada(resto, hoy()); // la edad que se busca es la de hoy
@@ -1619,6 +1688,7 @@ app.get('/buscar', solo(...BRIGADA), async (c) => {
     for (const [i, ficha] of fichas.entries()) if (ficha && ficha.id === lote[i]!.id && !(ficha as ReturnType<typeof fichaDe>).fusionadaEn) mejores.push({ ficha, ...comparar(datos, ficha as DatosPaciente) });
     mejores.sort((a, b) => b.puntaje - a.puntaje);
   }
+  leyo(c, mejores.slice(0, k).map(({ ficha }) => ficha.id)); // quiénes salieron; lo que se tecleó para buscar no se guarda
   return c.json({ motor: m, resultados: mejores.slice(0, k).map(({ ficha, puntaje, razones }) => {
     const distancia = distancias.get(ficha.id)!;
     return { paciente: ver(c, 'paciente', ficha), puntaje, razones, posible: puntaje >= UMBRAL_POSIBLE, ...(Number.isNaN(distancia) ? {} : { distancia }) };
@@ -1821,8 +1891,9 @@ async function leerConflicto(id: string) {
   };
 }
 
-app.get('/conflictos', solo(...COORD), async (c) => {
+app.get('/conflictos', solo(...COORD), lee(), async (c) => {
   const out = (await Promise.all((await valkey.zrange(K.conflictos, 0, 100)).map(leerConflicto))).filter((cf) => cf !== null);
+  leyo(c, out.flatMap((cf) => [cf.paciente?.id, 'pacienteActual' in cf ? cf.pacienteActual?.id : undefined]));
   return c.json(out);
 });
 
@@ -1874,7 +1945,7 @@ app.post('/conflictos/:id/resolver', solo(...COORD), async (c) => {
 
 // --- Bitácora (Reto 1): quién, qué, cuándo, de qué paciente. Sin datos clínicos.
 const Bitacora = z.object({ limite: z.coerce.number().int().min(1).max(500).default(50), pacienteId: z.string().optional() });
-app.get('/bitacora', solo(...COORD), async (c) => {
+app.get('/bitacora', solo(...COORD), lee(), async (c) => {
   const q = Bitacora.safeParse(c.req.query());
   if (!q.success) return c.json({ error: q.error.issues }, 400);
   const { limite, pacienteId } = q.data;
@@ -1914,6 +1985,34 @@ app.get('/bitacora', solo(...COORD), async (c) => {
     if (filas.length < 500) break;
     fin = '(' + filas[filas.length - 1][0];
   }
+  leyo(c, out.flatMap((f) => [f.pacienteId, f.otraPacienteId] as (string | null | undefined)[]));
+  return c.json(out);
+});
+
+// Quién leyó qué. Solo coordinación, como la bitácora de cambios; y consultarla también queda anotado.
+// De una lista de más de MAX_IDS_LECTURA fichas solo se sabe cuántas eran y, si se pidió por comunidad, de cuál.
+const Lecturas = z.object({ limite: z.coerce.number().int().min(1).max(500).default(50), pacienteId: z.string().optional(), login: z.string().optional() });
+app.get('/bitacora/lecturas', solo(...COORD), lee(), async (c) => {
+  const q = Lecturas.safeParse(c.req.query());
+  if (!q.success) return c.json({ error: q.error.issues }, 400);
+  const { limite, pacienteId, login } = q.data, out = [], vistas: string[] = [];
+  for (let fin = '+'; out.length < limite;) {
+    const filas = (await valkey.xrevrange(K.lecturas, fin, '-', 'COUNT', 500)) as [string, string[]][];
+    for (const [sid, plano] of filas) {
+      const f = Object.fromEntries(chunk2(plano)) as Record<string, string>, pacientes = f.pacienteId ? [f.pacienteId] : f.pacientes?.split(',') ?? [];
+      if ((pacienteId && !pacientes.includes(pacienteId)) || (login && f.login !== login)) continue;
+      vistas.push(...pacientes);
+      out.push({
+        id: sid, cuando: new Date(Number(sid.split('-')[0])).toISOString(), ruta: f.ruta, autor: f.autor ?? null, login: f.login ?? null, rol: f.rol ?? null,
+        pacienteId: f.pacienteId ?? null, ...(f.pacientes ? { pacientes } : {}), n: f.n ? Number(f.n) : null,
+        ...(f.comunidad ? { comunidad: f.comunidad } : {}), ...(f.enVivo ? { enVivo: true } : {}),
+      });
+      if (out.length >= limite) break;
+    }
+    if (filas.length < 500) break;
+    fin = `(${filas[filas.length - 1]![0]}`;
+  }
+  leyo(c, vistas);
   return c.json(out);
 });
 
@@ -2063,7 +2162,7 @@ async function cambiarEstudio(id: string, fn: (e: TEstudioGuardado) => Partial<T
 }
 
 // Cola del patólogo: papanicolaous en laboratorio, el que más espera primero.
-app.get('/patologia', solo('patologia', 'coordinacion'), sinUnionEnMedio(async (c) => {
+app.get('/patologia', solo('patologia', 'coordinacion'), lee(), sinUnionEnMedio(async (c) => {
   const f = Filtros.safeParse(c.req.query());
   if (!f.success) return c.json({ error: f.error.issues }, 400);
   const filas = chunk2(await valkey.zrange(K.patologia, 0, -1, 'WITHSCORES'));
@@ -2086,6 +2185,7 @@ app.get('/patologia', solo('patologia', 'coordinacion'), sinUnionEnMedio(async (
       diasEsperando: Math.max(0, Math.floor((ahora - Number(score)) / DIA_MS)),
     };
   }
+  leyo(c, (out.filter(Boolean) as { paciente: { id?: string } }[]).map((f) => f.paciente.id));
   return c.json(out.filter(Boolean));
 }));
 
@@ -2537,7 +2637,7 @@ const PreguntaAsistente = z.object({
   pregunta: z.string().trim().min(1).max(500),
   comunidad: z.string().trim().max(80).optional(),
 });
-app.post('/asistente', solo(...COORD), async (c) => {
+app.post('/asistente', solo(...COORD), lee(), async (c) => {
   const body = PreguntaAsistente.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: body.error.issues }, 400);
   const { pregunta, comunidad } = body.data;
@@ -2556,6 +2656,9 @@ app.post('/asistente', solo(...COORD), async (c) => {
   }
   // Bitácora: quién consultó. Nunca la pregunta ni la respuesta.
   if (process.env.ASISTENTE_BITACORA !== '0') await bitacora({ tipo: 'consulta-asistente', ...firma(c) });
+  // De quién habla lo que se le entregó: las fichas cuyos folios entraron a la respuesta. Ni la pregunta ni la respuesta.
+  const deFolio = new Map(fuente.pacientes.map((p) => [p.folio, p.id]));
+  leyo(c, Object.keys(a.datos.folios).map((folio) => deFolio.get(folio)));
   return c.json({ respuesta, motor, ...(motivo ? { motivo } : {}), ms: r?.ms ?? 0, datosUsados: a.datos });
 });
 
@@ -2618,4 +2721,6 @@ if (process.env.NODE_ENV !== 'test') {
     process.once('SIGINT', apagar);
   }
 }
+/** Solo las rutas de /api, con sus handlers tal cual: las pruebas las recorren. */
+export { app as api };
 export default raiz;

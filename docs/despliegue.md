@@ -467,7 +467,30 @@ pnpm caidas --llena --contenedor <el de ese Valkey>
 
 - Un simulacro de restauración en la máquina de verdad, con una persona siguiendo estos pasos. La ida y vuelta la prueba un script, no se ha hecho en AWS.
 - La llave de los respaldos y `CLAVE_DATOS` guardadas por separado, al alcance de dos personas.
-- Autorización por recurso, bitácora de lecturas y firma del consentimiento en el servidor.
+- Autorización por recurso y firma del consentimiento en el servidor. La bitácora de lecturas ya está: ver abajo.
 - El stack creado en una cuenta de AWS dedicada, contrato de encargo y aviso de privacidad.
 - Cuánto tiempo se guardan los respaldos, decidido con quien lleve la parte legal.
 - Revisión de una persona sobre el login.
+
+## Bitácora de lecturas
+
+Además de la bitácora de cambios hay otra que anota quién leyó fichas. Va en su propio stream de Valkey, `lecturas`, y tampoco se recorta.
+
+**Qué guarda.** Un renglón por petición que entregó datos de pacientes: la ruta, el nombre y el login de la cuenta, su rol, la hora y de quién eran las fichas. Si fue una, su id; si fueron hasta 50, la lista de ids; si fueron más, solo cuántas y, cuando se pidió por comunidad, de cuál. Del tablero en vivo queda quién lo abrió y de qué comunidad. No guarda nombres, folios, resultados ni lo que se tecleó para buscar. Lleva los mismos identificadores que la bitácora de cambios, en claro como ahí: ninguno de los datos que van cifrados con `CLAVE_DATOS`.
+
+**Qué rutas.** Abrir una ficha, bajar una comunidad, buscar, seguimiento e incompletos, la cola de patología, duplicados, conflictos, firmas, la bitácora de cambios, el asistente cuando su respuesta nombra pacientes, y la propia bitácora de lecturas. Las que solo dan cifras o escriben están en `SIN_LECTURA` (`api/src/index.ts`) con su porqué. Una ruta nueva que no lleve `lee()` ni esté en esa lista hace fallar las pruebas (`api/test/lecturas.ts`).
+
+**Si no se puede anotar, no se entrega.** El renglón se escribe antes de contestar. Una petición que no entregó fichas (404, 403, lista vacía) no deja renglón.
+
+**Quién la ve.** Solo coordinación, igual que la de cambios, y consultarla también queda anotado:
+
+```bash
+GET /api/bitacora/lecturas?pacienteId=<id>&limite=50   # quién abrió la ficha de una paciente
+GET /api/bitacora/lecturas?login=<cuenta>              # qué leyó una cuenta
+```
+
+Una descarga de más de 50 fichas no nombra a cada paciente: para saber quién se llevó la ficha de alguien hay que mirar también las descargas de su comunidad. El panel todavía no tiene pantalla para esto.
+
+**Cuánto cuesta.** Medido el 29-dic-2026 en una laptop, con Valkey 8.1 y el AOF en `always`, una sola corrida de `pnpm test reto1`: cada renglón tarda de 3.5 a 4 ms en escribirse, casi todo el `fsync`, y ocupa 134 bytes; abrir una ficha con su renglón quedó en 9 ms de p50 y 12 ms de p95. No es la máquina de AWS: con un disco más lento el renglón tarda lo que tarde su `fsync`. Un millón de lecturas son unos 134 MB de memoria: cuenta con eso al dimensionar, porque esta bitácora crece con el uso aunque no entren pacientes.
+
+**Regresar.** Una versión anterior de la API ignora el stream `lecturas` y lee la base igual. No hay migración.

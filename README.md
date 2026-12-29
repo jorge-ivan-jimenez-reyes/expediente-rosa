@@ -223,6 +223,7 @@ Todo va bajo `/api`. El detalle de cada respuesta está en [`SPEC.md`](SPEC.md#e
 | `GET /resumen?estado=&comunidad=` | Personas, estudios y anormales por estado y comunidad |
 | `GET /jornada/:comunidad` · `GET /jornada/:comunidad/en-vivo` | Conteo del día; en vivo por Server-Sent Events |
 | `GET /bitacora` · `GET /estadisticas` · `GET /salud` | Bitácora, totales y estado de la API |
+| `GET /bitacora/lecturas` | Quién leyó qué ficha y cuándo; solo coordinación. Ver [`docs/despliegue.md`](docs/despliegue.md#bitácora-de-lecturas) |
 | `POST /asistente` | Pregunta en español; responde con cifras de la API en una redacción fija o, si se activa, del modelo de Apple |
 
 Valkey guarda cada paciente en un hash con versión, los estudios en listas y las visitas en un sorted set por fecha. Las llaves de envío van con `SET NX` y caducan en 30 días, y así un reenvío no duplica. Hay sets por apellido fonético y por apellido más año para comparar solo contra candidatas probables, y un índice vectorial de valkey-search sobre trigramas fonéticos del nombre. Duplicados, seguimiento, conflictos y muestras por interpretar van en sorted sets; la bitácora en un stream, y el conteo en vivo de la jornada en un canal pub/sub por comunidad. La lógica de coincidencias está en `api/src/coincidencias.ts` y sus puertos en `ios/ExpedienteRosa/Coincidencias/` y `android/nucleo/`; los tres dan el mismo resultado con los casos de `contrato/casos-coincidencias.json`.

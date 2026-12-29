@@ -314,3 +314,6 @@ describe('bitácora', () => {
     expect(deB[0]).toMatchObject({ tipo: 'duplicado-separar', pacienteId: a.id, otraPacienteId: b.id, autor: 'coord-2' });
   });
 });
+
+// La bitácora de lecturas se prueba aquí, en esta base y después de lo de arriba: ver test/lecturas.ts.
+await import('./lecturas');

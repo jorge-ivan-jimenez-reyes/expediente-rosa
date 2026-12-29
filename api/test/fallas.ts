@@ -35,7 +35,7 @@ export function inyectar(valkey: Valkey, otro: Valkey) {
   function caerEn(n: number) {
     let cuenta = 0, muerto = false, enMulti = false;
     (valkey as any).sendCommand = (cmd: any, stream: any) => {
-      const deLaSesion = String(cmd.args[0]).startsWith('sesion:'); // renovar la sesión no es del evento
+      const deLaSesion = /^sesion:|^lecturas$/.test(String(cmd.args[0])); // renovar la sesión y anotar una lectura no son del evento
       if (!enMulti && !deLaSesion && ESCRIBE.has(cmd.name) && ++cuenta === n) muerto = true;
       if (cmd.name === 'multi') enMulti = true;
       if (cmd.name === 'exec') enMulti = false;
@@ -50,7 +50,7 @@ export function inyectar(valkey: Valkey, otro: Valkey) {
   async function foto() {
     const out: Record<string, unknown> = {};
     for (const k of (await otro.keys('*')).sort()) {
-      if (/^(usuario|sesion|dispositivo|limite):|^epoca$/.test(k)) continue; // de quien entra o de la base, no del evento
+      if (/^(usuario|sesion|dispositivo|limite):|^epoca$|^lecturas$/.test(k)) continue; // de quien entra, de quien lee o de la base, no del evento
       if (/^resumen:/.test(k)) continue; // sumas que se rehacen desde lo demás; las compara test/resumen-rapido.test.ts
       const t = await otro.type(k);
       if (t === 'string') out[k] = await otro.get(k);
