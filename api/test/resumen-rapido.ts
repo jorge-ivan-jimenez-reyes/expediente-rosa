@@ -1,15 +1,14 @@
 // El resumen rápido (sumas por lugar, mantenidas al escribir) contra el completo (recorre a todas).
-// Tienen que dar lo mismo después de cada cosa que pasa en campo. Valkey real en la DB 9 (se limpia).
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
-import { randomBytes, randomUUID } from 'node:crypto';
+// Tienen que dar lo mismo después de cada cosa que pasa en campo. No hay base libre para otro archivo de
+// pruebas (test/config.test.ts): corre dentro de brigada.test.ts, en su base, que se vacía antes de cada prueba.
+import { describe, it, expect, beforeEach } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { aceptar, comoRol } from './ayuda';
 import { paciente, estudio, visita, alta, est, vis, act, type Ev } from './fallas';
 import { clave, claveComunidad } from '../src/texto';
 
-process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_RESUMEN ?? new URL('/9', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
-process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
-
-const { default: raiz, valkey, cerrar, preparar, reconstruirResumen } = await import('../src/index');
+type Api = typeof import('../src/index');
+export function pruebasDelResumenRapido({ default: raiz, valkey, preparar, reconstruirResumen }: Api) {
 const app = comoRol(raiz, valkey, 'coordinacion');
 const patologa = comoRol(raiz, valkey, 'patologia', 'Dra. Patóloga', '1234567');
 const enfermera = comoRol(raiz, valkey, 'enfermeria', 'enf-1');
@@ -45,19 +44,12 @@ async function iguales(paso: string) {
 }
 const sumas = async () => ({ lugares: await valkey.hgetall('resumen:lugares'), aporte: await valkey.hgetall('resumen:aporte'), sucias: await valkey.hlen('resumen:sucias') });
 
-beforeAll(async () => {
-  expect(process.env.VALKEY_URL).toMatch(/\/9$/); // nunca borrar la DB de la demo
-});
-beforeEach(async () => {
-  await valkey.flushdb();
-  await preparar();
-});
-afterAll(async () => {
-  await valkey.flushdb();
-  await cerrar();
-});
-
 describe('resumen rápido', () => {
+  beforeEach(async () => {
+    await valkey.flushdb();
+    await preparar();
+  });
+
   it('da lo mismo que el completo después de altas, estudios, visitas, correcciones, conflictos, uniones y reintentos', async () => {
     expect((await iguales('vacía')).personasUnicas).toBe(0);
 
@@ -178,3 +170,4 @@ describe('resumen rápido', () => {
     expect(await sumas()).toEqual(llevadas);
   }, 60_000);
 });
+}

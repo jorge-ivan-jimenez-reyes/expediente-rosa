@@ -376,6 +376,17 @@ Los conflictos que traen una firma se guardan sin comprimir, y sin `CLAVE_DATOS`
 
 La meta era un p95 de 300 ms. Sola la cumplen casi todas las rutas de una ficha. Las que recorren a todas las pacientes, no: seguimiento de enfermería sin elegir comunidad, incompletos, resumen, bitácora de una paciente y asistente.
 
+**El resumen ya no recorre a todas.** La fila «Resumen» de la tabla es de antes de este cambio y falta repetirla con la medición completa. Ahora la API lleva las sumas por estado y comunidad: cada escritura anota, en el mismo script de Valkey que guarda el dato, a qué paciente tocó, y al pedir el resumen solo se vuelve a sumar a las anotadas. Medido en escala chica, con la API y un Valkey sin disco en la misma máquina, una petición a la vez, en milisegundos:
+
+| Pacientes | Antes, p50 | Antes, p95 | Ahora, p50 | Ahora, p95 | Ahora, una comunidad, p95 | Rehacer las sumas | Memoria de las sumas |
+|---|---|---|---|---|---|---|---|
+| 6,000 | 101 | 173 | 2.9 | 3.3 | 4.3 | 179 | 0.9 MB |
+| 20,000 | 330 | 392 | 3.4 | 4.6 | 7.9 | 485 | 2.6 MB |
+
+El tiempo de ahora depende de cuántas comunidades hay, unas 2,000 en esas bases, y de cuántas pacientes cambiaron desde el resumen anterior. Lo que no está medido: 60,000 pacientes, la API con memoria limitada, los 20 teléfonos subiendo a la vez y cuánto le agrega la anotación a cada escritura.
+
+El cálculo de antes sigue ahí para comprobar: `GET /api/resumen?completo=1` recorre a todas y tiene que dar las mismas cifras. Las sumas se rehacen completas en cada arranque de la API (la columna «Rehacer las sumas»), así que después de restaurar un respaldo, de cargar datos directo en Valkey o de haber corrido una versión anterior basta con reiniciarla. Las llaves son `resumen:lugares`, `resumen:aporte`, `resumen:sucias` y `resumen:reloj`; se pueden borrar con la API apagada y vuelven solas. Una versión anterior de la API las ignora.
+
 «Con 20 teléfonos» es el peor caso: suben sin parar durante toda la medición. La API aplicó unos 47 eventos por segundo, así que un día de 20 teléfonos con 100 eventos cada uno entra en menos de un minuto. El límite es el procesador de la API, que atiende todo en un solo proceso; lo que más detuvo a Valkey fueron 43 ms. Darle 1 GB en vez de 512 MB no cambió eso.
 
 **Con esa base y los 20 subiendo a la vez, un lote de 200 tardó 83 segundos.** Las apps mandan 100 y esperan 30 segundos, 45 en la web: por la cuenta, varios envíos se cortarían de su lado. El servidor termina el lote de todos modos y al reintentar salen como repetidos, así que nada se pierde ni se duplica, pero tarda más y gasta de más. No está probado con las apps.

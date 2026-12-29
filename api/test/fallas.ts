@@ -51,6 +51,7 @@ export function inyectar(valkey: Valkey, otro: Valkey) {
     const out: Record<string, unknown> = {};
     for (const k of (await otro.keys('*')).sort()) {
       if (/^(usuario|sesion|dispositivo|limite):|^epoca$/.test(k)) continue; // de quien entra o de la base, no del evento
+      if (/^resumen:/.test(k)) continue; // sumas que se rehacen desde lo demás; las compara test/resumen-rapido.test.ts
       const t = await otro.type(k);
       if (t === 'string') out[k] = await otro.get(k);
       else if (t === 'hash') out[k] = Object.fromEntries(Object.entries(await otro.hgetallBuffer(k)).map(([c, v]) => [c, c === 'v' ? v.toString('hex') : v.toString()]).sort());

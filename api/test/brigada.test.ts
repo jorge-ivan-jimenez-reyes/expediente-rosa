@@ -4,6 +4,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { aceptar, comoRol } from './ayuda';
 import { pruebasDeIndices } from './indices-seguimiento';
+import { pruebasDelResumenRapido } from './resumen-rapido';
 
 process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_BRIGADA ?? new URL('/13', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
 process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
@@ -233,3 +234,4 @@ describe('panel', () => {
 });
 
 pruebasDeIndices(await import('../src/index'));
+pruebasDelResumenRapido(await import('../src/index'));

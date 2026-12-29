@@ -741,17 +741,20 @@ describe('migración a edadEn e idExterno', () => {
     await montar();
     await preparar();
     const esperado = await foto();
-    let n = 1;
+    let n = 1, sinMarca = 0;
     for (; ; n++) {
       await montar();
       const revivir = caerEn(n);
       const r = await preparar().then(() => 'bien', () => 'cayó');
       if (!revivir()) break;
-      if (r === 'cayó') expect(await otro.exists('migracion:edad-v1'), `caída en la escritura ${n}`).toBe(0);
+      // La marca se pone al final de la migración. Después de ella solo queda rehacer las sumas del resumen,
+      // que se rehacen en cada arranque: una caída ahí ya encuentra la marca.
+      const migrada = await otro.exists('migracion:edad-v1');
+      if (r === 'cayó' && !migrada) expect(++sinMarca, `caída en la escritura ${n}`).toBe(n);
       await preparar();
       expect(await foto(), `caída en la escritura ${n}`).toEqual(esperado);
     }
-    expect(n).toBeGreaterThan(6);
+    expect(sinMarca).toBeGreaterThan(6);
   }, 120_000); // arranca la API dos veces por cada escritura
 
   it('las migraciones de antes también se completan si la API cae a la mitad', async () => {

@@ -294,7 +294,7 @@ async function comprobar(url: string, cuantas = 300) {
     const foto = async (v: Valkey) => {
       const out: Record<string, string> = {};
       for (const k of (await v.keys('*')).sort()) {
-        if (/^(banco|usuario|sesion|dispositivo|limite|curso|duplicado|duplicados)(:|$)|^epoca$/.test(k)) continue;
+        if (/^(banco|usuario|sesion|dispositivo|limite|curso|duplicado|duplicados|resumen)(:|$)|^epoca$/.test(k)) continue;
         const t = await v.type(k);
         out[k] = JSON.stringify(t === 'string' ? await v.get(k) : t === 'set' ? (await v.smembers(k)).sort()
           : t === 'stream' ? ((await v.xrange(k, '-', '+')) as [string, string[]][]).map(([, c]) => Array.from({ length: c.length / 2 }, (_, i) => `${c[2 * i]}=${c[2 * i + 1]}`).sort().join(' ')).sort()

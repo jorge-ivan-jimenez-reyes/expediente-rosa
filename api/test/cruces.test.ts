@@ -150,8 +150,13 @@ describe('una unión a la mitad de una lectura larga', () => {
 
   it.each(casos)('el resumen cuenta el estudio una vez: %s', async (_, aPrimero) => {
     const { enMedio } = await montar(aPrimero, { resultado: 'anormal' }), cruzo = enMedio();
-    expect(await get('/api/resumen')).toMatchObject({ personasUnicas: N - 1, visitas: 1, anormales: 1, estudios: { total: 1 } });
+    // El cálculo completo es el que lee a todas; el rápido lee las sumas de un golpe y tiene que dar lo mismo.
+    const cuentas = { personasUnicas: N - 1, visitas: 1, anormales: 1, estudios: { total: 1 } };
+    expect(await get('/api/resumen?completo=1')).toMatchObject(cuentas);
     expect(cruzo()).toBe(1);
+    // `gente` escribe directo, sin anotar: las sumas se rehacen como al arrancar.
+    await (await import('../src/index')).reconstruirResumen();
+    expect(await get('/api/resumen')).toMatchObject(cuentas);
   });
 
   it.each(casos)('lo que hay que avisar sale una vez: %s', async (_, aPrimero) => {
@@ -210,7 +215,7 @@ describe('una unión a la mitad de una lectura larga', () => {
   it('si no dejan de unir fichas, pide volver a intentar en vez de contestar algo a medias', async () => {
     await sync(alta(paciente({ nombre: 'Eva', apellidoPaterno: 'Ruiz' })));
     const veces = antesDe((c, [k]) => c === 'smembers' && k === 'pacientes', () => otro.xadd('decisiones', '*', 'tipo', 'unir', 'a', 'x', 'b', 'y'), true);
-    const r = await coord.request('/api/resumen');
+    const r = await coord.request('/api/resumen?completo=1');
     expect([r.status, await r.json()]).toEqual([503, { error: expect.any(String), reintentable: true }]);
     expect(veces()).toBeLessThan(10);
   });
