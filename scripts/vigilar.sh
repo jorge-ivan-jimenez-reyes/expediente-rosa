@@ -8,13 +8,30 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 source scripts/respaldo-comun.sh
 
-AJUSTES=$(dc config --environment 2>/dev/null) && [[ -n "$AJUSTES" ]] || falla "no se pudo leer la configuración de compose.prod.yml"
+# Nada de afuera corre sin tiempo límite: con Docker colgado, una vigilancia que espera no avisa nunca.
+RELOJ=$(command -v timeout || command -v gtimeout) || falla "falta el comando timeout (coreutils): sin él no se puede poner tiempo límite y no se revisa nada"
+LIMITE=20; VENCIDOS=
+# con_limite COMANDO...: lo corta a los $LIMITE segundos y anota cuál fue.
+con_limite() {
+  "$RELOJ" -k 5 "$LIMITE" "$@"; local c=$?
+  if ((c == 124 || c == 137)); then [[ -z "$VENCIDOS" ]] || echo "$1" >> "$VENCIDOS"; fi
+  return $c
+}
+# La de respaldo-comun.sh, con límite; api_valkey pasa por aquí.
+dc() { con_limite docker compose --progress quiet -f compose.prod.yml "$@"; }
+
+AJUSTES=$(dc config --environment 2>/dev/null); case $? in
+  0) [[ -n "$AJUSTES" ]] || falla "no se pudo leer la configuración de compose.prod.yml" ;;
+  124 | 137) falla "docker no contestó en $LIMITE s: no se revisó nada" ;;
+  *) falla "no se pudo leer la configuración de compose.prod.yml" ;;
+esac
 ajuste() { sed -n "s/^$1=//p" <<<"$AJUSTES"; }
 
-# Un renglón por problema: «clave texto». La clave sirve para reconocerlo en la corrida siguiente,
+# Un renglón por problema: «clave nivel texto». La clave sirve para reconocerlo en la corrida siguiente,
 # aunque el texto cambie de cifra.
+# El nivel (1 si no se dice) sube cuando el mismo problema empeora: eso se avisa sin esperar.
 PROBLEMAS=
-problema() { PROBLEMAS+="$1 $2"$'\n'; }
+problema() { PROBLEMAS+="$1 ${3:-1} $2"$'\n'; }
 MB() { echo $(($1 / 1048576)); }
 # umbral NOMBRE OMISIÓN MÍNIMO MÁXIMO: imprime el valor; si el ajuste no sirve, la omisión y falla.
 umbral() {
@@ -23,21 +40,34 @@ umbral() {
   if [[ "$v" =~ ^[0-9]{1,6}$ ]] && ((10#$v >= $3 && 10#$v <= $4)); then echo $((10#$v)); else echo "$2"; return 1; fi
 }
 TOPE=$(umbral VIGILAR_MEMORIA_PCT 75 1 100) || problema ajuste-memoria "VIGILAR_MEMORIA_PCT tiene que ser un número de 1 a 100; se revisa con $TOPE"
+SEGUNDOS=$(umbral VIGILAR_LIMITE_SEGUNDOS 20 1 300) || problema ajuste-limite "VIGILAR_LIMITE_SEGUNDOS tiene que ser un número de 1 a 300; se usa $SEGUNDOS"
+LIMITE=$SEGUNDOS
 REPETIR=$(umbral VIGILAR_REPETIR_HORAS 24 1 8760) || problema ajuste-repetir "VIGILAR_REPETIR_HORAS tiene que ser un número de 1 a 8760; se usa $REPETIR"
 
-# Una sola corrida a la vez. Un candado de más de 10 minutos es de una corrida que murió.
+# Una sola corrida a la vez. Un candado de más de 10 minutos es de una corrida que murió; con el
+# tiempo límite, ninguna dura tanto. Para retirarlo hay que tener antes el candado de retiro: así
+# dos corridas no pueden quitarse una a la otra el candado recién puesto.
 ESTADO=$(ajuste VIGILAR_ESTADO); ESTADO=${ESTADO:-.vigilar}
 mkdir -p "$ESTADO" 2>/dev/null || falla "no se pudo crear $ESTADO"
 CANDADO="$ESTADO/candado"
-[[ -z "$(find "$CANDADO" -maxdepth 0 -mmin +10 2>/dev/null)" ]] || rmdir "$CANDADO" 2>/dev/null
+viejo() { [[ -n "$(find "$1" -maxdepth 0 -mmin +10 2>/dev/null)" ]]; }
+if viejo "$CANDADO"; then
+  ! viejo "$CANDADO.retiro" || rmdir "$CANDADO.retiro" 2>/dev/null
+  if mkdir "$CANDADO.retiro" 2>/dev/null; then
+    ! viejo "$CANDADO" || rmdir "$CANDADO" 2>/dev/null
+    rmdir "$CANDADO.retiro" 2>/dev/null
+  fi
+fi
 mkdir "$CANDADO" 2>/dev/null || falla "otra corrida sigue en marcha o no se puede escribir en $ESTADO"
-trap 'rmdir "$CANDADO" 2>/dev/null' EXIT
+VENCIDOS="$ESTADO/vencidos"
+trap 'rm -f "$VENCIDOS"; rmdir "$CANDADO" 2>/dev/null' EXIT
+rm -f "$VENCIDOS"
 # guardar ARCHIVO: escribe lo que llega por la entrada, completo o nada.
 guardar() { cat > "$1.nuevo" 2>/dev/null && mv "$1.nuevo" "$1" 2>/dev/null; }
 
 # La API
 PUERTO=$(ajuste PUERTO_API)
-SALUD=$(curl -s --max-time 10 "http://127.0.0.1:${PUERTO:-8787}/api/salud" 2>/dev/null || true)
+SALUD=$(con_limite curl -s --max-time 10 "http://127.0.0.1:${PUERTO:-8787}/api/salud" 2>/dev/null || true)
 [[ "$SALUD" == *'"ok":true'* && "$SALUD" == *'"valkey":"PONG"'* ]] || problema api "la API no responde ok en /api/salud"
 
 # Valkey: memoria y comandos lentos
@@ -48,9 +78,9 @@ if [[ ! "$USADA" =~ ^[0-9]+$ || ! "$MAXIMA" =~ ^[0-9]+$ || -z "$ARRANQUE" ]]; th
   problema valkey "Valkey no responde"
 else
   if ((MAXIMA == 0)); then
-    problema memoria "Valkey no tiene tope de memoria (maxmemory 0) y usa $(MB "$USADA") MB"
+    problema memoria "Valkey no tiene tope de memoria (maxmemory 0) y usa $(MB "$USADA") MB" 3
   elif ((USADA * 100 > MAXIMA * TOPE)); then
-    problema memoria "Valkey usa $((USADA * 100 / MAXIMA)) % de su memoria ($(MB "$USADA") de $(MB "$MAXIMA") MB); avisa al pasar de $TOPE %"
+    problema memoria "Valkey usa $((USADA * 100 / MAXIMA)) % de su memoria ($(MB "$USADA") de $(MB "$MAXIMA") MB); avisa al pasar de $TOPE %" $((USADA * 100 > MAXIMA * 90 ? 2 : 1))
   fi
 
   # Lo ya avisado se recuerda por el número de la entrada. Ese número vuelve a 0 cuando Valkey
@@ -94,11 +124,11 @@ fi
 
 # El disco donde Docker guarda la base
 DISCO=$(ajuste DIR_DATOS); DISCO=${DISCO:-/var/lib/docker}
-OCUPADO=$(df -P "$DISCO" 2>/dev/null | awk 'NR == 2 { print $5 }') || OCUPADO=
+OCUPADO=$(con_limite df -P "$DISCO" 2>/dev/null | awk 'NR == 2 { print $5 }') || OCUPADO=
 if [[ ! "$OCUPADO" =~ ^[0-9]{1,3}%$ ]] || ((10#${OCUPADO%\%} > 100)); then
-  problema disco "no se pudo leer el disco de $DISCO"
+  problema disco "no se pudo leer el disco de $DISCO" 3
 elif ((100 - 10#${OCUPADO%\%} < 15)); then
-  problema disco "al disco de $DISCO le queda $((100 - 10#${OCUPADO%\%})) % libre; avisa bajo 15 %"
+  problema disco "al disco de $DISCO le queda $((100 - 10#${OCUPADO%\%})) % libre; avisa bajo 15 %" $((100 - 10#${OCUPADO%\%} < 5 ? 2 : 1))
 fi
 
 # El último respaldo, en la carpeta que usa respaldar.sh. Sin llave pública no hay respaldos configurados.
@@ -112,35 +142,42 @@ if [[ -n "$(ajuste RESPALDO_LLAVE_PUBLICA)" ]]; then
   fi
 fi
 
-# Qué se dice esta vez: lo nuevo, lo que lleva más de $REPETIR horas sin repetirse y lo que se arregló.
+if [[ -s "$VENCIDOS" ]]; then
+  problema limite "sin respuesta en $LIMITE s: $(sort -u "$VENCIDOS" | tr '\n' ' ' | sed 's/ $//')"
+fi
+
+# Qué se dice esta vez: lo nuevo, lo que empeoró, lo que lleva más de $REPETIR horas sin repetirse
+# y lo que se arregló.
 AHORA=$(date +%s); AVISADOS="$ESTADO/avisados"; DECIR=; QUEDAN=
-avisado() { [[ -r "$AVISADOS" ]] && awk -v c="$1" '$1 == c { print $2; exit }' "$AVISADOS"; }
-while read -r CLAVE TEXTO; do
+avisado() { [[ -r "$AVISADOS" ]] && awk -v c="$1" '$1 == c { print $2, $3; exit }' "$AVISADOS"; }
+while read -r CLAVE NIVEL TEXTO; do
   [[ -n "$CLAVE" ]] || continue
   [[ "$CLAVE" != lentos ]] || { DECIR+="$TEXTO"$'\n'; continue; }
-  CUANDO=$(avisado "$CLAVE")
-  if [[ "$CUANDO" =~ ^[0-9]+$ ]] && ((AHORA - CUANDO < REPETIR * 3600 && AHORA >= CUANDO)); then
-    QUEDAN+="$CLAVE $CUANDO $TEXTO"$'\n'
+  CUANDO=; NIVEL_ANTES=; read -r CUANDO NIVEL_ANTES <<<"$(avisado "$CLAVE")"
+  if [[ "$CUANDO" =~ ^[0-9]+$ && "$NIVEL_ANTES" =~ ^[0-9]$ ]] && ((AHORA - CUANDO < REPETIR * 3600 && AHORA >= CUANDO && NIVEL <= NIVEL_ANTES)); then
+    QUEDAN+="$CLAVE $CUANDO $NIVEL $TEXTO"$'\n'
   else
-    DECIR+="$TEXTO"$'\n'; QUEDAN+="$CLAVE $AHORA $TEXTO"$'\n'
+    DECIR+="$TEXTO"$'\n'; QUEDAN+="$CLAVE $AHORA $NIVEL $TEXTO"$'\n'
   fi
 done <<<"$PROBLEMAS"
 if [[ -r "$AVISADOS" ]]; then
-  while read -r CLAVE CUANDO TEXTO; do
+  while read -r CLAVE CUANDO NIVEL TEXTO; do
     [[ -n "$CLAVE" ]] || continue
     grep -q "^$CLAVE " <<<"$PROBLEMAS" || DECIR+="resuelto: $TEXTO"$'\n'
   done < "$AVISADOS"
 fi
 
+SALIO=si
 if [[ -n "$DECIR" ]]; then
   printf '%s' "$DECIR"
-  AVISO=$(ajuste VIGILAR_AVISO_CMD); SALIO=si
+  AVISO=$(ajuste VIGILAR_AVISO_CMD)
   if [[ -n "$AVISO" ]]; then
-    sh -c "$AVISO \"\$1\"" aviso "${DECIR%$'\n'}" >/dev/null 2>&1 || { SALIO=no; echo "el aviso no salió: VIGILAR_AVISO_CMD terminó en error"; }
+    "$RELOJ" -k 5 60 sh -c "$AVISO \"\$1\"" aviso "${DECIR%$'\n'}" >/dev/null 2>&1 || { SALIO=no; echo "el aviso no salió: VIGILAR_AVISO_CMD terminó en error"; }
   fi
-  # Si el aviso no salió, no se da por avisado: la corrida siguiente lo intenta otra vez.
-  if [[ $SALIO == si ]]; then
-    printf '%s' "$QUEDAN" | guardar "$AVISADOS" || { echo "no se pudo escribir en $ESTADO: los avisos se van a repetir"; exit 1; }
-  fi
+fi
+# Si el aviso no salió, no se da por avisado: la corrida siguiente lo intenta otra vez.
+# Se guarda también cuando no hubo nada que decir: el nivel de un problema pudo bajar.
+if [[ $SALIO == si && (-n "$QUEDAN" || -e "$AVISADOS") ]]; then
+  printf '%s' "$QUEDAN" | guardar "$AVISADOS" || { echo "no se pudo escribir en $ESTADO: los avisos se van a repetir"; exit 1; }
 fi
 [[ -z "$PROBLEMAS" ]] || exit 1

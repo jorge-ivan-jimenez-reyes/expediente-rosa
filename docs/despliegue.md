@@ -285,7 +285,7 @@ El CI corre los tres en cada PR.
 
 ## Vigilancia
 
-`scripts/vigilar.sh` revisa el servidor y solo habla si algo anda mal: una línea por problema y termina en error. Si todo está bien no imprime nada y termina en 0. Lo que no pudo revisar lo cuenta como problema.
+`scripts/vigilar.sh` revisa el servidor y solo habla si algo anda mal: una línea por problema y termina en error. Si todo está bien no imprime nada y termina en 0. Lo que no pudo revisar lo cuenta como problema. Cada llamada a Docker, a la API o al disco se corta a los 20 segundos (`VIGILAR_LIMITE_SEGUNDOS`), y eso también es un problema. Necesita el comando `timeout`, de coreutils; sin él no revisa nada y lo dice.
 
 | Revisa | Avisa cuando |
 |---|---|
@@ -307,7 +307,7 @@ Para recibirlo en otro lado, pon en `.env` un comando en `VIGILAR_AVISO_CMD`. Re
 VIGILAR_AVISO_CMD=/usr/local/bin/avisar-al-equipo
 ```
 
-Un problema se avisa cuando aparece. Mientras siga, el script termina en error pero no lo vuelve a decir hasta pasadas 24 horas (`VIGILAR_REPETIR_HORAS`), y cuando se arregla lo dice una vez con `resuelto:`. Los comandos lentos se avisan una sola vez. Si `VIGILAR_AVISO_CMD` falla, lo intenta de nuevo en la corrida siguiente. Lo ya avisado queda en `.vigilar/`, junto al repo; ahí mismo pone un candado para que dos corridas no se encimen.
+Un problema se avisa cuando aparece. Mientras siga, el script termina en error pero no lo vuelve a decir hasta pasadas 24 horas (`VIGILAR_REPETIR_HORAS`), salvo que empeore: un disco que baja de 5 % libre o una memoria que pasa de 90 % se avisan de inmediato. Cuando se arregla lo dice una vez con `resuelto:`. Los comandos lentos se avisan una sola vez. Si `VIGILAR_AVISO_CMD` falla, lo intenta de nuevo en la corrida siguiente. Lo ya avisado queda en `.vigilar/`, junto al repo; ahí mismo pone un candado para que dos corridas no se encimen.
 
 En un servidor instalado antes de que existiera este script, la cuenta `api` de Valkey todavía no puede leer `SLOWLOG` y el script lo dice. Toma el permiso al reiniciar Valkey, que deja la API sin responder unos segundos: `docker compose -f compose.prod.yml restart valkey`.
 

@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 T=$(mktemp -d)
 export COMPOSE_PROJECT_NAME="expediente-rosa-vigilar-$$" COMPOSE_ENV_FILES=/dev/null
 export ORGANIZACION=ejemplo VALKEY_CONTRASENA=$(openssl rand -hex 24) CLAVE_DATOS=$(openssl rand -base64 32) VERSION=prueba-vigilar-$$ PUERTO_API=${PUERTO_API:-$((20000 + $$ % 20000))}
-export VIGILAR_ESTADO="$T/estado" DIR_DATOS="$T" RESPALDO_DIR="$T/respaldos" RESPALDO_LLAVE_PUBLICA= VIGILAR_AVISO_CMD= VIGILAR_MEMORIA_PCT= VIGILAR_REPETIR_HORAS=
+export VIGILAR_ESTADO="$T/estado" DIR_DATOS="$T" RESPALDO_DIR="$T/respaldos" RESPALDO_LLAVE_PUBLICA= VIGILAR_AVISO_CMD= VIGILAR_MEMORIA_PCT= VIGILAR_REPETIR_HORAS= VIGILAR_LIMITE_SEGUNDOS=
 dc() { docker compose -f compose.prod.yml "$@"; }
 limpiar() { dc down -v --remove-orphans >/dev/null 2>&1 || true; docker rmi "expediente-rosa-api:$VERSION" >/dev/null 2>&1 || true; rm -rf "$T"; }
 trap limpiar EXIT
@@ -21,13 +21,13 @@ hace() { perl -MPOSIX -e 'print strftime("%Y%m%d%H%M", localtime(time - $ARGV[0]
 mkdir "$T/bin" "$T/respaldos"
 cat > "$T/bin/df" <<FIN
 #!/bin/sh
-case "\$FALSO" in df-vacio) exit 0 ;; df-error) exit 1 ;; df-raro) echo "Filesystem Capacity"; echo "/dev/prueba -" ; exit 0 ;; esac
+case "\$FALSO" in df-dormido) exec sleep 60 ;; df-vacio) exit 0 ;; df-error) exit 1 ;; df-raro) echo "Filesystem Capacity"; echo "/dev/prueba -" ; exit 0 ;; esac
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
 echo "/dev/prueba 100 0 0 \${DF_OCUPADO:-40}% /"
 FIN
 cat > "$T/bin/curl" <<FIN
 #!/bin/sh
-case "\$FALSO" in curl-vacio) exit 0 ;; curl-error) exit 7 ;; curl-sin-valkey) echo '{"ok":true,"valkey":false}'; exit 0 ;; esac
+case "\$FALSO" in curl-dormido) exec sleep 60 ;; curl-vacio) exit 0 ;; curl-error) exit 7 ;; curl-sin-valkey) echo '{"ok":true,"valkey":false}'; exit 0 ;; esac
 exec "$(command -v curl)" "\$@"
 FIN
 cat > "$T/bin/docker" <<FIN
@@ -38,7 +38,10 @@ case "\$FALSO:\$*" in
   info-vacio:*" INFO") exit 0 ;;
   info-error:*" INFO") echo "Error response from daemon"; exit 1 ;;
   sin-tope:*" INFO") "$(command -v docker)" "\$@" | sed 's/^maxmemory:.*/maxmemory:0/' ;;
+  memoria-llena:*" INFO") "$(command -v docker)" "\$@" | sed 's/^used_memory:.*/used_memory:500000000/' ;;
   memoria-alta:*" INFO") "$(command -v docker)" "\$@" | sed 's/^used_memory:.*/used_memory:420000000/' ;;
+  docker-dormido:*" exec "*) exec sleep 60 ;;
+  config-dormido:*"config --environment") exec sleep 60 ;;
   slowlog-vacio:*SLOWLOG*) exit 0 ;;
   slowlog-error:*SLOWLOG*) echo "error: the reply was empty"; echo "empty" >&2; exit 1 ;;
   slowlog-raro:*SLOWLOG*) echo "the list is empty"; exit 0 ;;
@@ -58,7 +61,7 @@ callado() { local que=$1; shift; olvidar; vigilar "$@"; [[ $CODIGO == 0 && -z "$
 dice() { local que=$1 lineas=$2 patron=$3
   [[ $CODIGO != 0 ]] || falla "$que: terminó en 0"
   [[ "$(wc -l <<<"$SALIDA" | tr -d ' ')" == "$lineas" ]] || falla "$que: esperaba $lineas líneas"
-  grep -Eq "$patron" <<<"$SALIDA" && ok "$que" || falla "$que: no dice «$patron»"; }
+  grep -Eq "$patron" <<<"$SALIDA" && ok "$que" || falla "$que: no dice «${patron}»"; }
 avisa() { local que=$1 lineas=$2 patron=$3; shift 3; olvidar; vigilar "$@"; dice "$que" "$lineas" "$patron"; }
 # Un comando que tarda: cuenta en Lua. El nombre ficticio va de argumento para ver que no se filtra.
 lento() { valkey EVAL "local i=0 while i<tonumber(ARGV[1]) do i=i+1 end return i" 0 "$1" Zoraida >/dev/null; }
@@ -124,41 +127,76 @@ for f in config-vacio config-error; do
   [[ $CODIGO != 0 && "$SALIDA" == *"no se pudo leer la configuración"* ]] && ok "$f" || falla "$f"
 done
 
+echo "Nada espera sin límite"
+INICIO=$SECONDS
+avisa "docker colgado" 2 "sin respuesta en 2 s: docker$" FALSO=docker-dormido VIGILAR_LIMITE_SEGUNDOS=2
+grep -q "Valkey no responde" <<<"$SALIDA" || falla "docker colgado: no dice que Valkey no responde"
+avisa "curl colgado" 2 "sin respuesta en 2 s: curl$" FALSO=curl-dormido VIGILAR_LIMITE_SEGUNDOS=2
+avisa "df colgado" 2 "sin respuesta en 2 s: df$" FALSO=df-dormido VIGILAR_LIMITE_SEGUNDOS=2
+((SECONDS - INICIO < 45)) && ok "las tres corridas colgadas terminaron en $((SECONDS - INICIO)) s" || falla "tardaron $((SECONDS - INICIO)) s"
+INICIO=$SECONDS; olvidar; vigilar FALSO=config-dormido
+[[ $CODIGO != 0 && "$SALIDA" == *"docker no contestó en 20 s"* ]] && ((SECONDS - INICIO < 40)) && ok "docker colgado desde la configuración: lo dice a los 20 s" || falla "configuración colgada, $((SECONDS - INICIO)) s"
+printf '#!/bin/sh\nexec sleep 300\n' > "$T/bin/mudo"; chmod +x "$T/bin/mudo"
+INICIO=$SECONDS
+avisa "un VIGILAR_AVISO_CMD colgado se corta" 2 "el aviso no salió" DF_OCUPADO=90 VIGILAR_AVISO_CMD="$T/bin/mudo"
+((SECONDS - INICIO < 90)) || falla "el aviso colgado tardó $((SECONDS - INICIO)) s"
+avisa "VIGILAR_LIMITE_SEGUNDOS=0" 1 "VIGILAR_LIMITE_SEGUNDOS tiene que ser" VIGILAR_LIMITE_SEGUNDOS=0
+mkdir "$T/sin"; for c in bash dirname basename; do ln -s "$(command -v $c)" "$T/sin/$c"; done
+CODIGO=0; SALIDA=$(env PATH="$T/sin" scripts/vigilar.sh 2>&1) || CODIGO=$?
+[[ $CODIGO != 0 && "$SALIDA" == *"falta el comando timeout"* ]] && ok "sin timeout no revisa nada y lo dice" || falla "sin timeout"
+[[ ! -e "$T/estado/vencidos" && ! -e "$T/estado/candado" ]] && ok "no deja el candado ni la lista de vencidos" || falla "dejó: $(ls "$T/estado")"
+
 echo "Una corrida a la vez"
 mkdir "$T/estado/candado"
 olvidar; vigilar
 [[ $CODIGO != 0 && "$SALIDA" == *"otra corrida"* ]] && ok "con el candado puesto no corre y lo dice" || falla "corrió con el candado puesto"
 [[ -d "$T/estado/candado" ]] && ok "no quita el candado ajeno" || falla "quitó el candado de la otra corrida"
-touch -t "$(hace 11)" "$T/estado/candado"
+touch -t "$(hace 11)" "$T/estado/candado"; mkdir "$T/estado/candado.retiro"
+olvidar; vigilar
+[[ $CODIGO != 0 && "$SALIDA" == *"otra corrida"* && -d "$T/estado/candado" ]] && ok "si otra corrida ya lo está retirando, no se mete" || falla "retiró el candado sin tener el de retiro"
+rmdir "$T/estado/candado.retiro"
 callado "un candado de hace 11 minutos es de una corrida muerta"
 [[ -z "$(ls "$T/estado" | grep -v -x -e slowlog -e avisados || true)" ]] && ok "no deja archivos a medias" || falla "dejó: $(ls "$T/estado")"
+
+echo "Lo que empeora se avisa sin esperar"
+olvidar
+vigilar DF_OCUPADO=90; dice "10 % libre" 1 "queda 10 % libre"
+vigilar DF_OCUPADO=92; [[ $CODIGO != 0 && -z "$SALIDA" ]] && ok "8 % libre: mismo nivel, calla" || falla "repitió sin cambiar de nivel"
+vigilar DF_OCUPADO=99; dice "1 % libre: avisa de inmediato" 1 "queda 1 % libre"
+vigilar DF_OCUPADO=99; [[ $CODIGO != 0 && -z "$SALIDA" ]] && ok "y luego calla" || falla "repitió el nivel alto"
+vigilar FALSO=df-vacio; dice "si después ni se puede leer, también" 1 "no se pudo leer el disco"
+vigilar DF_OCUPADO=90; [[ $CODIGO != 0 && -z "$SALIDA" ]] && ok "al mejorar sin arreglarse, calla" || falla "avisó al mejorar"
+vigilar DF_OCUPADO=99; dice "si vuelve a empeorar, avisa" 1 "queda 1 % libre"
+olvidar
+vigilar FALSO=memoria-alta; dice "memoria en 78 %" 1 "Valkey usa 78 %"
+vigilar FALSO=memoria-llena; dice "memoria en 93 %: avisa de inmediato" 1 "Valkey usa 93 %"
 
 echo "No repetir"
 olvidar
 AVISAR="VIGILAR_AVISO_CMD=$T/bin/avisar $T/aviso"
-vigilar DF_OCUPADO=95 RESPALDO_LLAVE_PUBLICA=age1prueba "$AVISAR"
-dice "la primera vez, una línea por problema" 2 "queda 5 % libre"
+vigilar DF_OCUPADO=90 RESPALDO_LLAVE_PUBLICA=age1prueba "$AVISAR"
+dice "la primera vez, una línea por problema" 2 "queda 10 % libre"
 [[ "$(cat "$T/aviso")" == "$SALIDA" ]] && ok "VIGILAR_AVISO_CMD recibe el mismo texto" || falla "el aviso no llegó igual: $(cat "$T/aviso" 2>&1)"
 rm "$T/aviso"
-vigilar DF_OCUPADO=96 RESPALDO_LLAVE_PUBLICA=age1prueba "$AVISAR"
+vigilar DF_OCUPADO=91 RESPALDO_LLAVE_PUBLICA=age1prueba "$AVISAR"
 [[ $CODIGO != 0 && -z "$SALIDA" && ! -e "$T/aviso" ]] && ok "a los 15 minutos calla, pero no termina en 0" || falla "repitió el aviso o terminó en 0"
-vigilar DF_OCUPADO=96 RESPALDO_LLAVE_PUBLICA=age1prueba FALSO=sin-tope "$AVISAR"
+vigilar DF_OCUPADO=91 RESPALDO_LLAVE_PUBLICA=age1prueba FALSO=sin-tope "$AVISAR"
 dice "un problema nuevo se avisa solo" 1 "no tiene tope de memoria"
 atrasar() { awk -v s="$1" '{ $2 -= s; print }' "$T/estado/avisados" > "$T/a" && mv "$T/a" "$T/estado/avisados"; }
 atrasar $((23 * 3600))
-vigilar DF_OCUPADO=96 RESPALDO_LLAVE_PUBLICA=age1prueba FALSO=sin-tope
+vigilar DF_OCUPADO=91 RESPALDO_LLAVE_PUBLICA=age1prueba FALSO=sin-tope
 [[ $CODIGO != 0 && -z "$SALIDA" ]] && ok "a las 23 horas sigue callado" || falla "repitió antes de 24 horas"
-vigilar DF_OCUPADO=96 RESPALDO_LLAVE_PUBLICA=age1prueba FALSO=sin-tope VIGILAR_REPETIR_HORAS=22
-dice "con VIGILAR_REPETIR_HORAS=22 ya repite" 3 "queda 4 % libre"
+vigilar DF_OCUPADO=91 RESPALDO_LLAVE_PUBLICA=age1prueba FALSO=sin-tope VIGILAR_REPETIR_HORAS=22
+dice "con VIGILAR_REPETIR_HORAS=22 ya repite" 3 "queda 9 % libre"
 atrasar $((25 * 3600))
-vigilar DF_OCUPADO=96 RESPALDO_LLAVE_PUBLICA=age1prueba FALSO=sin-tope
-dice "pasadas 24 horas repite los tres" 3 "queda 4 % libre"
+vigilar DF_OCUPADO=91 RESPALDO_LLAVE_PUBLICA=age1prueba FALSO=sin-tope
+dice "pasadas 24 horas repite los tres" 3 "queda 9 % libre"
 rm -f "$T/aviso"
-vigilar DF_OCUPADO=96 "$AVISAR"
+vigilar DF_OCUPADO=91 "$AVISAR"
 [[ "$(grep -c '^resuelto: ' <<<"$SALIDA")" == 2 ]] || falla "no avisó de los dos resueltos"
 [[ $CODIGO != 0 && "$(wc -l <<<"$SALIDA" | tr -d ' ')" == 2 && "$(cat "$T/aviso")" == "$SALIDA" ]] && ok "lo que se arregla se avisa una vez, y sigue en error por el disco" || falla "resueltos mal avisados"
 vigilar
-[[ $CODIGO == 0 && "$SALIDA" == "resuelto: al disco de $T le queda 4 % libre; avisa bajo 15 %" ]] && ok "al arreglarse lo último, lo dice y termina en 0" || falla "no cerró bien"
+[[ $CODIGO == 0 && "$SALIDA" == "resuelto: al disco de $T le queda 9 % libre; avisa bajo 15 %" ]] && ok "al arreglarse lo último, lo dice y termina en 0" || falla "no cerró bien"
 vigilar
 [[ $CODIGO == 0 && -z "$SALIDA" ]] && ok "y después calla" || falla "repitió el resuelto"
 vigilar DF_OCUPADO=95 VIGILAR_AVISO_CMD=false
