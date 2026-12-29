@@ -380,7 +380,7 @@ La bitácora es evidencia: cada renglón dice quién hizo qué y cuándo, y no s
 
 Las dos formas devolvieron los mismos renglones. Es una décima parte de la escala de [Capacidad](#capacidad), donde esa ruta tardó 3.4 segundos; falta repetir `pnpm carga:completa` para tener la cifra a 60,000.
 
-Lo que ya estaba escrito se indexa solo al arrancar la API: avanza desde donde se quedó (`migracion:bitacora-paciente-v1`), y repetirlo no duplica nada. Mientras no termina, la ruta contesta recorriendo todo, como antes. Para regresar a una versión anterior no hay que hacer nada: lee la misma bitácora e ignora el índice, y lo que escriba sin índice se recoge al volver a subir.
+Lo que ya estaba escrito se indexa solo al arrancar la API: avanza desde donde se quedó (`migracion:bitacora-paciente-v1`), y repetirlo no duplica nada. Esa llave es un cursor, no un dato: cada arranque la adelanta al último renglón, así que cambia al restaurar un respaldo y arrancar aunque el contenido sea el mismo. Por eso `scripts/probar-respaldo.sh` la deja fuera de su comparación, por su nombre exacto; el índice y la bitácora sí se comparan. Mientras no termina, la ruta contesta recorriendo todo, como antes. Para regresar a una versión anterior no hay que hacer nada: lee la misma bitácora e ignora el índice, y lo que escriba sin índice se recoge al volver a subir.
 
 **Archivado.** Por omisión la bitácora se queda completa en Valkey y crece sin límite. Para sacar lo viejo:
 
@@ -389,7 +389,7 @@ Lo que ya estaba escrito se indexa solo al arrancar la API: avanza desde donde s
 | `BITACORA_ARCHIVAR_DIAS` | Cuántos días se quedan en Valkey. Vacía, no se archiva ni se borra nada. |
 | `RESPALDO_LLAVE_PUBLICA` | La misma de los respaldos. Obligatoria para archivar. |
 | `BITACORA_ARCHIVO_DIR` | Carpeta local. Por omisión, `archivo-bitacora/`. |
-| `BITACORA_ARCHIVO_S3` | Opcional, `s3://bucket/carpeta`. Si está, nada se borra de Valkey antes de subir. |
+| `BITACORA_ARCHIVO_S3` | Opcional, `s3://bucket/carpeta`. Si está, nada se borra de Valkey antes de subir: si la subida falla o falta `aws`, el comando termina en error sin borrar. Vale igual con Docker y sin Docker. |
 
 ```
 scripts/archivar-bitacora.sh              # con Docker
@@ -398,19 +398,43 @@ despliegue/nativo/rosa.sh archivar        # sin Docker
 
 El orden es siempre el mismo, y cada paso se puede cortar sin perder nada:
 
-1. Escribe los renglones anteriores a esa fecha en `bitacora-<fecha>.jsonl.age`, cifrado con age, uno por línea con su id y sus campos.
-2. Comprueba que el archivo quedó entero y escribe su manifiesto (`.json`) y su `.sha256`. Sin manifiesto, el archivo no cuenta y nada se borra.
+1. Escribe los renglones anteriores a esa fecha en `bitacora-<fecha>-<azar>.jsonl.age`, cifrado con age, uno por línea con su id y sus campos. Cada corrida usa un nombre propio y nunca escribe sobre un archivo que ya existe.
+2. Comprueba que lo que quedó en disco es, byte por byte, lo que entregó age en esa corrida (peso exacto y huella), y escribe su manifiesto (`.json`) y su `.sha256`. Sin manifiesto, el archivo no cuenta y nada se borra.
 3. Lo sube, si hay `BITACORA_ARCHIVO_S3`.
 4. Vuelve a comprobar el archivo contra su huella y borra de Valkey por bloques. Antes de cada bloque compara lo que hay en Valkey con lo que se archivó; si no coincide, se detiene.
 
 Si se corta a la mitad, la siguiente corrida termina de borrar lo que ya estaba archivado antes de empezar otro archivo. Los archivos no se borran nunca solos y no hay límite de cuántos se conservan: son la única copia de esos renglones. **Guarda una copia fuera del servidor** (para eso es `BITACORA_ARCHIVO_S3`, en un bucket sin ciclo de vida que los borre) y programa el comando después del respaldo de la noche.
 
-El servidor no puede abrir sus archivos, igual que con los respaldos. Lo que comprueba es que age terminó bien, que el archivo pesa lo que debe y que no cambió desde que se escribió. Para comprobar el contenido, o para consultar lo archivado, hace falta la llave privada, fuera del servidor:
+**Una corrida a la vez.** Mientras una corrida archiva o borra tiene un candado en Valkey (`candado:bitacora-archivado`); otra que llegue al mismo tiempo se niega con un error y no hace nada. Si una corrida muere, su candado vence solo en un minuto. Aun sin candado, dos corridas no se pisan: cada una tiene su archivo, y un bloque solo se borra si en ese instante es idéntico a lo archivado.
+
+**Freno contra un reloj adelantado.** El último renglón escrito sirve de segundo reloj. Si la fecha de corte queda después de ese renglón, la corrida se llevaría la bitácora entera, hasta lo de hoy: eso pasa con el reloj de la máquina adelantado, y también si de verdad nadie escribió nada en `BITACORA_ARCHIVAR_DIAS` días. En los dos casos el comando se niega y no archiva ni borra. Revisa la fecha con `date`; si es correcta y quieres archivar todo, pídelo a propósito:
+
+```
+scripts/archivar-bitacora.sh --bitacora-entera
+despliegue/nativo/rosa.sh archivar --bitacora-entera
+```
+
+Lo que el freno no cubre: si el reloj se adelanta y el sistema sigue escribiendo con esa fecha, el último renglón también queda adelantado y el corte parece bueno. Lo viejo se archivaría antes de tiempo; no se pierde, queda en el archivo cifrado.
+
+**Si un pendiente se atora.** Si alguien tocó la bitácora entre archivar y borrar, un bloque ya no coincide con el archivo: el comando se detiene sin borrar ese bloque, el archivo queda pendiente y las corridas siguientes se niegan a empezar otro. La salida no borra nada:
+
+```
+scripts/archivar-bitacora.sh pendientes                # cuál es
+scripts/archivar-bitacora.sh apartar bitacora-<fecha>-<azar>.jsonl.age
+despliegue/nativo/rosa.sh archivar apartar bitacora-<fecha>-<azar>.jsonl.age   # sin Docker
+```
+
+`apartar` renombra el manifiesto a `.json.apartado`: ese archivo deja de contar como pendiente. No toca Valkey ni el archivo cifrado. Lo que seguía en Valkey se archiva completo otra vez en la corrida siguiente. **No borres el archivo apartado**: es la única copia de los bloques que sí alcanzaron a borrarse, y `verificar` lo sigue revisando. Antes de apartar, averigua por qué cambió la bitácora: nada del sistema edita renglones ya escritos.
+
+**El servidor no descifra.** No tiene la llave privada, igual que con los respaldos, así que no puede saber si un archivo se abre. Antes de borrar comprueba tres cosas: el peso exacto del archivo, que empieza con la cabecera de age, y que su huella SHA-256 es la de los bytes que age entregó. Eso descarta un archivo cortado, cambiado o mezclado, pero no prueba que el contenido se descifre ni que la llave pública sea la tuya. La comprobación de verdad se hace con la llave privada, fuera del servidor, sobre una copia de la carpeta (los archivos con su `.json`):
 
 ```
 BITACORA_ARCHIVO_DIR=carpeta-con-los-archivos pnpm bitacora verificar --llave llave-privada.txt
-age -d -i llave-privada.txt bitacora-<fecha>.jsonl.age | grep <id de la paciente>
+age -d -i llave-privada.txt bitacora-<fecha>-<azar>.jsonl.age | sha256sum   # igual a sha256Claro en su .json
+age -d -i llave-privada.txt bitacora-<fecha>-<azar>.jsonl.age | grep <id de la paciente>
 ```
+
+`verificar` abre cada archivo y compara su contenido con el manifiesto; termina en error si alguno no abre o no coincide. Hazlo con el primer archivo antes de confiar en el archivado, y después cada cierto tiempo: si la llave pública de `.env` no es la pareja de tu llave privada, solo aquí se nota.
 
 Lo archivado ya no aparece en el panel ni en `/api/bitacora`. Volver a meterlo a Valkey no está hecho.
 

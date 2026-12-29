@@ -4,13 +4,13 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { comoRol } from './ayuda';
 
 const { default: raiz, valkey, indiceDeBitacora } = await import('../src/index');
-const { archivar, borrarArchivado, bitacoraDe, indexarBitacora, MARCA_INDICE, pendientes, verificarConLlave, ArchivoNoConfiable } = await import('../src/archivado');
+const { apartar, archivar, borrarArchivado, bitacoraDe, indexarBitacora, MARCA_INDICE, pendientes, verificarConLlave, ArchivoNoConfiable, CANDADO, CorteDudoso, Ocupado } = await import('../src/archivado');
 const app = comoRol(raiz, valkey, 'coordinacion', 'Coord Prueba');
 
 const DIA = 24 * 60 * 60 * 1000, AHORA = Date.now();
@@ -195,6 +195,158 @@ describe('archivado de la bitácora', () => {
     expect(readdirSync(carpeta)).toEqual([]);
     expect(await todos()).toEqual(antes);
   }, 30_000);
+
+  // --- Dos corridas a la vez ---------------------------------------------------
+  /** Lo que hace `pnpm bitacora archivar`, en su orden. */
+  const corrida = async (mas = {}) => {
+    await borrarArchivado(valkey, opciones(mas));
+    if ((await pendientes(carpeta)).length) throw new Error('hay pendientes');
+    const m = await archivar(valkey, 30, opciones(mas));
+    return { m, ...(await borrarArchivado(valkey, opciones(mas))) };
+  };
+  /** Con age de verdad si está instalado; si no, con el que hace de age. Abre cada archivo que tiene manifiesto. */
+  const conCifrado = () => {
+    if (!hayAge) return { cifrador: FALSO, abrir: (ruta: string) => contenido(ruta) };
+    const privada = join(mkdtempSync(join(tmpdir(), 'llave-bitacora-')), 'llave.txt');
+    execFileSync('age-keygen', ['-o', privada], { stdio: 'ignore' });
+    const publica = /public key: (age1\S+)/.exec(readFileSync(privada, 'utf8'))![1]!;
+    // Si el archivo no abre, age sale con error y la prueba revienta aquí.
+    const abrir = (ruta: string) => execFileSync('age', ['-d', '-i', privada, ruta], { encoding: 'utf8', maxBuffer: 1 << 28 }).trim().split('\n').map((l) => JSON.parse(l) as { id: string; campos: string[] });
+    return { cifrador: ['age', '-r', publica], abrir };
+  };
+  /** Cada archivo con manifiesto abre, trae lo que su manifiesto dice, y entre Valkey y los archivos no falta ni un renglón. */
+  const nadaSePerdio = async (antes: [string, string[]][], abrir: (ruta: string) => { id: string; campos: string[] }[]) => {
+    const archivados = new Map<string, string[]>();
+    const manifiestos = readdirSync(carpeta).filter((x) => x.endsWith('.jsonl.age.json'));
+    for (const n of manifiestos) {
+      const m = JSON.parse(readFileSync(join(carpeta, n), 'utf8'));
+      const filas = abrir(join(carpeta, m.archivo));
+      expect(filas).toHaveLength(m.renglones);
+      for (const f of filas) archivados.set(f.id, f.campos);
+    }
+    const quedan = new Map(await todos());
+    for (const [id, campos] of antes) expect(quedan.get(id) ?? archivados.get(id), `el renglón ${id} no está ni en Valkey ni en un archivo`).toEqual(campos);
+    expect(readdirSync(carpeta).filter((x) => x.endsWith('.parcial'))).toEqual([]);
+    return { manifiestos: manifiestos.length, archivados, quedan };
+  };
+
+  it('dos corridas en el mismo segundo: una se niega o espera, no se pierde ningún renglón y el archivo abre', async () => {
+    await sembrar(); const antes = await todos(), { cifrador, abrir } = conCifrado();
+    for (let vuelta = 0; vuelta < 3; vuelta++) {
+      if (vuelta) { // otra vez desde cero, con los mismos renglones
+        await valkey.flushdb();
+        for (const [id, campos] of antes) await valkey.xadd('eventos', id, ...campos);
+        await indexarBitacora(valkey);
+        carpeta = mkdtempSync(join(tmpdir(), 'archivo-bitacora-'));
+      }
+      const r = await Promise.allSettled([corrida({ cifrador }), corrida({ cifrador })]);
+      const fallas = r.flatMap((x) => (x.status === 'rejected' ? [x.reason as Error] : []));
+      expect(fallas.length).toBeLessThan(2);
+      for (const e of fallas) expect(e instanceof Ocupado || /pendientes|sin terminar/.test(e.message), e.message).toBe(true);
+      // La que quedó a medias no dejó nada que estorbe: la siguiente termina.
+      await corrida({ cifrador });
+      const { manifiestos, archivados, quedan } = await nadaSePerdio(antes, abrir);
+      expect(manifiestos).toBe(1); // con el candado, un solo archivo
+      expect([...archivados.keys()]).toEqual(antes.slice(0, 35).map(([id]) => id));
+      expect([...quedan.keys()]).toEqual(antes.slice(35).map(([id]) => id));
+      expect(await valkey.exists(CANDADO)).toBe(0);
+    }
+  }, 60_000);
+
+  it('aunque el candado no sirviera, dos corridas a la vez no pierden nada: cada una su archivo, y los dos abren', async () => {
+    await sembrar(); const antes = await todos(), { cifrador, abrir } = conCifrado();
+    // Cada corrida con su propio candado: ninguna detiene a la otra. Mismo segundo, misma carpeta.
+    const solas = [1, 2].map(async (n) => { const mas = { cifrador, candado: `candado:prueba-${n}` }; const m = await archivar(valkey, 30, opciones(mas)); return { m, mas }; });
+    const [uno, dos] = await Promise.all(solas);
+    expect(uno!.m!.archivo).not.toBe(dos!.m!.archivo);
+    for (const { m } of [uno!, dos!]) expect(abrir(join(carpeta, m!.archivo)).map((x) => [x.id, x.campos])).toEqual(antes.slice(0, 35));
+    expect(await todos()).toEqual(antes);
+    const borradas = await Promise.all([uno!, dos!].map(({ mas }) => borrarArchivado(valkey, opciones(mas))));
+    expect(borradas.reduce((t, x) => t + x.borrados, 0)).toBe(35); // ningún renglón se borró dos veces ni de más
+    const { manifiestos, quedan } = await nadaSePerdio(antes, abrir);
+    expect(manifiestos).toBe(2);
+    expect([...quedan.keys()]).toEqual(antes.slice(35).map(([id]) => id));
+  }, 60_000);
+
+  it('el candado: con otra corrida adentro no se hace nada, solo lo suelta su dueña, y si se pierde a medio borrar se detiene', async () => {
+    await sembrar(); const antes = await todos();
+    await valkey.set(CANDADO, 'de-otra-corrida', 'PX', 60_000);
+    await expect(archivar(valkey, 30, opciones())).rejects.toThrow(Ocupado);
+    await expect(borrarArchivado(valkey, opciones())).rejects.toThrow(Ocupado);
+    expect(await valkey.get(CANDADO)).toBe('de-otra-corrida'); // la que se negó no lo soltó
+    expect(readdirSync(carpeta)).toEqual([]);
+    await valkey.del(CANDADO);
+
+    const m = (await archivar(valkey, 30, opciones()))!;
+    expect(await valkey.exists(CANDADO)).toBe(0); // al terminar lo suelta
+    // A medio borrar el candado pasa a otra: esta se detiene sin borrar ese bloque y sin soltar el ajeno.
+    await expect(borrarArchivado(valkey, opciones({ antesDeBloque: async (i: number) => { if (i === 1) await valkey.set(CANDADO, 'de-otra-corrida'); } }))).rejects.toThrow(/perdió su candado/);
+    expect(await todos()).toEqual(antes.slice(10));
+    expect(await valkey.get(CANDADO)).toBe('de-otra-corrida');
+    await valkey.del(CANDADO);
+    // Un candado de una corrida que murió vence solo.
+    await valkey.set(CANDADO, 'murió', 'PX', 50);
+    await new Promise((s) => setTimeout(s, 80));
+    expect(await borrarArchivado(valkey, opciones())).toEqual({ borrados: 25, archivos: 1 });
+    expect(JSON.parse(readFileSync(join(carpeta, `${m.archivo}.json`), 'utf8')).borrado).toBeTruthy();
+  });
+
+  it('con el reloj adelantado diez años se niega: no archiva ni borra la bitácora entera sin que alguien lo pida', async () => {
+    await sembrar(); const antes = await todos();
+    const enDiezAnios = { ahora: () => AHORA + 3650 * DIA };
+    await expect(archivar(valkey, 30, opciones(enDiezAnios))).rejects.toThrow(CorteDudoso);
+    await expect(archivar(valkey, 30, opciones(enDiezAnios))).rejects.toThrow(/reloj/);
+    // Basta con que el corte pase del último renglón escrito, aunque sea por poco.
+    await expect(archivar(valkey, 30, opciones({ ahora: () => AHORA + 31 * DIA }))).rejects.toThrow(CorteDudoso);
+    expect(readdirSync(carpeta)).toEqual([]);
+    expect(await borrarArchivado(valkey, opciones())).toEqual({ borrados: 0, archivos: 0 });
+    expect(await todos()).toEqual(antes);
+    expect(await valkey.exists(CANDADO)).toBe(0);
+    // Si de verdad nadie escribió en todo ese tiempo, una persona lo pide a propósito.
+    const m = (await archivar(valkey, 30, opciones({ ...enDiezAnios, bitacoraEntera: true })))!;
+    expect(m.renglones).toBe(antes.length);
+    expect(await todos()).toEqual(antes); // y aun así, archivar no borra
+  });
+
+  it('un pendiente que ya no coincide se aparta sin borrar nada, y la siguiente corrida archiva lo que seguía en Valkey', async () => {
+    await sembrar(); const antes = await todos();
+    const m = (await archivar(valkey, 30, opciones()))!;
+    await valkey.xdel('eventos', antes[12]![0]); // alguien tocó la bitácora después de archivar
+    await expect(borrarArchivado(valkey, opciones())).rejects.toThrow(/pnpm bitacora apartar/);
+    const atorado = await todos();
+    expect(atorado).toEqual([...antes.slice(10, 12), ...antes.slice(13)]);
+    await expect(archivar(valkey, 30, opciones({ ahora: () => AHORA + 1000 }))).rejects.toThrow(/sin terminar/); // atorado
+
+    await expect(apartar(valkey, opciones(), '../otro')).rejects.toThrow(/no es el nombre/);
+    await expect(apartar(valkey, opciones(), m.archivo.replace(/-[0-9a-f]+\./, '-0000.'))).rejects.toThrow(/no hay manifiesto/);
+    const apartado = await apartar(valkey, opciones(), m.archivo);
+    expect(existsSync(apartado) && existsSync(join(carpeta, m.archivo)) && !existsSync(join(carpeta, `${m.archivo}.json`))).toBe(true);
+    expect(await todos()).toEqual(atorado); // apartar no borró nada
+    expect(await pendientes(carpeta)).toEqual([]);
+
+    const otro = (await archivar(valkey, 30, opciones({ ahora: () => AHORA + 1000 })))!;
+    expect(otro.renglones).toBe(24);
+    expect(await borrarArchivado(valkey, opciones())).toEqual({ borrados: 24, archivos: 1 });
+    expect(await todos()).toEqual(antes.slice(35));
+    // Entre el apartado y el nuevo está todo lo que salió de Valkey.
+    const enArchivos = new Set([m.archivo, otro.archivo].flatMap((a) => contenido(join(carpeta, a)).map((x) => x.id)));
+    for (const [id] of antes.slice(0, 35)) expect(enArchivos.has(id)).toBe(true);
+    // Uno ya terminado no se aparta.
+    await expect(apartar(valkey, opciones(), otro.archivo)).rejects.toThrow(/no está pendiente/);
+  });
+
+  it('lo que queda en disco tiene que ser lo que entregó el cifrador: el manifiesto guarda su peso exacto y su huella', async () => {
+    await sembrar(); const antes = await todos();
+    const m = (await archivar(valkey, 30, opciones()))!, ruta = join(carpeta, m.archivo), bueno = readFileSync(ruta);
+    expect(m.bytes).toBe(bueno.length);
+    // Mismo peso, otro contenido: como dos corridas que hubieran escrito en el mismo archivo.
+    const mezclado = Buffer.from(bueno); mezclado[mezclado.length - 1]! ^= 1;
+    writeFileSync(ruta, mezclado);
+    await expect(borrarArchivado(valkey, opciones())).rejects.toThrow(/huella cambió/);
+    writeFileSync(ruta, Buffer.concat([bueno, bueno]));
+    await expect(borrarArchivado(valkey, opciones())).rejects.toThrow(/no es el que se escribió/);
+    expect(await todos()).toEqual(antes);
+  });
 
   const hayAge = (() => { try { execFileSync('age', ['--version']); execFileSync('age-keygen', ['--version']); return true; } catch { return false; } })();
   it.skipIf(!hayAge)('con age de verdad: el archivo solo se abre con la llave privada y trae cada renglón', async () => {

@@ -10,10 +10,17 @@
 //   3. Se borra por bloques. Antes de cada bloque se vuelve a leer de Valkey y se compara con la
 //      huella que quedó en el manifiesto: solo se borra lo que es idéntico a lo archivado.
 // Si se corta en cualquier punto, volver a correrlo termina lo pendiente o no hace nada.
+//
+// Dos corridas a la vez no se estorban, por tres cosas que no dependen una de otra:
+//   - Un candado en Valkey: solo una corrida archiva o borra; la otra se niega.
+//   - Cada corrida escribe en un archivo con nombre propio, que se abre solo si no existe.
+//   - La huella y el peso del manifiesto son los de los bytes que esta corrida recibió del cifrador,
+//     no los de lo que haya en el disco: si el archivo en disco es otra cosa, no hay manifiesto, y sin
+//     manifiesto no se borra.
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { link, mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import type Valkey from 'iovalkey';
@@ -93,8 +100,10 @@ export type Manifiesto = {
   renglones: number; bytesClaro: number;
   /** Del contenido sin cifrar: quien tenga la llave privada lo comprueba con `age -d … | sha256sum`. */
   sha256Claro: string;
-  /** Del archivo cifrado. */
+  /** Del archivo cifrado: de los bytes que entregó el cifrador en esa corrida. */
   sha256: string;
+  /** Cuánto pesa el archivo cifrado, exacto. Los manifiestos de antes no lo traen. */
+  bytes?: number;
   bloques: Bloque[];
   /** Cuándo se terminó de borrar de Valkey. Mientras falte, el archivado está pendiente. */
   borrado?: string;
@@ -107,24 +116,76 @@ export type Opciones = {
   porBloque?: number;
   /** Solo para las pruebas: corre antes de borrar cada bloque. */
   antesDeBloque?: (i: number) => void | Promise<void>;
+  /**
+   * Archivar aunque el corte quede después del último renglón escrito, es decir, la bitácora entera.
+   * Sin esto se niega: es lo que pasa con el reloj adelantado.
+   */
+  bitacoraEntera?: boolean;
+  /** Solo para las pruebas: otra llave para el candado, y cuánto dura sin renovarse. */
+  candado?: string;
+  candadoMs?: number;
 };
 export class ArchivoNoConfiable extends Error {}
+/** Hay otra corrida archivando o borrando, o esta perdió su candado. */
+export class Ocupado extends Error {}
+/** El corte no es creíble: se llevaría hasta el último renglón. */
+export class CorteDudoso extends Error {}
+
+// --- Candado ------------------------------------------------------------------
+// Una llave con vencimiento: si la corrida muere, se suelta sola en un minuto. Mientras corre se
+// renueva, y solo la suelta o la renueva quien la puso (su ficha).
+export const CANDADO = 'candado:bitacora-archivado';
+const LUA_RENOVAR = `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('PEXPIRE', KEYS[1], ARGV[2]) end return 0`;
+const LUA_SOLTAR = `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0`;
+type Candado = Pick<Opciones, 'candado' | 'candadoMs'>;
+/** `mio` renueva el candado y revienta si ya no es de esta corrida: se llama antes de cada paso que escribe o borra. */
+async function conCandado<T>(db: Valkey, o: Candado, hacer: (mio: () => Promise<void>) => Promise<T>): Promise<T> {
+  const llave = o.candado ?? CANDADO, ms = o.candadoMs ?? 60_000, ficha = randomBytes(16).toString('hex');
+  if ((await db.set(llave, ficha, 'PX', ms, 'NX')) !== 'OK') throw new Ocupado('hay otra corrida archivando o borrando la bitácora: esta no hizo nada. Si esa corrida murió, su candado se suelta solo en un minuto');
+  const mio = async () => {
+    if ((await db.eval(LUA_RENOVAR, 1, llave, ficha, ms)) !== 1) throw new Ocupado('esta corrida perdió su candado (tardó demasiado o alguien lo quitó): se detuvo sin borrar nada más');
+  };
+  const reloj = setInterval(() => { mio().catch(() => {}); }, Math.max(1, Math.floor(ms / 3)));
+  reloj.unref();
+  try { return await hacer(mio); } finally {
+    clearInterval(reloj);
+    await db.eval(LUA_SOLTAR, 1, llave, ficha).catch(() => {});
+  }
+}
 
 const CABECERA = 'age-encryption.org/v1\n';
 /** Lo menos que puede pesar un archivo de age con ese contenido: cabecera, nonce y 16 bytes por cada 64 KiB. */
 const pesoMinimo = (bytesClaro: number) => bytesClaro + 16 * Math.max(1, Math.ceil(bytesClaro / 65536)) + 16 + CABECERA.length;
 const huellaDeArchivo = async (ruta: string) => { const h = createHash('sha256'); for await (const t of createReadStream(ruta)) h.update(t as Buffer); return h.digest('hex'); };
-const nombreDe = (ms: number) => `bitacora-${new Date(ms).toISOString().replace(/[-:]|\.\d+/g, '')}.jsonl.age`;
+/** La fecha ordena los archivos; el final al azar hace que dos corridas del mismo segundo no compartan nombre. */
+const nombreDe = (ms: number) => `bitacora-${new Date(ms).toISOString().replace(/[-:]|\.\d+/g, '')}-${randomBytes(4).toString('hex')}.jsonl.age`;
+const ES_MANIFIESTO = /^bitacora-[0-9TZ]+(-[0-9a-f]+)?\.jsonl\.age\.json$/;
 const rutaManifiesto = (carpeta: string, archivo: string) => join(carpeta, `${archivo}.json`);
 
-async function escribirSeguro(ruta: string, texto: string) {
-  const parcial = `${ruta}.parcial`, f = await open(parcial, 'w', 0o600);
-  try { await f.writeFile(texto); await f.sync(); } finally { await f.close(); }
-  await rename(parcial, ruta);
+/** Mueve sin pisar: si el destino ya existe, falla. Donde no hay enlaces duros se revisa antes y se renombra. */
+async function moverSinPisar(de: string, a: string) {
+  try { await link(de, a); } catch (e) {
+    if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
+    if (await stat(a).then(() => true, () => false)) throw new Error(`${a} ya existe`);
+    return rename(de, a);
+  }
+  await rm(de, { force: true });
+}
+/** Completo o nada, sin pisar el parcial de nadie. `nuevo`: falla si `ruta` ya existe en vez de reemplazarla. */
+async function escribirSeguro(ruta: string, texto: string, nuevo = false) {
+  const parcial = `${ruta}.${randomBytes(4).toString('hex')}.parcial`, f = await open(parcial, 'wx', 0o600);
+  try {
+    try { await f.writeFile(texto); await f.sync(); } finally { await f.close(); }
+    if (nuevo) await moverSinPisar(parcial, ruta); else await rename(parcial, ruta);
+  } finally { await rm(parcial, { force: true }); }
 }
 
-/** El servidor no tiene la llave privada: comprueba lo que sí puede. Con peso de menos, el archivo está cortado. */
-async function comprobarArchivo(ruta: string, m: Pick<Manifiesto, 'bytesClaro' | 'sha256'>) {
+/**
+ * El servidor no tiene la llave privada, así que NO descifra: no puede saber si el archivo se abre.
+ * Comprueba lo que sí puede: que pesa lo que debe, que empieza como un archivo de age y que su huella
+ * es la de los bytes que entregó el cifrador. Abrirlo de verdad es `verificarConLlave`, fuera del servidor.
+ */
+async function comprobarArchivo(ruta: string, m: Pick<Manifiesto, 'bytesClaro' | 'sha256' | 'bytes'>) {
   const { size } = await stat(ruta).catch(() => { throw new ArchivoNoConfiable(`falta ${ruta}`); });
   if (size < pesoMinimo(m.bytesClaro)) throw new ArchivoNoConfiable(`${ruta} pesa ${size} bytes y su contenido son ${m.bytesClaro}: está incompleto`);
   const f = await open(ruta, 'r');
@@ -132,11 +193,12 @@ async function comprobarArchivo(ruta: string, m: Pick<Manifiesto, 'bytesClaro' |
     const { buffer } = await f.read(Buffer.alloc(CABECERA.length), 0, CABECERA.length, 0);
     if (buffer.toString() !== CABECERA) throw new ArchivoNoConfiable(`${ruta} no es un archivo de age`);
   } finally { await f.close(); }
+  if (m.bytes !== undefined && size !== m.bytes) throw new ArchivoNoConfiable(`${ruta} pesa ${size} bytes y se escribieron ${m.bytes}: no es el que se escribió`);
   if (await huellaDeArchivo(ruta) !== m.sha256) throw new ArchivoNoConfiable(`${ruta} no es el que se escribió: su huella cambió`);
 }
 
 async function* pendientesEn(carpeta: string) {
-  for (const n of (await readdir(carpeta).catch(() => [] as string[])).filter((x) => /^bitacora-[0-9TZ]+\.jsonl\.age\.json$/.test(x)).sort()) {
+  for (const n of (await readdir(carpeta).catch(() => [] as string[])).filter((x) => ES_MANIFIESTO.test(x)).sort()) {
     const m = JSON.parse(await readFile(join(carpeta, n), 'utf8')) as Manifiesto;
     if (!m.borrado) yield m;
   }
@@ -150,28 +212,46 @@ export async function pendientes(carpeta: string) { const out: Manifiesto[] = []
  */
 export async function archivar(db: Valkey, dias: number, o: Opciones): Promise<Manifiesto | null> {
   if (!Number.isInteger(dias) || dias < 1) throw new Error('los días tienen que ser un entero de 1 o más');
+  await mkdir(o.carpeta, { recursive: true, mode: 0o700 });
+  return conCandado(db, o, (mio) => archivarConCandado(db, dias, o, mio));
+}
+
+async function archivarConCandado(db: Valkey, dias: number, o: Opciones, mio: () => Promise<void>): Promise<Manifiesto | null> {
   if ((await pendientes(o.carpeta)).length) throw new Error('hay un archivado sin terminar: primero se borra lo que ya está archivado');
   // Sin el índice al día, borrar dejaría entradas que apuntan a nada. La API lo pone al arrancar.
   if (!(await db.exists(MARCA_INDICE))) throw new Error('esta base todavía no tiene el índice de la bitácora: arranca la API una vez con esta versión');
   const ahora = (o.ahora ?? Date.now)(), corte = ahora - dias * 24 * 60 * 60 * 1000, porBloque = o.porBloque ?? 500;
-  await mkdir(o.carpeta, { recursive: true, mode: 0o700 });
+  // Freno contra un reloj adelantado: el último renglón escrito es un segundo reloj. Si el corte queda
+  // después de él, se iría la bitácora entera, hasta lo de hoy. Eso solo es cierto si nadie escribió
+  // nada en `dias` días, y entonces lo decide una persona (bitacoraEntera), no el cron.
+  const [masNuevo] = (await db.xrevrange(EVENTOS, '+', '-', 'COUNT', 1)) as Fila[];
+  if (!masNuevo) return null;
+  const ultimoMs = partes(masNuevo[0])[0];
+  if (corte > ultimoMs && !o.bitacoraEntera) {
+    throw new CorteDudoso(`el corte (${new Date(corte).toISOString()}) queda después del último renglón escrito (${new Date(ultimoMs).toISOString()}): se archivaría y borraría la bitácora entera. O el reloj de esta máquina está adelantado, o nadie escribió nada en ${dias} días. No se archivó ni se borró nada`);
+  }
   const archivo = nombreDe(ahora), final = join(o.carpeta, archivo), parcial = join(o.carpeta, `.${archivo}.parcial`);
-  if (await stat(final).then(() => true, () => false)) throw new Error(`${final} ya existe`);
+  // 'wx': si ya existe no se abre. Lo que no abrió esta corrida, esta corrida no lo escribe ni lo quita.
+  const f = await open(parcial, 'wx', 0o600);
+  const salida = f.createWriteStream();
 
   const [programa, ...args] = o.cifrador;
   const cifra = spawn(programa!, args, { stdio: ['pipe', 'pipe', 'pipe'] });
   let queja = ''; cifra.stderr.on('data', (t) => { queja += t; });
-  const salida = createWriteStream(parcial, { mode: 0o600 });
   const termino = new Promise<number>((si, no) => { cifra.on('error', no); cifra.on('close', (codigo) => si(codigo ?? 1)); });
   const escrito = new Promise<void>((si, no) => { salida.on('error', no); salida.on('finish', si); });
   cifra.stdin.on('error', () => {}); // si el cifrador muere, se sabe por su código de salida
   termino.catch(() => {}); escrito.catch(() => {}); // se esperan más abajo; si antes falla otra cosa, no quedan sueltas
+  // La huella y el peso salen de lo que entrega el cifrador, no del disco: es lo que esta corrida escribió.
+  const cifrado = createHash('sha256'); let bytes = 0;
+  cifra.stdout.on('data', (t: Buffer) => { cifrado.update(t); bytes += t.length; });
   cifra.stdout.pipe(salida);
 
   const claro = createHash('sha256'), bloques: Bloque[] = [];
   let renglones = 0, bytesClaro = 0;
   try {
     for (let desde = '-'; ;) {
+      await mio();
       // Un id sin secuencia, como final, incluye todas las del milisegundo: llega hasta el último antes del corte.
       const filas = (await db.xrange(EVENTOS, desde, String(corte - 1), 'COUNT', porBloque)) as Fila[];
       if (!filas.length) break;
@@ -184,15 +264,16 @@ export async function archivar(db: Valkey, dias: number, o: Opciones): Promise<M
     }
     cifra.stdin.end();
     const codigo = await termino;
-    await escrito;
+    await escrito; // el archivo ya está cerrado
     if (codigo !== 0) throw new ArchivoNoConfiable(`el cifrado falló (${codigo}): ${queja.trim()}`);
     if (!renglones) { await rm(parcial, { force: true }); return null; }
-    const f = await open(parcial, 'r'); try { await f.sync(); } finally { await f.close(); }
-    const m: Manifiesto = { version: 1, archivo, creado: new Date(ahora).toISOString(), antesDe: new Date(corte).toISOString(), renglones, bytesClaro, sha256Claro: claro.digest('hex'), sha256: await huellaDeArchivo(parcial), bloques };
-    await comprobarArchivo(parcial, m);
-    await rename(parcial, final);
-    await writeFile(`${final}.sha256`, `${m.sha256}  ${archivo}\n`, { mode: 0o600 });
-    await escribirSeguro(rutaManifiesto(o.carpeta, archivo), JSON.stringify(m, null, 1)); // a partir de aquí se puede borrar
+    const g = await open(parcial, 'r'); try { await g.sync(); } finally { await g.close(); }
+    const m: Manifiesto = { version: 1, archivo, creado: new Date(ahora).toISOString(), antesDe: new Date(corte).toISOString(), renglones, bytesClaro, sha256Claro: claro.digest('hex'), sha256: cifrado.digest('hex'), bytes, bloques };
+    await comprobarArchivo(parcial, m); // lo que quedó en disco es, byte por byte, lo que entregó el cifrador
+    await mio();
+    await moverSinPisar(parcial, final);
+    await escribirSeguro(`${final}.sha256`, `${m.sha256}  ${archivo}\n`, true);
+    await escribirSeguro(rutaManifiesto(o.carpeta, archivo), JSON.stringify(m, null, 1), true); // a partir de aquí se puede borrar
     return m;
   } catch (e) {
     cifra.kill();
@@ -226,23 +307,45 @@ return #filas`;
  * Borra de Valkey lo que ya está en archivos comprobados. Un bloque que ya no está se salta (se
  * borró antes de una caída); uno que está pero no coincide con lo archivado detiene todo.
  */
-export async function borrarArchivado(db: Valkey, o: Pick<Opciones, 'carpeta' | 'antesDeBloque' | 'ahora'>) {
-  let borrados = 0, archivos = 0;
-  for await (const m of pendientesEn(o.carpeta)) {
-    await comprobarArchivo(join(o.carpeta, m.archivo), m);
-    for (const [i, b] of m.bloques.entries()) {
-      const filas = (await db.xrange(EVENTOS, b.primero, b.ultimo)) as Fila[];
-      if (!filas.length) continue;
-      if (filas.length !== b.n || sha256(filas.map(linea).join('')) !== b.sha256) throw new ArchivoNoConfiable(`del ${b.primero} al ${b.ultimo} la bitácora no es la que está en ${m.archivo}: no se borró`);
-      await o.antesDeBloque?.(i);
-      const n = (await db.eval(LUA_BORRAR, 2, EVENTOS, bitacoraDe(''), b.primero, b.ultimo, b.n, sello(filas))) as number;
-      if (n !== b.n) throw new ArchivoNoConfiable(`del ${b.primero} al ${b.ultimo} la bitácora cambió mientras se borraba: no se borró`);
-      borrados += n;
+export async function borrarArchivado(db: Valkey, o: Pick<Opciones, 'carpeta' | 'antesDeBloque' | 'ahora' | 'candado' | 'candadoMs'>) {
+  return conCandado(db, o, async (mio) => {
+    let borrados = 0, archivos = 0;
+    for await (const m of pendientesEn(o.carpeta)) {
+      await comprobarArchivo(join(o.carpeta, m.archivo), m);
+      for (const [i, b] of m.bloques.entries()) {
+        const filas = (await db.xrange(EVENTOS, b.primero, b.ultimo)) as Fila[];
+        if (!filas.length) continue;
+        if (filas.length !== b.n || sha256(filas.map(linea).join('')) !== b.sha256) throw new ArchivoNoConfiable(`del ${b.primero} al ${b.ultimo} la bitácora no es la que está en ${m.archivo}: no se borró. Para seguir sin borrar nada: «pnpm bitacora apartar ${m.archivo}» (docs/despliegue.md, «Bitácora»)`);
+        await o.antesDeBloque?.(i);
+        await mio();
+        const n = (await db.eval(LUA_BORRAR, 2, EVENTOS, bitacoraDe(''), b.primero, b.ultimo, b.n, sello(filas))) as number;
+        if (n === 0) continue; // entre leerlo y borrarlo ya no estaba: lo borró otra corrida con el mismo contenido archivado
+        if (n !== b.n) throw new ArchivoNoConfiable(`del ${b.primero} al ${b.ultimo} la bitácora cambió mientras se borraba: no se borró`);
+        borrados += n;
+      }
+      await escribirSeguro(rutaManifiesto(o.carpeta, m.archivo), JSON.stringify({ ...m, borrado: new Date((o.ahora ?? Date.now)()).toISOString() }, null, 1));
+      archivos++;
     }
-    await escribirSeguro(rutaManifiesto(o.carpeta, m.archivo), JSON.stringify({ ...m, borrado: new Date((o.ahora ?? Date.now)()).toISOString() }, null, 1));
-    archivos++;
-  }
-  return { borrados, archivos };
+    return { borrados, archivos };
+  });
+}
+
+export const APARTADO = '.apartado';
+/**
+ * La salida cuando un archivado pendiente ya no coincide con la bitácora y atora las corridas: su
+ * manifiesto se renombra a `.json.apartado` y deja de contar como pendiente. No borra nada, ni de
+ * Valkey ni del disco: lo que seguía en Valkey se vuelve a archivar completo en la corrida siguiente,
+ * y el archivo apartado se conserva porque puede ser la única copia de los bloques que sí se borraron.
+ */
+export async function apartar(db: Valkey, o: Pick<Opciones, 'carpeta' | 'candado' | 'candadoMs'>, archivo: string) {
+  if (!ES_MANIFIESTO.test(`${archivo}.json`)) throw new Error(`${archivo} no es el nombre de un archivo de bitácora`);
+  return conCandado(db, o, async () => {
+    const ruta = rutaManifiesto(o.carpeta, archivo);
+    const m = JSON.parse(await readFile(ruta, 'utf8').catch(() => { throw new Error(`no hay manifiesto de ${archivo} en ${o.carpeta}`); })) as Manifiesto;
+    if (m.borrado) throw new Error(`${archivo} ya se terminó de borrar el ${m.borrado}: no está pendiente`);
+    await moverSinPisar(ruta, ruta + APARTADO);
+    return ruta + APARTADO;
+  });
 }
 
 /** Con la llave privada, fuera del servidor: abre el archivo y compara renglón por renglón con su manifiesto. */

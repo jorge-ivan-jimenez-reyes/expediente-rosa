@@ -9,7 +9,9 @@
 #   despliegue/nativo/rosa.sh salud       0 si Valkey y la API responden
 #   despliegue/nativo/rosa.sh humo        scripts/humo.sh contra esta instalación
 #   despliegue/nativo/rosa.sh respaldar   copia la base, comprueba que se puede cargar y conserva las últimas
-#   despliegue/nativo/rosa.sh archivar    saca la bitácora vieja a un archivo cifrado y la borra (si BITACORA_ARCHIVAR_DIAS está puesta)
+#   despliegue/nativo/rosa.sh archivar    saca la bitácora vieja a un archivo cifrado y la borra (si BITACORA_ARCHIVAR_DIAS está puesta);
+#                                         con BITACORA_ARCHIVO_S3 no borra nada que no haya subido. También: archivar pendientes,
+#                                         archivar apartar ARCHIVO y archivar --bitacora-entera (docs/despliegue.md, «Bitácora»)
 #   despliegue/nativo/rosa.sh estado      qué corre y en qué puertos
 #   despliegue/nativo/rosa.sh bajar       detiene la API y Valkey; los datos se quedan
 #
@@ -91,7 +93,27 @@ archivar() {
   cargar
   [[ -z "${BITACORA_ARCHIVAR_DIAS:-}" ]] || command -v age >/dev/null || falla "BITACORA_ARCHIVAR_DIAS está puesta pero falta age en esta máquina"
   export BITACORA_ARCHIVO_DIR=${BITACORA_ARCHIVO_DIR:-$ROSA_DIR/archivo-bitacora}
-  (cd "$REPO/api" && node dist/bitacora.js archivar </dev/null)
+  local s3=${BITACORA_ARCHIVO_S3:-}
+  bitacora() { (cd "$REPO/api" && node dist/bitacora.js "$@" </dev/null); }
+  case "${1:-}" in pendientes|apartar) bitacora "$@"; return ;; esac
+  # Sin días no se archiva nada, y sin S3 no hay nada que subir: lo decide el comando.
+  if [[ -z "${BITACORA_ARCHIVAR_DIAS:-}" || -z "$s3" ]]; then bitacora archivar "$@"; return; fi
+  # Con BITACORA_ARCHIVO_S3: nada se borra de Valkey sin haber subido antes. Si no sube, termina en error y no borra.
+  command -v aws >/dev/null || falla "BITACORA_ARCHIVO_S3 está puesta pero falta aws en esta máquina: no se archivó ni se borró nada"
+  subir() {
+    local lista a f
+    lista=$(bitacora pendientes) || falla "no se pudo saber qué archivos faltan de subir: no se borró nada de Valkey"
+    while read -r a; do
+      [[ -n "$a" ]] || continue
+      for f in "$a" "$a.sha256" "$a.json"; do
+        aws s3 cp --only-show-errors "$f" "${s3%/}/" || falla "$f no subió a $s3: no se borró nada de Valkey"
+      done
+    done <<<"$lista"
+  }
+  # Primero lo que una corrida anterior dejó a medias; luego lo nuevo.
+  subir; bitacora borrar
+  bitacora archivar --sin-borrar "$@"
+  subir; bitacora borrar
 }
 
 demo() {
@@ -181,6 +203,6 @@ bajar() {
 case "${1:-}" in
   preparar|levantar|demo|salud|respaldar|estado|bajar) "$1" ;;
   humo) humo "${2:-}" ;;
-  archivar) archivar ;;
-  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  archivar) shift; archivar "$@" ;;
+  *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

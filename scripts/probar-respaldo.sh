@@ -30,6 +30,10 @@ desde() { perl -MTime::HiRes=time -e 'printf "%.1f", time - $ARGV[0]' "$1"; }
 # y, de cada cuenta, si está suspendida y su generación. También las cuatro llaves de las sumas del resumen:
 # no son datos, la API las rehace desde los expedientes en cada arranque, y restaurar la arranca. Que
 # quedaron bien se comprueba aparte, más abajo, contra el cálculo que recorre a todas.
+# También deja fuera, por su nombre exacto, `migracion:bitacora-paciente-v1`: es el cursor del índice de la
+# bitácora, no un dato. Dice hasta qué renglón llegó el índice en el último arranque de la API y cada
+# arranque lo adelanta al último renglón, así que al restaurar y arrancar cambia aunque la base sea la
+# misma. El índice mismo (`bitacora:paciente:*`) y la bitácora (`eventos`) sí entran en la huella.
 huella() { dc exec -T -e SOLO="${1:-}" api node --input-type=module - <<'JS'
 import { createHash } from 'node:crypto';
 import Valkey from 'iovalkey';
@@ -48,7 +52,7 @@ const llaves = [];
 let cursor = '0';
 do { const [c, l] = await v.scanBuffer(cursor, 'COUNT', 1000); cursor = String(c); llaves.push(...l); } while (cursor !== '0');
 const expedientes = process.env.SOLO === 'expedientes';
-const unicas = [...new Set(llaves.filter((k) => !expedientes || !/^(sesion:|dispositivo:|epoca$|resumen:(aporte|lugares|sucias|reloj)$)/.test(k.toString())).map((k) => k.toString('hex')))].sort();
+const unicas = [...new Set(llaves.filter((k) => !expedientes || !/^(sesion:|dispositivo:|epoca$|resumen:(aporte|lugares|sucias|reloj)$|migracion:bitacora-paciente-v1$)/.test(k.toString())).map((k) => k.toString('hex')))].sort();
 const deRestaurar = ['suspendida', 'generacion'].map((x) => Buffer.from(x).toString('hex'));
 const h = createHash('sha256');
 for (let i = 0; i < unicas.length; i += 500) {
