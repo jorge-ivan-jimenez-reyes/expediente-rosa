@@ -15,35 +15,18 @@ final class ModeloRealTests: XCTestCase {
             XCTAssertEqual(p.nacimiento, h.nacimiento, h.archivo)
             XCTAssertEqual(p.edad, h.edad, h.archivo)
             XCTAssertEqual(p.comunidad, h.comunidad, h.archivo)
-            XCTAssertEqual(hoja.estudios.count, h.estudios.count, h.archivo)
-            for (leido, (tipo, fecha, resultado)) in zip(hoja.estudios, h.estudios) {
-                XCTAssertEqual(leido.tipo, tipo, h.archivo)
-                XCTAssertEqual(FechasIA.texto(leido.fecha), fecha, h.archivo)
-                XCTAssertEqual(leido.resultado, resultado, h.archivo)
-            }
+            XCTAssertTrue(hoja.conModelo, h.archivo)
         }
     }
 
-    func testDictadoConModelo() async throws {
+    func testLoQueElModeloDigaDeMasNoEntra() async throws {
         try XCTSkipUnless(Inteligencia.disponible, "Foundation Models no disponible: \(Inteligencia.motivo)")
-        let dictado = await Inteligencia.dictarEstudio("mastografía normal, regresa en un año")
-        let e = try XCTUnwrap(dictado)
-        XCTAssertEqual(e.tipo, .mastografia)
-        XCTAssertEqual(e.resultado, .normal)
-    }
-
-    func testResumenYExplicacionConModelo() async throws {
-        try XCTSkipUnless(Inteligencia.disponible, "Foundation Models no disponible: \(Inteligencia.motivo)")
-        let resumido = await Inteligencia.resumir(datos: [
-            EstudioParaResumen(tipo: .ultrasonido, fecha: FechasIA.fecha("2024-03-12")!, resultado: .anormal, nota: "nódulo 1 cm"),
-            EstudioParaResumen(tipo: .mastografia, fecha: FechasIA.fecha("2022-11-05")!, resultado: .normal),
-        ])
-        // nil es válido: el modelo escribió algo que no cuadra con el historial y no se muestra.
-        if let resumido { XCTAssertLessThanOrEqual(resumido.split(whereSeparator: \.isNewline).count, 3) }
-        let q = NuevaPaciente(nombre: "Ma. Guadalupe", apellidoPaterno: "Hdz", apellidoMaterno: "López", edad: 49, comunidad: "Metlatónoc")
-        let c = NuevaPaciente(nombre: "María Guadalupe", apellidoPaterno: "Hernández", apellidoMaterno: "López", edad: 47, comunidad: "Metlatónoc")
-        let explicado = await Inteligencia.explicar(buscada: q, candidata: c, puntaje: 0.91, razones: ["misma comunidad"])
-        let linea = try XCTUnwrap(explicado)
-        XCTAssertEqual(linea.split(whereSeparator: \.isNewline).count, 1)
+        let papel = "Nombre: Ana Ruiz\nMastografía 12/03/2026 normal"
+        let hoja = await Inteligencia.interpretarHoja(texto: papel)
+        let p = try XCTUnwrap(hoja.paciente)
+        for dato in [p.nombre, p.apellidoPaterno, p.apellidoMaterno ?? "", p.comunidad, p.municipio ?? ""] where !dato.isEmpty {
+            XCTAssertEqual(TextoClinico.copia(de: dato, en: papel), dato)
+        }
+        XCTAssertNil(p.edad); XCTAssertNil(p.nacimiento)
     }
 }

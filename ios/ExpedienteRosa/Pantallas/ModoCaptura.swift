@@ -155,7 +155,7 @@ enum ModoCaptura {
         return [
             e(1, "conflicto-rechazar", "coordinadora", "MET-007", minutos: 4, campos: ["apellidoMaterno"]),
             e(2, "conflicto", "enf-tux-2", folioExpediente, minutos: 18, campos: ["nacimiento"]),
-            e(3, "actualizacion", "enf-jux", folioExpediente, minutos: 26, campos: ["idEira", "entidadNacimiento"]),
+            e(3, "actualizacion", "enf-jux", folioExpediente, minutos: 26, campos: ["idExterno", "entidadNacimiento"]),
             e(4, "estudio", "med-jux", folioExpediente, minutos: 31),
             e(5, "visita", "enf-jux", folioExpediente, minutos: 40),
             e(6, "duplicado-unir", "coordinadora", "JUX-001", minutos: 55),
@@ -174,7 +174,7 @@ enum ModoCaptura {
         let lupe = Paciente(folio: folioExpediente, nombre: "María Guadalupe", apellidoPaterno: "Hernández",
                             apellidoMaterno: "Velázquez", nacimiento: "1975-05-11", comunidad: "San Martín Peras",
                             municipio: "San Martín Peras, Oaxaca", consentimiento: hace(620), creadaPor: "enf-jux", creada: hace(620))
-        if pantalla != "editar" { lupe.idEira = "EIRA-0142"; lupe.entidadNacimiento = "Oaxaca"; lupe.version = 2 }
+        if pantalla != "editar" { lupe.idExterno = "PR-0142"; lupe.entidadNacimiento = "Oaxaca"; lupe.version = 2 }
         ctx.insert(lupe)
         // Tres visitas; los estudios cuelgan de su visita. La de hace 2 días es de esta jornada.
         func visita(_ dias: Int, _ comunidad: String) -> Visita {

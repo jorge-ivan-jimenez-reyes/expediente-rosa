@@ -28,13 +28,13 @@ Queremos que una paciente que regresa sea reconocida aunque su nombre esté escr
 ## Pantallas (app iOS, SwiftUI + SwiftData, iOS 26)
 
 1. **Inicio:** rol, estado de señal, número de pendientes por sincronizar, botón «Preparar jornada» (baja las pacientes de la comunidad) y botón «Sincronizar».
-2. **Buscar:** nombre, apellidos, edad o fecha y comunidad. Muestra coincidencias con puntaje y razones; si hay Foundation Models, una línea del modelo explica por qué. Desde ahí: «Es ella» → Expediente, o «Es nueva» → Alta.
+2. **Buscar:** nombre, apellidos, edad o fecha y comunidad. Muestra coincidencias con puntaje y las razones del motor. Desde ahí: «Es ella» → Expediente, o «Es nueva» → Alta.
 3. **Alta + consentimiento:** campos mínimos, texto de consentimiento fijo y firma en pantalla (PencilKit). Sin firma no se guarda. Se genera ID (UUID) y folio corto sin señal.
-4. **Escanear hoja:** foto → Vision (es-MX) → Foundation Models llena paciente + estudios previos → la enfermera revisa y confirma → Alta prellenada.
-5. **Expediente:** datos, lista de estudios, resumen de 3 líneas (Foundation Models) y «Agregar estudio» (solo Médico).
+4. **Escanear hoja:** foto → Vision (es-MX) → Foundation Models separa los datos de la paciente y las reglas sacan los estudios previos; lo que no está en el papel queda vacío y señalado → la enfermera revisa y confirma → Alta prellenada.
+5. **Expediente:** datos, lista de estudios, resumen con plantilla (el último de cada tipo, los anormales y lo pendiente, con fecha) y «Agregar estudio» (solo Médico).
 6. **Duplicados:** cola de `/api/duplicados` con las dos fichas lado a lado y botones Unir / Son distintas.
 
-Si Foundation Models no está disponible (simulador o iPhone sin Apple Intelligence), todo funciona igual, solo sin las líneas del modelo.
+Si Foundation Models no está disponible (simulador o iPhone sin Apple Intelligence), todo funciona igual; las hojas se leen solo con reglas.
 
 ## Privacidad (criterio del jurado)
 
@@ -63,7 +63,7 @@ WhatsApp, entrega de resultados en PDF (reto 4), panel web y despliegue en la nu
 | 0. Esqueleto (yo, antes de repartir) | `ios/project.yml`, `ios/ExpedienteRosa/Modelo/` | Proyecto XcodeGen que compila, modelos SwiftData y contrato de la API en Swift |
 | 1. Datos y sync | `ios/ExpedienteRosa/Sync/` | Cola de eventos, envío a `/api/sync`, «Preparar jornada», estado de señal |
 | 2. Coincidencias Swift | `ios/ExpedienteRosa/Coincidencias/` | Puerto de `coincidencias.ts` con los mismos casos de prueba en XCTest |
-| 3. Inteligencia | `ios/ExpedienteRosa/Inteligencia/` | Vision + Foundation Models: escanear hoja, explicar coincidencia, resumen de historial, con respaldo sin modelo |
+| 3. Inteligencia | `ios/ExpedienteRosa/Inteligencia/` | Vision + Foundation Models: escanear hoja y leer el dictado; el modelo solo separa los datos de la paciente de una hoja, con respaldo sin modelo |
 | 4. Pantallas: **Jorge**, no un agente | `ios/ExpedienteRosa/Pantallas/` | Las 6 pantallas, selector de rol, consentimiento con firma |
 | 5. Entrega | `README.md`, `seed/`, `docs/` | Datos ficticios (incluye pares de la misma señora escrita distinto), README para correrlo, texto de Devpost y guion del pitch de 2 min |
 

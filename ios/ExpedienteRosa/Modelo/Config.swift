@@ -1,6 +1,9 @@
 import Foundation
 
 enum Config {
+    /// De aquí salen los nombres del Llavero, la tarea en segundo plano y los registros.
+    static let identificador = Bundle.main.bundleIdentifier ?? "expediente-rosa"
+
     /// URL de la API, de Info.plist. Solo en Debug se puede cambiar desde la app (llave "api_url"): en la que se
     /// entrega, mandaría los expedientes y la sesión a donde alguien escriba.
     static var apiURL: URL {
@@ -23,6 +26,13 @@ enum Config {
         UserDefaults.standard.set(d, forKey: "dispositivo")
         return d
     }
+
+    /// La cuenta con la que se entró.
+    static var login: String? { UserDefaults.standard.string(forKey: "login")?.nilSiVacio }
+    /// Esta cuenta no puede ver resultados, así que tampoco se le quedan guardados.
+    static var sinResultados: Bool { UserDefaults.standard.string(forKey: "rol") == Rol.enfermeria.rawValue }
+
+    static var coordina: Bool { UserDefaults.standard.string(forKey: "rol") == Rol.coordinadora.rawValue }
 
     /// Quién captura, para la bitácora: «Rocío (Enfermería)». Sin nombre: «Enfermería · a1b2».
     static var autor: String {

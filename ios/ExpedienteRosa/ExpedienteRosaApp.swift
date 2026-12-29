@@ -5,15 +5,21 @@ import BackgroundTasks
 @main
 struct ExpedienteRosaApp: App {
     /// Tarea en segundo plano que baja las jornadas programadas (en Info.plist: BGTaskSchedulerPermittedIdentifiers).
-    static let tareaJornadas = "org.eira.expedienterosa.jornadas"
+    static let tareaJornadas = Config.identificador + ".jornadas"
 
     @State private var almacen = Almacen.compartido
+    /// Se vuelve a preguntar cada vez que se abre la app.
+    @State private var enterado = false
     @Environment(\.scenePhase) private var fase
 
     var body: some Scene {
         WindowGroup {
             if let contenedor = almacen.contenedor {
-                ContentView().modelContainer(contenedor)
+                if let falla = almacen.sinProteccion, !enterado {
+                    SinProteccionView(falla: falla, reintentar: almacen.abrir) { enterado = true }
+                } else {
+                    ContentView().modelContainer(contenedor)
+                }
             } else {
                 AlmacenCerradoView(almacen: almacen)
             }

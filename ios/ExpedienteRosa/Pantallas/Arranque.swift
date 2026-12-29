@@ -6,6 +6,7 @@ import SwiftUI
 /// y todo se desvanece hacia Buscar. Con «Reducir movimiento» la cara aparece con la mano
 /// arriba, sin salto, y se desvanece.
 struct Arranque: View {
+    var organizacion: Organizacion
     var alTerminar: () -> Void
     @Environment(\.accessibilityReduceMotion) private var sinMovimiento
     @State private var cara = false
@@ -17,17 +18,20 @@ struct Arranque: View {
     private static let altoLogo: CGFloat = anchoLogo * 560 / 624
     private static let altoFirma: CGFloat = 116
 
-    private var firma: some View {
-        VStack(spacing: 6) {
-            Text("Para").font(.footnote.weight(.medium)).foregroundStyle(.white.opacity(0.85))
-            Image("LogoEIRA")
-                .resizable().renderingMode(.template).scaledToFit()
-                .frame(height: 34)
-                .foregroundStyle(.white)
-                .accessibilityLabel("EIRA Movimiento Rosa")
-            Text("Movimiento Rosa A.C.").font(.caption).foregroundStyle(.white.opacity(0.85))
+    /// Para quién es: solo si ya se bajó la organización. En texto, porque un logo cualquiera no se lee sobre rosa.
+    @ViewBuilder private var firma: some View {
+        if !organizacion.nombre.isEmpty {
+            VStack(spacing: 6) {
+                Text("Para").font(.footnote.weight(.medium)).foregroundStyle(.white.opacity(0.85))
+                Text(organizacion.nombre).font(.title3.weight(.bold)).foregroundStyle(.white)
+                if let legal = organizacion.nombreLegal {
+                    Text(legal).font(.caption).foregroundStyle(.white.opacity(0.85))
+                }
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 32)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         }
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     var body: some View {
@@ -41,7 +45,7 @@ struct Arranque: View {
             }
             .accessibilityElement()
             .accessibilityLabel("Expediente Rosa")
-            // «Para EIRA» abajo, sin chocar con el logo: en ventanas bajas (iPad acostado en ventana,
+            // «Para …» abajo, sin chocar con el logo: en ventanas bajas (iPad acostado en ventana,
             // Split View) baja el margen, y si aun así no cabe, no se muestra.
             GeometryReader { g in
                 let bajoLogo = g.size.height / 2 - Self.altoLogo / 2

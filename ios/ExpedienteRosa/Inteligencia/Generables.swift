@@ -2,34 +2,7 @@ import Foundation
 import FoundationModels
 
 // Tipos que el modelo del teléfono llena (Foundation Models, guided generation).
-// Son internos de este carril: la UI recibe NuevaPaciente / NuevoEstudio (Modelo/).
-
-@Generable
-enum TipoGenerado {
-    case mastografia, ultrasonido, papanicolaou, exploracion
-
-    var tipo: TipoEstudio {
-        switch self {
-        case .mastografia: .mastografia
-        case .ultrasonido: .ultrasonido
-        case .papanicolaou: .papanicolaou
-        case .exploracion: .exploracion
-        }
-    }
-}
-
-@Generable
-enum ResultadoGenerado {
-    case pendiente, normal, anormal
-
-    var resultado: Resultado {
-        switch self {
-        case .pendiente: .pendiente
-        case .normal: .normal
-        case .anormal: .anormal
-        }
-    }
-}
+// Son internos de este carril: la UI recibe NuevaPaciente (Modelo/), ya revisada contra el papel.
 
 @Generable(description: "La paciente anotada en una hoja de registro de tamizaje")
 struct PacienteGenerada {
@@ -53,36 +26,6 @@ struct PacienteGenerada {
     var municipio: String?
 }
 
-@Generable(description: "Un estudio de tamizaje anotado en la hoja")
-struct EstudioGenerado {
-    @Guide(description: "Tipo de estudio: mastografia, ultrasonido (de mama), papanicolaou (citología) o exploracion (exploración clínica de mama)")
-    var tipo: TipoGenerado
-    @Guide(description: "Fecha del estudio copiada tal como está escrita en su renglón, día/mes/año; nulo si no aparece")
-    var fecha: String?
-    @Guide(description: "Resultado: normal, anormal (sospechoso, BI-RADS 4 o 5, lesión, positivo) o pendiente si no hay resultado")
-    var resultado: ResultadoGenerado
-    @Guide(description: "Lo escrito junto a este estudio en la hoja (BI-RADS, hallazgo, indicación de regreso); nunca firmas ni nombres del personal; nulo si no hay")
-    var nota: String?
-}
-
-@Generable(description: "Contenido de una hoja de registro en papel de una jornada de tamizaje")
-struct HojaGenerada {
-    @Guide(description: "La paciente de la hoja")
-    var paciente: PacienteGenerada
-    @Guide(description: "Estudios anotados en la hoja, en el orden en que aparecen", .maximumCount(12))
-    var estudios: [EstudioGenerado]
-}
-
-@Generable(description: "Un estudio dictado por el médico")
-struct EstudioDictado {
-    @Guide(description: "Tipo de estudio: mastografia, ultrasonido, papanicolaou o exploracion")
-    var tipo: TipoGenerado
-    @Guide(description: "Resultado: normal, anormal o pendiente si todavía no hay resultado")
-    var resultado: ResultadoGenerado
-    @Guide(description: "El resto de lo dictado, breve (por ejemplo 'regresa en un año'); nulo si no dijo nada más")
-    var nota: String?
-}
-
 // MARK: - Conversión a los tipos de la app
 
 /// Limpieza de lo que devuelve el modelo (nombre propio para no chocar con otros carriles).
@@ -102,6 +45,8 @@ enum FechasIA {
         guard partes.count == 3 else { return nil }
         let (a, m, d) = partes[0] > 31 ? (partes[0], partes[1], partes[2]) : (partes[2], partes[1], partes[0])
         guard (1900...2100).contains(a), (1...12).contains(m), (1...31).contains(d) else { return nil }
+        // 31/02 no existe: Calendar lo recorrería a marzo.
+        guard DateComponents(calendar: Calendar(identifier: .gregorian), year: a, month: m, day: d).isValidDate else { return nil }
         return (a, m, d)
     }
 

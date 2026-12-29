@@ -8,10 +8,12 @@ final class CookiesTests: XCTestCase {
     func testConservaLaDelDispositivoYOlvidaLaDeSesion() async throws {
         let servidor = try MiniServidor()
         let base = try await servidor.url()
-        addTeardownBlock {
-            servidor.parar()
+        // También antes: una corrida contra la API local deja la suya, y las cookies no distinguen puerto.
+        let limpiar = { @Sendable in
             for c in HTTPCookieStorage.shared.cookies(for: base.appending(path: "sesion")) ?? [] { HTTPCookieStorage.shared.deleteCookie(c) }
         }
+        limpiar()
+        addTeardownBlock { servidor.parar(); limpiar() }
         let api = ClienteAPI(base: base, espera: 5, token: { nil })
         _ = try await api.entrar(usuario: "enfermera", contrasena: "ficticia")
         XCTAssertNil(servidor.ultimaCookie)
