@@ -394,7 +394,7 @@ Medido en escala chica, sin Docker, con la API y un Valkey sin disco en la misma
 Lo que queda depende de cuántas fichas tienen algo pendiente y ya no de cuántas pacientes hay. **Falta repetir la medición completa con 60,000 pacientes** para confirmar el p95 de 300 ms: aquí no se pudo porque pide Docker.
 
 - **Bases que ya existen.** No hay nada que correr a mano. Cada vez que arranca, la API reconstruye los dos índices completos: agrega las fichas que faltan y saca las que sobran. Con 6,000 pacientes tardó 45 ms. Mientras termina, las dos listas se calculan como antes, recorriendo a todas.
-- **Regresar a la versión anterior.** Se puede: no conoce esas dos llaves y las ignora. Al volver a la nueva, el arranque las reconstruye con lo que la anterior haya guardado. Si quieres borrarlas, `DEL indice:por-avisar indice:incompletos`.
+- **Regresar a la versión anterior.** Se puede: no conoce esas dos llaves y las ignora. Al volver a la nueva, el arranque las reconstruye con lo que la anterior haya guardado. Si quieres borrarlas, `DEL indice:por-avisar indice:incompletos`, pero solo con la versión anterior corriendo: con la nueva atendiendo, borrarlas deja vacías las dos listas hasta que la API reinicie y las reconstruya.
 - **No corras la versión anterior y la nueva a la vez contra la misma base.** La anterior guarda estudios sin anotarlos y a la nueva le faltarían en esas listas hasta su siguiente arranque.
 
 El primer arranque con la base llena tardó 55 segundos en poner los datos al día; los siguientes, medio segundo.
