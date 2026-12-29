@@ -28,6 +28,7 @@ import { cifradosEn, cifrar, descifrar, seAbre, sePuedeDescifrar, cifradoActivo,
 import { guardarVector, camposVector, hayModuloSearch, crearIndice, indiceListo, knn, llaveVector } from './busqueda';
 import { armar, revisar, usarModelo, type Fuente, type BitacoraA } from './asistente';
 import { alConfirmarPrincipal, esTrabajador, procesosDe, repartir } from './procesos';
+import { bitacoraDe, indexarBitacora, renglonesDe } from './archivado';
 import { entrar, salir, cuentaDeToken, leerCuenta, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
 
 // Antes de abrir la conexión: con una configuración insegura el proceso no llega a escuchar.
@@ -245,13 +246,13 @@ async function leerFichas(todas: string[]) {
 
 // --- Bitácora (stream `eventos`) -------------------------------------------
 // Solo quién, qué, cuándo y de quién: nunca resultados, clasificaciones ni notas.
-// No se recorta: cuánto tiempo se guarda es una decisión legal, no un tope de memoria.
+// La API no la recorta: cuánto tiempo se guarda es una decisión legal, no un tope de memoria. Quien
+// lo decida la archiva cifrada con `pnpm bitacora` (archivado.ts), que no borra sin archivo comprobado.
 type CamposBitacora = Record<string, string | number | undefined>;
 const comandoBitacora = (campos: CamposBitacora): Comando =>
   ['xadd', K.eventos, '*', ...Object.entries(campos).filter(([, v]) => v !== undefined && v !== '').flatMap(([k, v]) => [k, String(v)])];
 async function bitacora(campos: CamposBitacora) {
-  const [xadd, ...args] = comandoBitacora(campos);
-  await valkey.call(xadd as string, ...args);
+  await valkey.eval(SCRIPT_BITACORA, 0, ...aplanar([comandoBitacora(campos)]));
 }
 
 // --- Tablero en vivo (C2): contar y avisar por pub/sub ----------------------
@@ -405,6 +406,12 @@ local function ensuciar(llave)
   esperar('${K.resumenSucias}', 'hash')
   redis.call('HSET', '${K.resumenSucias}', id, redis.call('INCR', '${K.resumenReloj}'))
 end
+-- Las pacientes de un renglón de bitácora: ['xadd', llave, '*', campo, valor, ...].
+local function deQuienes(i, hacer)
+  for j = i + 4, i + ARGV[i] - 1, 2 do
+    if (ARGV[j] == 'pacienteId' or ARGV[j] == 'otraPacienteId') and ARGV[j + 1] ~= '' then hacer(ARGV[j + 1]) end
+  end
+end
 local function revisar(i, fin)
   local desde = i
   while i <= fin do
@@ -412,6 +419,7 @@ local function revisar(i, fin)
     if TIPO[comando] then esperar(llave, TIPO[comando]) end
     if comando == 'hincrby' then contador(llave, tercero) end
     if comando == 'zadd' and tonumber(tercero) ~= tonumber(tercero) then error('puntaje inválido') end
+    if comando == 'xadd' and llave == '${K.eventos}' then deQuienes(i, function(p) esperar('${bitacoraDe('')}' .. p, 'zset') end) end
     i = i + ARGV[i] + 1
   end
   -- Ya revisado todo. Va antes de los datos: si esto fallara, no se habría escrito nada más.
@@ -423,7 +431,12 @@ local function revisar(i, fin)
 end
 local function correr(i, fin)
   while i <= fin do
-    redis.call(unpack(ARGV, i + 1, i + ARGV[i]))
+    local r = redis.call(unpack(ARGV, i + 1, i + ARGV[i]))
+    -- El renglón de bitácora entra al índice de su paciente en la misma unidad.
+    if ARGV[i + 1] == 'xadd' and ARGV[i + 2] == '${K.eventos}' then
+      local ms = string.match(r, '^(%d+)')
+      deQuienes(i, function(p) redis.call('ZADD', '${bitacoraDe('')}' .. p, ms, r) end)
+    end
     i = i + ARGV[i] + 1
   end
 end
@@ -470,6 +483,9 @@ const paraHuella = <T extends { idExterno?: string; edadEn?: string }>({ idExter
   ({ ...resto, ...(edadEn !== dia ? { edadEn } : {}), idEira: idExterno });
 
 const aplanar = (cs: Comando[]) => cs.flatMap((c) => [c.length, ...c]);
+const SCRIPT_BITACORA = `${LUA_COMANDOS}
+revisar(1, #ARGV)
+correr(1, #ARGV)`;
 type Unidad = {
   tipo: TEvento['tipo'];
   /** Lo que identifica al evento: el id de la entidad o, en una corrección, su llave. */
@@ -1893,6 +1909,8 @@ export async function preparar() {
   await reconstruirIndices();
   // Las sumas del resumen son un atajo: si no se pueden rehacer, la API arranca igual y el resumen recorre a todas.
   await reconstruirResumen().catch((e) => console.error('[resumen] no se pudieron rehacer las sumas; el resumen se contesta con el cálculo completo:', (e as Error).message));
+  await indexarBitacora(valkey);
+  indiceDeBitacora.alDia = true;
   const m = await obtenerMotor();
   // Altas guardadas justo antes de una caída, sin su búsqueda de duplicados.
   for (const id of await valkey.smembers(K.porBuscar)) await completarDuplicados(id);
@@ -1985,15 +2003,17 @@ app.post('/conflictos/:id/resolver', solo(...COORD), async (c) => {
 });
 
 // --- Bitácora (Reto 1): quién, qué, cuándo, de qué paciente. Sin datos clínicos.
+// El índice por paciente se usa cuando `preparar` ya lo completó. En las pruebas no corre `preparar`
+// y todo lo escribe esta versión, así que está al día desde el principio.
+export const indiceDeBitacora = { alDia: process.env.NODE_ENV === 'test' };
 const Bitacora = z.object({ limite: z.coerce.number().int().min(1).max(500).default(50), pacienteId: z.string().optional() });
 app.get('/bitacora', solo(...COORD), lee(), async (c) => {
   const q = Bitacora.safeParse(c.req.query());
   if (!q.success) return c.json({ error: q.error.issues }, 400);
   const { limite, pacienteId } = q.data;
   const out: Record<string, unknown>[] = [];
-  let fin = '+';
-  while (out.length < limite) {
-    const filas = (await valkey.xrevrange(K.eventos, fin, '-', 'COUNT', 500)) as [string, string[]][];
+  /** false cuando ya hay `limite`. */
+  const anotar = async (filas: [string, string[]][]) => {
     for (const [sid, plano] of filas) {
       const f: Record<string, string> = {};
       for (let i = 0; i < plano.length; i += 2) f[plano[i]] = plano[i + 1];
@@ -2021,9 +2041,18 @@ app.get('/bitacora', solo(...COORD), lee(), async (c) => {
       if (pacienteId && fila.pacienteId !== pacienteId && fila.otraPacienteId !== pacienteId) continue;
       if (fila.pacienteId) (fila as Record<string, unknown>).folio = (await valkey.hget(K.paciente(fila.pacienteId), 'folio')) ?? null;
       out.push(fila);
-      if (out.length >= limite) break;
+      if (out.length >= limite) return false;
     }
-    if (filas.length < 500) break;
+    return true;
+  };
+  // De una paciente: por su índice, sin recorrer la bitácora. Mientras el índice no está al día, como antes.
+  if (pacienteId && indiceDeBitacora.alDia) {
+    await anotar(await renglonesDe(valkey, pacienteId, limite));
+    return c.json(out);
+  }
+  for (let fin = '+'; ;) {
+    const filas = (await valkey.xrevrange(K.eventos, fin, '-', 'COUNT', 500)) as [string, string[]][];
+    if (!(await anotar(filas)) || filas.length < 500) break;
     fin = '(' + filas[filas.length - 1][0];
   }
   leyo(c, out.flatMap((f) => [f.pacienteId, f.otraPacienteId] as (string | null | undefined)[]));

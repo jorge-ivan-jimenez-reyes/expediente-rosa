@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Valkey from 'iovalkey';
+import { bitacoraDe, indexarBitacora, MARCA_INDICE } from '../src/archivado';
 import { apartarVacia, CUENTAS, crearCuentas, exigirDePrueba, MARCA, opcion, vistoEnLista, type Ev, type Marca } from './banco';
 
 /** mulberry32: la misma semilla da los mismos datos. */
@@ -198,6 +199,14 @@ export async function fecharBitacora(valkey: Valkey, cuando: (campos: Record<str
   }
   if (await valkey.xlen('eventos:otra-fecha') !== filas.length) throw new Error('la bitácora no quedó completa');
   await valkey.rename('eventos:otra-fecha', 'eventos');
+  // Los ids cambiaron: el índice por paciente se tira y se vuelve a armar.
+  for (let cursor = '0'; ;) {
+    const [sigue, llaves] = await valkey.scan(cursor, 'MATCH', bitacoraDe('*'), 'COUNT', 1000);
+    if (llaves.length) await valkey.del(...llaves);
+    if ((cursor = sigue) === '0') break;
+  }
+  await valkey.del(MARCA_INDICE);
+  await indexarBitacora(valkey);
   return filas.length;
 }
 
