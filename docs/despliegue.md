@@ -510,7 +510,7 @@ El simulacro `pnpm caidas --llena --contenedor NOMBRE` lo comprueba abriendo una
 
 ### Cuánto se guarda y cuánto ocupa
 
-Cada escritura recorta lo que ya venció, así que el stream no crece sin tope. `LECTURAS_DIAS` dice cuántos días se guardan; por omisión, 365. Va en `.env` y se aplica al reiniciar la API. El recorte es aproximado: Valkey suelta bloques enteros, así que puede quedar un poco más de lo pedido, nunca menos.
+Al anotar cada lectura se recorta lo que ya venció, así que el stream no crece sin tope. `LECTURAS_DIAS` dice cuántos días se guardan; por omisión, 365. Va en `.env` y se aplica al reiniciar la API. El recorte es aproximado: Valkey suelta bloques enteros, así que suele quedar un poco más de lo pedido. Los días se cuentan hacia atrás desde el renglón recién escrito, con la hora que le puso Valkey: el reloj de la API no interviene, y aunque vaya adelantado no se pierde nada antes de tiempo. Lo que sí importa es el reloj de la máquina de Valkey: si brinca hacia adelante, lo que venza según esa hora se recorta y no vuelve, así que mantenlo sincronizado (NTP o chrony). Un número mayor que el tiempo transcurrido desde 1970 (unos 20,800 días) equivale a no recortar nunca.
 
 **Una organización puede estar obligada a guardar más.** Las normas de expediente clínico y de protección de datos de cada país fijan plazos, a veces de varios años. Antes de guardar datos reales, pregunta cuál te aplica y pon ese número, o exporta antes de que se recorte:
 
@@ -522,7 +522,7 @@ curl -s -H "Authorization: Bearer $TOKEN" "https://expediente.ejemplo.org/api/bi
 
 El respaldo de `scripts/respaldar.sh` también la lleva completa, tal como estaba ese día. Si la exportas cada mes y guardas los archivos donde guardas los respaldos, no se pierde nada al recortar.
 
-Medido el 29-dic-2026 en una laptop, con Valkey 8.1 y el AOF en `always` (`pnpm test reto1` imprime las cifras): un renglón de una ficha tarda de 3.5 a 4 ms en escribirse, casi todo el `fsync`, y ocupa 134 bytes; uno con lista de 50 fichas ocupa 2,078. Abrir una ficha con su renglón quedó en 10 ms de p50 y 12 ms de p95. No es la máquina de AWS: con un disco más lento el renglón tarda lo que tarde su `fsync`.
+Medido el 29-dic-2026 en una laptop, con Valkey 8.1 y el AOF en `always` (`pnpm test reto1` imprime las cifras): un renglón de una ficha tarda de 3 a 4 ms en escribirse, casi todo el `fsync` (el recorte es un segundo comando que, si no borra nada, no toca el disco), y ocupa 134 bytes; uno con lista de 50 fichas ocupa 2,078. Abrir una ficha con su renglón quedó en 10 ms de p50 y 12 ms de p95. No es la máquina de AWS: con un disco más lento el renglón tarda lo que tarde su `fsync`.
 
 Lo que ocupa un año, con 365 días guardados. El uso es un supuesto: cuenta tus renglones de un día con `valkey-cli xlen lecturas` y ajusta.
 

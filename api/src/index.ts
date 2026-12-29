@@ -1235,20 +1235,28 @@ export const diasLecturas = () => { const d = Number(process.env.LECTURAS_DIAS);
 function leyo(c: Context<Entorno>, pacientes: Iterable<string | null | undefined>, extra: Omit<Leido, 'pacientes'> = {}) {
   c.set('lectura', { pacientes: [...new Set([...pacientes].filter((id): id is string => !!id))], ...extra });
 }
-export const comandoLectura = (ruta: string, cuenta: Pick<Cuenta, 'nombre' | 'login' | 'rol'>, { pacientes, comunidad, enVivo }: Leido, ahora = Date.now()): Comando => {
+export const comandoLectura = (ruta: string, cuenta: Pick<Cuenta, 'nombre' | 'login' | 'rol'>, { pacientes, comunidad, enVivo }: Leido): Comando => {
   const n = pacientes.length;
-  // MINID aproximado: Valkey suelta bloques enteros ya vencidos, sin recorrer el stream en cada escritura.
-  return ['xadd', K.lecturas, 'MINID', '~', ahora - diasLecturas() * 86_400_000, '*', 'ruta', ruta, 'autor', cuenta.nombre, 'login', cuenta.login, 'rol', cuenta.rol,
+  return ['xadd', K.lecturas, '*', 'ruta', ruta, 'autor', cuenta.nombre, 'login', cuenta.login, 'rol', cuenta.rol,
     ...(enVivo ? ['enVivo', 1] : ['n', n]), ...(n === 1 ? ['pacienteId', pacientes[0]!] : n > 1 && n <= MAX_IDS_LECTURA ? ['pacientes', pacientes.join(',')] : []),
     ...(comunidad ? ['comunidad', comunidad] : [])];
 };
+/**
+ * Hasta dónde se recorta, a partir del id del renglón recién escrito. Ese id lo pone Valkey con su reloj, el mismo
+ * de los demás renglones: con el reloj de la API, si va adelantado, el recorte se llevaría lo que se acaba de anotar.
+ * Nunca es negativo: Valkey rechazaría el comando.
+ */
+export const corteLecturas = (id: string) => Math.max(0, Number(id.split('-')[0]) - diasLecturas() * 86_400_000);
 /** Lo que dice /api/salud: si la última lectura se pudo anotar. Mientras no, ninguna ruta con lee() entrega fichas. */
 const estadoLecturas: { ok: boolean; desde?: string } = { ok: true };
 /** Escribe el renglón. Si no se pudo, lo dice: quien llama no entrega. */
 async function anotarLectura(ruta: string, cuenta: Pick<Cuenta, 'nombre' | 'login' | 'rol'>, leido: Leido) {
   const [xadd, ...args] = comandoLectura(ruta, cuenta, leido);
   try {
-    await valkey.call(xadd as string, ...args);
+    const id = String(await valkey.call(xadd as string, ...args));
+    // MINID aproximado: suelta bloques enteros ya vencidos sin recorrer el stream. Si no borra nada, no escribe en disco.
+    // Que falle el recorte no quita que la lectura quedó anotada: se avisa y se entrega.
+    await valkey.call('xtrim', K.lecturas, 'MINID', '~', corteLecturas(id)).catch((e) => console.error(`[lecturas] no se pudo recortar: ${(e as Error).message}`));
     if (!estadoLecturas.ok) console.warn('[lecturas] ya se pueden anotar otra vez');
     estadoLecturas.ok = true; delete estadoLecturas.desde;
     return true;

@@ -5,7 +5,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { comoRol } from './ayuda';
 
-const { default: raiz, api, valkey, SIN_LECTURA, MAX_IDS_LECTURA, comandoLectura, diasLecturas } = await import('../src/index');
+const { default: raiz, api, valkey, SIN_LECTURA, MAX_IDS_LECTURA, comandoLectura, diasLecturas, corteLecturas } = await import('../src/index');
 const coord = comoRol(raiz, valkey, 'coordinacion', 'Coordinación Ficticia');
 const enfermera = comoRol(raiz, valkey, 'enfermeria', 'Enfermera Ficticia');
 const medico = comoRol(raiz, valkey, 'medico', 'Médica Ficticia');
@@ -190,18 +190,18 @@ describe('bitácora de lecturas', () => {
       expect(await valkey.xlen('lecturas')).toBe(antes);
     });
 
-    it('lo viejo se recorta en la misma escritura, a los LECTURAS_DIAS (365 si no se dice)', async () => {
-      const cuenta = { nombre: 'x', login: 'x', rol: 'medico' as const }, hace = (dias: number) => `${Date.now() - dias * 86_400_000}-0`;
+    it('lo viejo se recorta al anotar, a los LECTURAS_DIAS (365 si no se dice), contados con el reloj de Valkey', async () => {
+      // Los ids los pone Valkey con su reloj: lo viejo y lo reciente se miden contra él, no contra el de la prueba.
+      const ya = Number((await valkey.time())[0]) * 1000, DIA = 86_400_000;
       expect(diasLecturas()).toBe(365);
-      const [, , minid, aprox, desde] = comandoLectura('GET /x', cuenta, { pacientes: ['a'] }, 1_000_000_000_000);
-      expect([minid, aprox, desde]).toEqual(['MINID', '~', 1_000_000_000_000 - 365 * 86_400_000]);
+      expect(corteLecturas(`${ya}-0`)).toBe(ya - 365 * DIA);
       process.env.LECTURAS_DIAS = '30';
       try {
-        expect(diasLecturas()).toBe(30);
+        expect(corteLecturas(`${ya}-3`)).toBe(ya - 30 * DIA);
         await valkey.del('lecturas');
         // El recorte es aproximado: suelta bloques enteros. Con 500 renglones vencidos se van casi todos.
-        for (let i = 0; i < 500; i++) await valkey.xadd('lecturas', `${Date.now() - 40 * 86_400_000 + i}-0`, 'ruta', 'vieja');
-        await valkey.xadd('lecturas', hace(10), 'ruta', 'reciente');
+        for (let i = 0; i < 500; i++) await valkey.xadd('lecturas', `${ya - 40 * DIA + i}-0`, 'ruta', 'vieja');
+        await valkey.xadd('lecturas', `${ya - 10 * DIA}-0`, 'ruta', 'reciente');
         await medico.request(`/api/pacientes/${ana.id}`);
         const quedan = await renglones();
         expect(quedan.filter((f) => f.ruta === 'vieja').length).toBeLessThan(200);
@@ -209,6 +209,28 @@ describe('bitácora de lecturas', () => {
       } finally { delete process.env.LECTURAS_DIAS; await valkey.del('lecturas'); }
       for (const mala of ['0', '-3', 'abc', '1.5']) { process.env.LECTURAS_DIAS = mala; expect(diasLecturas(), mala).toBe(365); }
       delete process.env.LECTURAS_DIAS;
+    });
+
+    it('un plazo más largo que el tiempo que existe no da un corte negativo: se lee y queda renglón', async () => {
+      process.env.LECTURAS_DIAS = '36500';
+      try {
+        expect(corteLecturas(`${Date.now()}-0`)).toBe(0);
+        const { r, nuevos } = await alPedir(medico, `/api/pacientes/${ana.id}`);
+        expect(r.status).toBe(200);
+        expect(nuevos).toMatchObject([{ ruta: 'GET /pacientes/:id', pacienteId: ana.id }]);
+      } finally { delete process.env.LECTURAS_DIAS; }
+    });
+
+    it('con el reloj de la API dos años adelantado el renglón recién anotado se queda, y los de antes también', async () => {
+      const antes = await alPedir(medico, `/api/pacientes/${ana.id}`);
+      expect(antes.nuevos).toHaveLength(1);
+      const total = await valkey.xlen('lecturas'), reloj = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 365 * 86_400_000);
+      try {
+        const { r, nuevos } = await alPedir(medico, `/api/pacientes/${bea.id}`);
+        expect(r.status).toBe(200);
+        expect(nuevos).toMatchObject([{ ruta: 'GET /pacientes/:id', pacienteId: bea.id }]);
+        expect(await valkey.xlen('lecturas')).toBe(total + 1);
+      } finally { reloj.mockRestore(); }
     });
 
     it('un 304 no deja renglón: no lleva fichas, y bajarlas la primera vez ya quedó anotado', async () => {
@@ -261,7 +283,7 @@ describe('bitácora de lecturas', () => {
       expect(deBea).toHaveLength(2);
       expect(deBea[0]).toMatchObject({ ruta: 'GET /patologia', login: 'patologia-prueba', autor: 'Patóloga Ficticia', rol: 'patologia', pacienteId: bea.id, n: 1 });
       expect(deBea[1]).toMatchObject({ ruta: 'GET /pacientes/:id', login: 'medico-prueba', pacienteId: bea.id });
-      expect(Date.parse(deBea[0].cuando)).toBeGreaterThan(Date.now() - 60_000);
+      expect(Date.parse(deBea[0].cuando)).toBeGreaterThan(Number((await valkey.time())[0]) * 1000 - 60_000); // la hora es la de Valkey
       const delMedico = await (await coord.request('/api/bitacora/lecturas?login=medico-prueba&limite=500')).json() as any[];
       expect(delMedico.length).toBeGreaterThan(0);
       expect(new Set(delMedico.map((f) => f.login))).toEqual(new Set(['medico-prueba']));
