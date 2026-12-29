@@ -69,6 +69,9 @@ const K = {
   // C1: estudios anormales por atender, ordenados por fecha límite (score = epoch ms).
   seguimiento: 'seguimiento',
   segEstudio: (estudioId: string) => `seguimiento:estudio:${estudioId}`,
+  // Fichas con algo por avisar y con algo incompleto o por confirmar (sets de ids de paciente): ver INDICES.
+  idxAvisar: 'indice:por-avisar',
+  idxIncompletos: 'indice:incompletos',
   // C2: contadores del día por comunidad (hash) y canal pub/sub del tablero.
   jornada: (c: string, dia: string) => `jornada:${claveComunidad(c)}:${dia}`,
   canal: (c: string) => `canal:jornada:${claveComunidad(c)}`,
@@ -294,6 +297,51 @@ function comandosSeguimiento(e: TEstudio, regla: Seguimiento, desde = e.fecha): 
     ['zadd', K.seguimiento, limiteSeguimiento(regla, desde), e.id],
   ];
 }
+
+// --- Índices de «por avisar» e «incompletos» ---------------------------------
+// Esas dos listas recorrían a todas las pacientes. Cada índice guarda las fichas donde hay que buscar.
+// Pueden sobrar fichas, nunca faltar: la lista aplica la misma regla de siempre a las que el índice le da.
+//   · Entra en el mismo script que guarda, cambia o mueve el estudio.
+//   · Sale solo dentro de un script que comprueba que la ficha sigue con los estudios que se leyeron.
+//   · Una API anterior no los conoce ni los mantiene: por eso cada proceso los reconstruye al arrancar,
+//     y hasta entonces (`indices.listos`) las listas se calculan completas.
+const tocaAvisar = (e: TEstudioGuardado) => e.etapa === 'interpretado' && e.resultado !== 'pendiente';
+const INDICES: { llave: string; toca: (e: TEstudioGuardado) => boolean }[] = [
+  { llave: K.idxAvisar, toca: tocaAvisar },
+  { llave: K.idxIncompletos, toca: (e) => porConfirmar(e) || estaIncompleto(e) },
+];
+export const indices = { listos: false };
+/** Un renglón que no se puede leer cuenta: la lista completa tampoco lo pasaría por alto. */
+const cumple = (crudo: string, toca: (e: TEstudioGuardado) => boolean) => { try { return toca(conEtapa(JSON.parse(crudo) as TEstudioGuardado)); } catch { return true; } };
+/** Lo que se anota si a esa ficha le llegan estos estudios. */
+const comandosPendientes = (pacienteId: string, estudios: TEstudioGuardado[]): Comando[] =>
+  INDICES.filter((x) => estudios.some((e) => x.toca(conEtapa(e)))).map((x): Comando => ['sadd', x.llave, pacienteId]);
+// Saca a la ficha del índice solo si sus estudios siguen siendo los que se leyeron.
+const SCRIPT_PODAR = `
+local lista = redis.call('LRANGE', KEYS[1], 0, -1)
+if #lista ~= #ARGV - 1 then return 0 end
+for i, v in ipairs(lista) do if v ~= ARGV[i + 1] then return 0 end end
+return redis.call('SREM', KEYS[2], ARGV[1])`;
+/** Completa: agrega las que faltan y saca las que sobran. Se puede repetir y correr con la API atendiendo. */
+export async function reconstruirIndices() {
+  const enIndice = await Promise.all(INDICES.map(async (x) => new Set(await valkey.smembers(x.llave))));
+  const ids = [...new Set([...(await valkey.smembers(K.todas)), ...enIndice.flatMap((x) => [...x])])];
+  for (const lote of enLotes(ids, 500)) {
+    const listas = await leerJuntas<string[]>(lote, (id) => ['lrange', K.estudios(id), 0, -1]);
+    const p = valkey.pipeline();
+    let n = 0;
+    for (const [i, id] of lote.entries()) for (const [j, x] of INDICES.entries()) {
+      if (listas[i].some((s) => cumple(s, x.toca))) { if (!enIndice[j].has(id)) { p.sadd(x.llave, id); n++; } }
+      else if (enIndice[j].has(id)) { p.eval(SCRIPT_PODAR, 2, K.estudios(id), x.llave, id, ...listas[i]); n++; }
+    }
+    if (n) sinErrores(await p.exec());
+  }
+  indices.listos = true;
+}
+/** De dónde sale a quién revisar: del índice, o de todas si este proceso todavía no lo reconstruye. */
+const candidatas = async (llave: string, comunidad?: string) => (!indices.listos
+  ? valkey.smembers(comunidad ? K.comunidad(comunidad) : K.todas)
+  : comunidad ? valkey.sinter(llave, K.comunidad(comunidad)) : valkey.smembers(llave));
 
 // --- Un evento de /sync = una unidad ------------------------------------------
 // Todo lo que escribe un evento (datos, índices, seguimiento, patología, tablero,
@@ -678,6 +726,7 @@ const aplicarEstudio = (recibido: TEstudio, origen: Origen, rol: Rol, cierre?: C
       ...(regla ? comandosSeguimiento(e, regla) : []),
       ['rpush', K.estudios(e.pacienteId), serializarEstudio(e)],
       ['hset', K.estudioPaciente, e.id, e.pacienteId],
+      ...comandosPendientes(e.pacienteId, [e]),
       ...(comunidad ? comandosTablero(comunidad, { estudios: 1, [`tipo:${e.tipo}`]: 1, ...(e.resultado === 'anormal' ? { anormales: 1 } : {}) }) : []),
       comandoBitacora({ ...origen, tipo: 'estudio', ...quien }),
       ...(cierre?.comandos(deQuien(viva, recibido.pacienteId)) ?? []),
@@ -935,6 +984,7 @@ async function unir(a: string, b: string, autor: CamposBitacora, vistas?: Versio
       ...chunk2(firmas).flatMap(([id, puntaje]): Comando[] => [['zadd', K.consentimientos(a), puntaje, id], ['hset', K.consentimiento(id), 'pacienteId', a], ['hsetnx', K.consentimiento(id), 'fichaOriginal', b]]),
       ['del', K.consentimientos(b)],
       ['del', K.estudios(b)], ['del', K.visitas(b)], ['del', llaveVector(b)],
+      ...comandosPendientes(a, estudios), ...INDICES.map((x): Comando => ['srem', x.llave, b]),
       ['srem', K.todas, b], ['srem', K.comunidad(ficha.comunidad), b],
       ...llavesBloque(ficha).map((x): Comando => ['srem', K.bloque(x), b]),
       ['hset', K.paciente(b), 'fusionadaEn', a],
@@ -1353,8 +1403,8 @@ const identificar = (p: TPaciente) => ({ id: p.id, folio: p.folio, nombre: p.nom
 // Lo que enfermería tiene que avisar: todo lo interpretado, normal o anormal. Si solo salieran los
 // anormales, estar en la lista ya sería el resultado. Va por fecha de toma, que tampoco lo dice.
 async function porAvisar(comunidad?: string) {
-  const toca = (e: TEstudioGuardado) => e.etapa === 'interpretado' && e.resultado !== 'pendiente', out = [];
-  for await (const x of conEstudio(await valkey.smembers(comunidad ? K.comunidad(comunidad) : K.todas), toca))
+  const toca = tocaAvisar, out = [];
+  for await (const x of conEstudio(await candidatas(K.idxAvisar, comunidad), toca))
     for (const e of x.estudios.filter(toca)) out.push({ estudioId: e.id, tipo: e.tipo, fecha: e.fecha, etapa: e.etapa, paciente: identificar(x.p) });
   return out.sort((a, b) => fechaMs(a.fecha) - fechaMs(b.fecha) || (a.estudioId < b.estudioId ? -1 : 1));
 }
@@ -1424,7 +1474,7 @@ app.get('/seguimiento/incompletos', solo('medico', 'coordinacion'), sinUnionEnMe
     enConflicto.set(deQuienEs(p, e), { limite, fila: fila(p, e, 'en-conflicto') });
   }
   const out = [...enConflicto.values()].map((x) => x.fila);
-  for await (const { p, estudios } of conEstudio(await valkey.smembers(K.todas), (e) => porConfirmar(e) || estaIncompleto(e))) {
+  for await (const { p, estudios } of conEstudio(await candidatas(K.idxIncompletos), (e) => porConfirmar(e) || estaIncompleto(e))) {
     if (comunidad && claveComunidad(p.comunidad) !== claveComunidad(comunidad)) continue;
     for (const e of estudios) {
       if (conPlazo.has(e.id) || enConflicto.has(deQuienEs(p, e))) continue;
@@ -1701,6 +1751,7 @@ export async function preparar() {
   await leerEpoca();
   await rellenarDecisiones();
   await unaVez('edad-v1', migrarEdad);
+  await reconstruirIndices();
   const m = await obtenerMotor();
   // Altas guardadas justo antes de una caída, sin su búsqueda de duplicados.
   for (const id of await valkey.smembers(K.porBuscar)) await completarDuplicados(id);
@@ -1931,13 +1982,21 @@ const ubicarEstudio = async (id: string) => (await ubicarEstudios([id])).get(id)
 // (compare-and-swap por valor en Lua): dos patólogos a la vez no se pisan.
 // En el mismo script van la cola de patología, el seguimiento y la bitácora. Si ya está el
 // valor nuevo, la conexión reenvió un comando que sí se aplicó.
+// ARGV: el estudio leído, el nuevo, cuántos estudios tenía la ficha al leerla, esos estudios, el largo de lo que
+// se hace solo si la ficha sigue con esos mismos (sacarla de un índice), eso, y lo que se hace siempre.
 const SCRIPT_CAMBIAR_ESTUDIO = `${LUA_COMANDOS}
-for i, v in ipairs(redis.call('LRANGE', KEYS[1], 0, -1)) do
+local lista, n = redis.call('LRANGE', KEYS[1], 0, -1), tonumber(ARGV[3])
+local poda = 4 + n
+local resto = poda + ARGV[poda] + 1
+for i, v in ipairs(lista) do
   if v == ARGV[2] then return 1 end
   if v == ARGV[1] then
-    revisar(3, #ARGV)
+    revisar(poda + 1, #ARGV)
+    local igual = #lista == n
+    for j, x in ipairs(lista) do if x ~= ARGV[3 + j] then igual = false end end
     redis.call('LSET', KEYS[1], i - 1, ARGV[2])
-    correr(3, #ARGV)
+    if igual then correr(poda + 1, resto - 1) end
+    correr(resto, #ARGV)
     return 1
   end
 end
@@ -1960,7 +2019,11 @@ async function cambiarEstudio(id: string, fn: (e: TEstudioGuardado) => Partial<T
     const anterior = Object.keys(suyo).length ? { declarado: { ...u.e.declarado, ...suyo } } : {};
     const nuevo = JSON.stringify({ ...u.e, ...cambios, ...anterior, ...(cambios.nota ? { nota: cifrar(cambios.nota) } : {}) });
     const estudio = leerEstudio(nuevo);
-    const ok = await valkey.eval(SCRIPT_CAMBIAR_ESTUDIO, 1, K.estudios(u.pacienteId), u.crudo, nuevo, ...aplanar([['zrem', K.patologia, id], ...ademas(estudio)]));
+    // Con el cambio la ficha puede dejar de tener algo por avisar o incompleto: sale del índice si nadie más la tocó.
+    const lista = await valkey.lrange(K.estudios(u.pacienteId), 0, -1), queda = lista.map((s) => (s === u.crudo ? nuevo : s));
+    const poda = aplanar(INDICES.filter((x) => !queda.some((s) => cumple(s, x.toca))).map((x): Comando => ['srem', x.llave, u.pacienteId]));
+    const ok = await valkey.eval(SCRIPT_CAMBIAR_ESTUDIO, 1, K.estudios(u.pacienteId), u.crudo, nuevo, lista.length, ...lista, poda.length, ...poda,
+      ...aplanar([['zrem', K.patologia, id], ...comandosPendientes(u.pacienteId, [estudio]), ...ademas(estudio)]));
     if (ok === 1) return { estudio };
   }
   return { error: 'conflicto', etapa: 'cambio' };
