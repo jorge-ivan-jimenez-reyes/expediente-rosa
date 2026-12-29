@@ -41,8 +41,6 @@ targets:
         # Solo HTTPS, el resumen SHA-256 del consentimiento y el Llavero: cifrado exento de la declaración de exportación.
         ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: Para leer hojas de registro en papel de jornadas anteriores.
-        NSMicrophoneUsageDescription: Para dictar el resultado de un estudio.
-        NSSpeechRecognitionUsageDescription: Para convertir el dictado en texto dentro del teléfono.
         NSLocalNetworkUsageDescription: Para sincronizar con el servidor de la jornada.
         BGTaskSchedulerPermittedIdentifiers: [org.eira.expedienterosa.jornadas]
         UIBackgroundModes: [fetch]

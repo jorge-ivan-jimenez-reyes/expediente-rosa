@@ -83,4 +83,3 @@ Expediente Rosa registra y consulta lo que el personal de salud captura. No inte
 - Sin URL de política de privacidad: no deja enviar a revisión externa.
 - App de salud con datos de pacientes: pueden pedir que quien publica sea la organización que la opera o que se explique quién la usa (guías 1.4.1 y 5.1.1). Las notas de arriba lo adelantan.
 - iOS 26 como mínimo y Foundation Models: en un aparato sin Apple Intelligence la lectura de hojas debe seguir funcionando con reglas; conviene probarlo antes de enviar.
-- `NSMicrophoneUsageDescription` y `NSSpeechRecognitionUsageDescription` están declarados y el código actual no pide ninguno de los dos permisos. No bloquea, pero si preguntan, el dictado es el del teclado.
