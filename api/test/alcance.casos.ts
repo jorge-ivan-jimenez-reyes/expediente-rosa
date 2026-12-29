@@ -151,9 +151,17 @@ describe('una cuenta de otra comunidad', () => {
         if (ALCANCE[firma]!.tipo === 'paciente' || ALCANCE[firma]!.tipo === 'estudio') {
           // Igual, byte por byte, que pedir un id que no existe: probar ids no dice cuáles hay.
           const [ruta, init] = caso.ajena(), nadie = randomUUID();
+          const todo = async (x: Response) => [x.status, await x.text(), [...x.headers].sort()];
           const noExiste = await quien(caso.como).request(ruta.replace(/[0-9a-f-]{36}/, nadie), init);
           expect(r.status).toBe(404);
-          expect([noExiste.status, await noExiste.text()]).toEqual([404, await r.text()]);
+          expect(await todo(noExiste)).toEqual(await todo(r));
+          if (init?.body) {
+            // Con el cuerpo mal también: el orden de las validaciones no delata nada.
+            const mal = json({});
+            const [a, b] = [await quien(caso.como).request(ruta, mal), await quien(caso.como).request(ruta.replace(/[0-9a-f-]{36}/, nadie), mal)];
+            expect(a.status).toBe(400);
+            expect(await todo(b)).toEqual(await todo(a));
+          }
         } else {
           expect(r.status).toBe(403);
           expect(await r.json()).toMatchObject({ motivo: 'otra-comunidad' });
@@ -186,12 +194,12 @@ describe('una cuenta de otra comunidad', () => {
   });
 
   const v1 = (...eventos: object[]) => json({ protocolo: 1, dispositivo: 'tel-1', eventos });
-  it('en /sync, protocolo 1: lo propio del lote entra y lo ajeno se rechaza evento por evento, reintentable', async () => {
+  it('en /sync, protocolo 1: lo propio del lote entra y lo ajeno se rechaza evento por evento, no reintentable', async () => {
     const nueva = paciente(SUYA), suyo = estudio(nueva.id), ajeno = estudio(ajena.p.id), deOtra = paciente(OTRA);
     const eventos = [est(ajeno), alta(nueva), alta(deOtra), est(suyo), est(estudio(deOtra.id))];
     const r = await enfermera.request('/api/sync', v1(...eventos));
     expect(r.status).toBe(200); // la cola del teléfono no se atora
-    const { resultados } = await r.json() as any, rechazo = { estado: 'rechazado', motivo: 'otra-comunidad', reintentable: true };
+    const { resultados } = await r.json() as any, rechazo = { estado: 'rechazado', motivo: 'otra-comunidad', reintentable: false };
     expect(resultados).toEqual([
       { llave: (eventos[0] as any).llave, ...rechazo }, expect.objectContaining({ llave: (eventos[1] as any).llave, estado: 'aplicado' }),
       { llave: (eventos[2] as any).llave, ...rechazo }, expect.objectContaining({ llave: (eventos[3] as any).llave, estado: 'aplicado' }),
@@ -201,7 +209,7 @@ describe('una cuenta de otra comunidad', () => {
     expect(guardada.estudios.map((e: any) => e.id)).toEqual([suyo.id]);
     expect((await coord.request(`/api/pacientes/${deOtra.id}`)).status).toBe(404);
     expect(JSON.stringify(await (await coord.request(`/api/pacientes/${ajena.p.id}`)).json())).not.toContain(ajeno.id);
-    // Cuando coordinación le asigna la comunidad, el mismo evento, con la misma llave, entra.
+    // El teléfono no lo repite solo. Si la persona lo reintenta cuando coordinación ya le asignó la comunidad, el mismo evento entra.
     await asignarComunidades(valkey, enfermera.login, [SUYA, OTRA]);
     try {
       expect((await (await enfermera.request('/api/sync', v1(eventos[0]!))).json() as any).resultados[0].estado).toBe('aplicado');

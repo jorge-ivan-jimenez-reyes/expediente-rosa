@@ -31,6 +31,7 @@ import { alConfirmarPrincipal, esTrabajador, procesosDe, repartir } from './proc
 import { bitacoraDe, historiaArchivada, indexarBitacora, renglonesDe } from './archivado';
 import { revisarAlcance } from './alcance';
 import { RECHAZO_AJENO, revisarAlcance, type Alcance } from './alcance';
+import { RECHAZO_AJENO, conOtroId, revisarAlcance, type Alcance } from './alcance';
 import { entrar, salir, cuentaDeToken, leerCuenta, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
 
 // Antes de abrir la conexión: con una configuración insegura el proceso no llega a escuchar.
@@ -1211,6 +1212,12 @@ app.use('*', revisarAlcance({
   comunidadDePaciente: async (id) => await valkey.hget(K.paciente((await fichaViva(id)).id), 'comunidad'),
   // Como GET /seguimiento: lo anotado al entrar a seguimiento solo vale si el estudio ya no aparece.
   pacienteDeEstudio: async (id) => (await ubicarEstudio(id))?.pacienteId ?? await valkey.hget(K.segEstudio(id), 'pacienteId'),
+  // La misma petición, con un id recién inventado, vuelve a entrar a la API: contesta la ruta de verdad.
+  comoSiNoExistiera: async (c, patron, param) => {
+    const url = new URL(c.req.url), conCuerpo = c.req.method !== 'GET' && c.req.method !== 'HEAD';
+    url.pathname = conOtroId(patron, url.pathname, param, randomUUID());
+    return app.fetch(new Request(url, { method: c.req.method, headers: c.req.raw.headers, ...(conCuerpo ? { body: await c.req.arrayBuffer() } : {}) }), c.env);
+  },
 }));
 
 /** Solo estas cuentas pasan. El rol sale de la cuenta, nunca del cliente. */
@@ -1751,12 +1758,13 @@ const Buscar = z.object({
 app.get('/buscar', solo(...BRIGADA), lee(), async (c) => {
   const q = Buscar.safeParse(c.req.query());
   if (!q.success) return c.json({ error: q.error.issues }, 400);
-  const { entra } = c.get('alcance'); // antes de cortar a k: si no, las ajenas le quitan el lugar a las propias
+  // Las ajenas se apartan antes de cada corte (los vecinos del índice y las k mejores): si no, le quitan el lugar a las propias.
+  const { entra, comunidades } = c.get('alcance');
   const { k, ...resto } = q.data, datos = conEdadFechada(resto, hoy()); // la edad que se busca es la de hoy
   let m: 'valkey-search' | 'bloques' = await motorParaBuscar();
   const distancias = new Map<string, number>();
   // Se vuelve a preguntar después: si el índice se perdió o se rehízo en medio, esa respuesta no cuenta.
-  const cercanas = m === 'valkey-search' ? await knn(valkey, datos, k * 3).catch(() => null) : null;
+  const cercanas = m === 'valkey-search' ? await knn(valkey, datos, k * 3, comunidades ?? undefined).catch(() => null) : null;
   if (!cercanas || (await motorParaBuscar()) !== 'valkey-search') m = 'bloques';
   if (m === 'valkey-search') for (const r of cercanas!) distancias.set(r.id, r.distancia);
   else for (const id of await idsDeBloques(llavesBusqueda(datos))) distancias.set(id, NaN);

@@ -62,9 +62,15 @@ export async function indiceListo(valkey: Valkey): Promise<boolean> {
   return info[info.indexOf('state') + 1] === 'ready';
 }
 
-// KNN con filtro opcional por comunidad. Devuelve ids y distancia coseno (0 = idéntico).
-export async function knn(valkey: Valkey, q: DatosPaciente, k: number, comunidad?: string) {
-  const filtro = comunidad ? `@comunidad:{${tag(comunidad)}}` : '*';
+// KNN con filtro opcional por comunidades: el índice aparta primero las de esas comunidades y de ahí saca las k
+// más cercanas, así que las de otras no les quitan el lugar. Devuelve ids y distancia coseno (0 = idéntico), o
+// null si el filtro no es de fiar (solo se manda con nombres de una palabra, sin signos, que es lo que está probado
+// contra el índice): quien llama busca entonces de otra forma.
+export async function knn(valkey: Valkey, q: DatosPaciente, k: number, comunidades?: string[]) {
+  const tags = comunidades && [...new Set(comunidades.map(tag))];
+  if (tags && !tags.length) return [];
+  if (tags && !tags.every((t) => /^[a-z]+$/.test(t))) return null;
+  const filtro = tags ? `@comunidad:{${tags.join('|')}}` : '*';
   const r = (await valkey.call('FT.SEARCH', INDICE, `${filtro}=>[KNN ${k} @v $q]`,
     'PARAMS', '2', 'q', vectorNombre(q), 'RETURN', '1', '__v_score', 'DIALECT', '2')) as unknown[];
   const out: { id: string; distancia: number }[] = [];

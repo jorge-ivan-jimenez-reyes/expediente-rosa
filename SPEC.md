@@ -221,7 +221,7 @@ Cola, seguimiento, contadores y tablero salen del estudio ya ajustado. Un reenv�
 
 - `{ llave, estado: 'aplicado' | 'repetido', porConfirmar? }`: el teléfono lo quita de su cola. `porConfirmar: true`: traía el resultado de un papanicolaou, o una conducta que pide seguimiento, que esta cuenta no puede afirmar; quedó en `declarado` hasta que patología lo lea, y hay que decirlo.
 - `{ llave, estado: 'conflicto', conflictoId }`: también lo quita; decide coordinación. Un reenvío trae el mismo `conflictoId`.
-- `{ llave, estado: 'rechazado', motivo, reintentable }`: se queda en la cola. Si no es reintentable, alguien tiene que corregirlo. Motivos: `campo-desconocido:<campo>`, `dato-invalido:<ruta>`, `paciente-pendiente` (su alta no ha llegado), `otra-comunidad` (la paciente es de una comunidad que la cuenta no tiene asignada; reintentable, entra cuando se la asignen) y `error-interno`. El motivo nunca trae el valor. `llave` es `null` si el evento no la traía.
+- `{ llave, estado: 'rechazado', motivo, reintentable }`: se queda en la cola. Si no es reintentable, alguien tiene que corregirlo. Motivos: `campo-desconocido:<campo>`, `dato-invalido:<ruta>`, `paciente-pendiente` (su alta no ha llegado), `otra-comunidad` (la paciente es de una comunidad que la cuenta no tiene asignada; no reintentable: se reintenta a mano cuando se la asignen, o se descarta) y `error-interno`. El motivo nunca trae el valor. `llave` es `null` si el evento no la traía.
 
 Todos menos el rechazado llevan `redirigidoA` si la ficha se había unido a otra. Un campo que el servidor no conoce se rechaza; sin `protocolo` se descarta. Otro número de protocolo responde 426 `{ error, minimo, maximo }` sin guardar nada. Si Valkey no responde, 500 y se reenvía el lote.
 

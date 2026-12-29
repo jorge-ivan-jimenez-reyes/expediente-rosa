@@ -5,6 +5,7 @@ import { describe, it, expect, afterAll, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import Valkey from 'iovalkey';
 import { comoRol } from './ayuda';
+import { asignarComunidades, crearUsuario, entrar } from '../src/sesion';
 
 const URL_BUNDLE = process.env.VALKEY_BUNDLE_URL ?? 'redis://localhost:6380/15';
 async function hayBundle() {
@@ -50,6 +51,27 @@ describe.skipIf(!disponible)('buscar con valkey-search (KNN)', async () => {
     expect(r.resultados[0].paciente.id).toBe(eventos[0].paciente.id);
     expect(r.resultados[0].distancia).toBeLessThan(0.05);
     expect(r.resultados[0].posible).toBe(true);
+  });
+
+  it('una cuenta con comunidades asignadas encuentra a la suya aunque haya más de k*3 ajenas más cercanas', async () => {
+    const k = 2, misma = { nombre: 'Elvira', apellidoPaterno: 'Montes', apellidoMaterno: 'Lara', nacimiento: '1980-01-01' };
+    // Diez de otra comunidad que se llaman justo como se busca, y la propia, escrita un poco distinto: queda más lejos que todas.
+    const propia = alta({ ...misma, apellidoMaterno: 'Luna', comunidad: 'Tecolutla' });
+    const eventos = [...Array.from({ length: 10 }, () => alta({ ...misma, comunidad: 'Zozocolco' })), propia];
+    await app.request('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dispositivo: 't', eventos }) });
+    const login = `enf-${randomUUID().slice(0, 8)}`;
+    await crearUsuario(valkey, { login, rol: 'enfermeria', nombre: 'Prueba enfermería', contrasena: 'contrasena-de-prueba' });
+    expect(await asignarComunidades(valkey, login, ['Tecolutla'])).toBe(true);
+    const sesion = await entrar(valkey, login, 'contrasena-de-prueba', 'pruebas');
+    if (!sesion.ok) throw new Error('no se pudo entrar');
+    const ruta = `/api/buscar?nombre=Elvira&apellidoPaterno=Montes&apellidoMaterno=Lara&k=${k}`;
+    const buscar = async (quien: 'coordinacion' | 'enfermeria') => (await (quien === 'coordinacion' ? app.request(ruta) : raiz.request(ruta, { headers: { authorization: `Bearer ${sesion.token}` } })).json()) as any;
+    await vi.waitFor(async () => expect((await buscar('coordinacion')).motor).toBe('valkey-search'), { timeout: 10_000, interval: 100 });
+    // Para que valga: sin límite, las k que salen son de la otra comunidad.
+    expect((await buscar('coordinacion')).resultados.map((x: any) => x.paciente.comunidad)).toEqual(['Zozocolco', 'Zozocolco']);
+    const r = await buscar('enfermeria');
+    expect(r.motor).toBe('valkey-search');
+    expect(r.resultados.map((x: any) => x.paciente.id)).toEqual([propia.paciente.id]);
   });
 
   it('si el índice se pierde o se rehace con la API viva, la sigue encontrando', async () => {

@@ -19,10 +19,10 @@ type Regla =
   | { tipo: 'coordinacion' }
   /** La comunidad viene en la petición y la ruta solo devuelve lo de esa. Sin ella, a una cuenta asignada no se le contesta. */
   | { tipo: 'comunidad'; en: 'ruta' | 'consulta' }
-  /** `:param` es el id de una paciente. `noExiste`: lo que la ruta contesta con 404 si no existe; una ajena recibe lo mismo. */
-  | { tipo: 'paciente'; param: string; noExiste: string }
+  /** `:param` es el id de una paciente. Una ajena recibe lo que la ruta contesta cuando el id no existe. */
+  | { tipo: 'paciente'; param: string }
   /** `:param` es el id de un estudio. */
-  | { tipo: 'estudio'; param: string; noExiste: string }
+  | { tipo: 'estudio'; param: string }
   /** Devuelve filas de varias comunidades: se quitan las ajenas. `filas`: el campo que las trae, si no es el cuerpo entero. */
   | { tipo: 'lista'; filas?: string; comunidadDe: (fila: any) => unknown }
   /** El lote de un teléfono: cada evento dice o toca a una paciente. Se revisa evento por evento. */
@@ -41,16 +41,16 @@ export const ALCANCE: Record<string, Regla> = {
 
   'POST /api/sync': { tipo: 'sync' },
   'GET /api/pacientes': { tipo: 'comunidad', en: 'consulta' },
-  'GET /api/pacientes/:id': { tipo: 'paciente', param: 'id', noExiste: 'no existe' },
+  'GET /api/pacientes/:id': { tipo: 'paciente', param: 'id' },
   'GET /api/seguimiento': { tipo: 'lista', comunidadDe: deSuPaciente },
   'GET /api/seguimiento/incompletos': { tipo: 'lista', comunidadDe: deSuPaciente },
-  'POST /api/seguimiento/:estudioId/atendido': { tipo: 'estudio', param: 'estudioId', noExiste: 'no está en seguimiento' },
+  'POST /api/seguimiento/:estudioId/atendido': { tipo: 'estudio', param: 'estudioId' },
   'GET /api/jornada/:comunidad': { tipo: 'comunidad', en: 'ruta' },
   'GET /api/jornada/:comunidad/en-vivo': { tipo: 'comunidad', en: 'ruta' },
   'GET /api/buscar': { tipo: 'lista', filas: 'resultados', comunidadDe: deSuPaciente },
   'GET /api/patologia': { tipo: 'lista', comunidadDe: deSuPaciente },
-  'POST /api/estudios/:id/interpretacion': { tipo: 'estudio', param: 'id', noExiste: 'no existe' },
-  'POST /api/estudios/:id/avisado': { tipo: 'estudio', param: 'id', noExiste: 'no existe' },
+  'POST /api/estudios/:id/interpretacion': { tipo: 'estudio', param: 'id' },
+  'POST /api/estudios/:id/avisado': { tipo: 'estudio', param: 'id' },
   // Conteos por comunidad, sin nombres: cada cuenta ve las jornadas de las suyas.
   'GET /api/jornadas': { tipo: 'lista', comunidadDe: (fila) => fila?.comunidad },
 
@@ -74,7 +74,20 @@ export const entraA = (cuenta: Cuenta, comunidad: unknown) => sinLimite(cuenta)
   || (typeof comunidad === 'string' && cuenta.comunidades!.some((c) => claveComunidad(c) === claveComunidad(comunidad)));
 
 /** Lo que la revisión necesita leer de la base. */
+/** La misma ruta con otro valor en `:param`. */
+export function conOtroId(patron: string, ruta: string, param: string, valor: string): string {
+  const partes = ruta.split('/'), i = patron.split('/').indexOf(`:${param}`);
+  if (i >= 0) partes[i] = encodeURIComponent(valor);
+  return partes.join('/');
+}
+
 export type Lecturas = {
+  /**
+   * La respuesta de esta misma petición si el id de `:param` no existiera. La da la propia ruta, con un id que
+   * no es de nadie: así un id ajeno y uno inexistente contestan igual en todo (estado, cuerpo, cabeceras y orden
+   * de las validaciones), sin que esta revisión tenga que saber qué hace cada ruta.
+   */
+  comoSiNoExistiera(c: Context, patron: string, param: string): Promise<Response>;
   /** La comunidad de la ficha viva de esa paciente; null si no existe. */
   comunidadDePaciente(id: string): Promise<string | null>;
   /** De qué paciente es ese estudio; null si no se encuentra. */
@@ -97,11 +110,15 @@ export type Alcance = {
   entra(comunidad: unknown): boolean;
   /** Si la cuenta entra a esa paciente, por id. Una que no existe no es de nadie: entra. */
   entraAPaciente(id: string): Promise<boolean>;
+  /** Las comunidades de la cuenta, o null si entra a todas. Para buscar solo entre las suyas. */
+  comunidades: string[] | null;
   /** En /sync: la posición de los eventos que tocan a una paciente ajena. */
   ajenas: Set<number>;
 };
-/** Con lo que /sync rechaza un evento ajeno, en el protocolo que rechaza por evento. Reintentable: la asignación puede cambiar. */
-export const RECHAZO_AJENO = { estado: 'rechazado', motivo: 'otra-comunidad', reintentable: true } as const;
+/** Con lo que /sync rechaza un evento ajeno, en el protocolo que rechaza por evento. No reintentable: el teléfono deja
+ * de mandarlo solo y ofrece reintentarlo a mano (cuando coordinación asigne la comunidad) o descartarlo. Reintentable
+ * lo reenviaría en cada sincronización, sin fin y sin forma de quitarlo de la cola. */
+export const RECHAZO_AJENO = { estado: 'rechazado', motivo: 'otra-comunidad', reintentable: false } as const;
 
 /** La posición de los eventos de un lote de /sync a los que esta cuenta no entra. Lee el cuerpo como venga: todavía no está validado. */
 async function ajenasDelLote(cuenta: Cuenta, cuerpo: any, leer: Lecturas): Promise<Set<number>> {
@@ -145,6 +162,7 @@ export function revisarAlcance(leer: Lecturas) {
     const alcance: Alcance = {
       entra: (comunidad) => entraA(cuenta, comunidad),
       entraAPaciente: async (id) => { if (sinLimite(cuenta)) return true; const comunidad = await leer.comunidadDePaciente(id); return comunidad === null || entraA(cuenta, comunidad); },
+      comunidades: sinLimite(cuenta) ? null : cuenta.comunidades ?? [],
       ajenas: new Set(),
     };
     c.set('alcance', alcance);
@@ -160,9 +178,9 @@ export function revisarAlcance(leer: Lecturas) {
       if (id === null) return c.json(NO, 403);
       const pacienteId = regla.tipo === 'paciente' ? id : await leer.pacienteDeEstudio(id);
       const comunidad = pacienteId === null ? null : await leer.comunidadDePaciente(pacienteId);
-      // Lo que no existe sigue de largo: la ruta contesta su 404 sin haber enseñado nada. Una ajena recibe ese
-      // mismo 404: con otra respuesta, probar ids diría cuáles existen.
-      return comunidad === null || entraA(cuenta, comunidad) ? next() : c.json({ error: regla.noExiste }, 404);
+      // Lo que no existe sigue de largo: la ruta contesta su 404 sin haber enseñado nada. Una ajena recibe esa
+      // misma respuesta: con otra, probar ids diría cuáles existen.
+      return comunidad === null || entraA(cuenta, comunidad) ? next() : leer.comoSiNoExistiera(c, ruta.path, regla.param);
     }
     if (regla.tipo === 'sync') {
       // Con el protocolo que contesta evento por evento, la ruta rechaza solo los ajenos (RECHAZO_AJENO) y lo
