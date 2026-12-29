@@ -97,6 +97,13 @@ const K = {
   // + sorted set por fecha (score = medianoche CDMX del día, epoch ms).
   jornadaProgramada: (id: string) => `jornada:${id}`,
   jornadas: 'jornadas',
+  // Resumen sin recorrer a todas: lo que aporta cada paciente (hash id → JSON), la suma por lugar
+  // (hash `["estado","comunidad","cuenta"]` → entero) y las que cambiaron desde que se sumaron
+  // (hash id → marca, que sale de `resumen:reloj` y no se repite). Se rehacen con reconstruirResumen().
+  resumenAporte: 'resumen:aporte',
+  resumenLugares: 'resumen:lugares',
+  resumenSucias: 'resumen:sucias',
+  resumenReloj: 'resumen:reloj',
 };
 
 const DIA_MS = 24 * 60 * 60 * 1000;
@@ -382,12 +389,30 @@ local function fusionada(llave) return redis.call('HGET', llave, 'fusionadaEn') 
 local function version(llave) -- 0 = la paciente no existe
   return redis.call('HEXISTS', llave, 'id') == 1 and tonumber(redis.call('HGET', llave, 'version') or '1') or 0
 end
+-- El resumen: la paciente a la que se le va a escribir (ficha, estudios o visitas) queda anotada en la misma
+-- unidad, con una marca que no se repite. Quien pide el resumen vuelve a sumar solo a las anotadas.
+local function ensuciar(llave)
+  if string.sub(llave, 1, 9) ~= 'paciente:' or string.sub(llave, -16) == ':consentimientos' then return end
+  local id = string.sub(llave, 10)
+  for _, cola in ipairs({':estudios', ':visitas'}) do
+    if #id > #cola and string.sub(id, -#cola) == cola then id = string.sub(id, 1, -#cola - 1) end
+  end
+  esperar('${K.resumenSucias}', 'hash')
+  redis.call('HSET', '${K.resumenSucias}', id, redis.call('INCR', '${K.resumenReloj}'))
+end
 local function revisar(i, fin)
+  local desde = i
   while i <= fin do
     local comando, llave, tercero = ARGV[i + 1], ARGV[i + 2], ARGV[i + 3]
     if TIPO[comando] then esperar(llave, TIPO[comando]) end
     if comando == 'hincrby' then contador(llave, tercero) end
     if comando == 'zadd' and tonumber(tercero) ~= tonumber(tercero) then error('puntaje inválido') end
+    i = i + ARGV[i] + 1
+  end
+  -- Ya revisado todo. Va antes de los datos: si esto fallara, no se habría escrito nada más.
+  i = desde
+  while i <= fin do
+    ensuciar(ARGV[i + 2])
     i = i + ARGV[i] + 1
   end
 end
@@ -1753,6 +1778,7 @@ export async function preparar() {
   await rellenarDecisiones();
   await unaVez('edad-v1', migrarEdad);
   await reconstruirIndices();
+  await reconstruirResumen();
   const m = await obtenerMotor();
   // Altas guardadas justo antes de una caída, sin su búsqueda de duplicados.
   for (const id of await valkey.smembers(K.porBuscar)) await completarDuplicados(id);
@@ -1897,7 +1923,7 @@ export function estadoDeMunicipio(municipio?: string) {
   return municipio.slice(municipio.lastIndexOf(',') + 1).trim() || undefined;
 }
 
-type Expediente = { p: TPaciente; estudios: TEstudioGuardado[]; visitas: TVisita[]; estado: string };
+type Expediente = { p: TPaciente; estudios: TEstudioGuardado[]; visitas: TVisita[]; estado: string; /** El id con el que se pidió. */ llave: string };
 
 /** Pacientes con estudios y visitas, un lote en memoria a la vez: 60,000 juntas no caben en la API. Las fusionadas no cuentan. */
 async function* expedientes(ids: string[]) { for (const lote of enLotes(ids)) yield* await cargarLote(lote); }
@@ -1913,7 +1939,7 @@ async function cargarLote(ids: string[]): Promise<Expediente[]> {
   const p1 = valkey.pipeline();
   for (const id of ids) p1.hgetall(K.paciente(id)).lrange(K.estudios(id), 0, -1).zrange(K.visitas(id), 0, -1);
   const r1 = sinErrores(await p1.exec());
-  const crudos = ids.map((_, i) => ({ h: r1[3 * i] as Record<string, string>, est: r1[3 * i + 1] as string[], vids: r1[3 * i + 2] as string[] }))
+  const crudos = ids.map((llave, i) => ({ llave, h: r1[3 * i] as Record<string, string>, est: r1[3 * i + 1] as string[], vids: r1[3 * i + 2] as string[] }))
     .filter((x) => x.h?.id && !x.h.fusionadaEn);
   const p2 = valkey.pipeline();
   for (const x of crudos) for (const v of x.vids) p2.hgetall(K.visita(v));
@@ -1925,7 +1951,7 @@ async function cargarLote(ids: string[]): Promise<Expediente[]> {
     // La paciente queda en el estado de su visita más reciente que lo diga.
     const ultima = [...vs].reverse().find((v) => v.estado?.trim());
     const estado = ultima?.estado?.trim() || estadoDeMunicipio(p.municipio) || SIN_ESTADO;
-    return { p, visitas: vs, estado, estudios: enlazar(x.est.map((s) => conEtapa(JSON.parse(s) as TEstudioGuardado)), vs) };
+    return { p, llave: x.llave, visitas: vs, estado, estudios: enlazar(x.est.map((s) => conEtapa(JSON.parse(s) as TEstudioGuardado)), vs) };
   });
 }
 
@@ -1995,6 +2021,7 @@ for i, v in ipairs(lista) do
     revisar(poda + 1, #ARGV)
     local igual = #lista == n
     for j, x in ipairs(lista) do if x ~= ARGV[3 + j] then igual = false end end
+    ensuciar(KEYS[1])
     redis.call('LSET', KEYS[1], i - 1, ARGV[2])
     if igual then correr(poda + 1, resto - 1) end
     correr(resto, #ARGV)
@@ -2111,11 +2138,159 @@ app.post('/estudios/:id/avisado', solo(...BRIGADA), async (c) => {
   return c.json({ ok: true, estudio: ver(c, 'estudio', r.estudio) });
 });
 
-// Lo que la brigada ve al regresar: personas, estudios y pendientes por estado y comunidad.
-app.get('/resumen', solo(...COORD), sinUnionEnMedio(async (c) => {
-  const q = Filtros.safeParse(c.req.query());
-  if (!q.success) return c.json({ error: q.error.issues }, 400);
-  const f = q.data;
+// Dos cálculos que dan lo mismo. El rápido lee las sumas por lugar, que se mantienen al escribir. El completo
+// recorre a todas, como siempre: queda para comprobar al otro (`?completo=1`, y test/resumen-rapido.test.ts).
+type Conteo = { personas: number; estudios: number; anormales: number; pendientesPatologia: number };
+type TResumen = {
+  personasUnicas: number; visitas: number; anormales: number; pendientesPatologia: number; seguimientoVencido: number; duplicadosPendientes: number;
+  estudios: { total: number; porTipo: Record<string, number>; porResultado: Record<string, number>; porEtapa: Record<string, number> };
+  porEstado: ({ estado: string } & Conteo)[]; porComunidad: ({ comunidad: string; estado: string } & Conteo)[];
+};
+const cuentasEnCero = () => ({
+  tipos: { mastografia: 0, ultrasonido: 0, papanicolaou: 0, exploracion: 0 } as Record<string, number>,
+  resultados: { normal: 0, anormal: 0, pendiente: 0 } as Record<string, number>,
+  etapas: { tomado: 0, 'en-laboratorio': 0, interpretado: 0, avisado: 0 } as Record<string, number>,
+});
+/** Vencidos y pares de las pacientes que entran en el filtro. */
+async function pendientesDeEstas(esDeAqui: (ids: string[]) => Promise<Set<string>>) {
+  const venc = await valkey.zrangebyscore(K.seguimiento, '-inf', Date.now());
+  const duenas = (await leerJuntas<string | null>(venc, (id) => ['hget', K.segEstudio(id), 'pacienteId'])).map(String);
+  const pares = await leerJuntas<string[]>(await valkey.zrange(K.duplicados, 0, -1), (llave) => ['hmget', llave, 'a', 'b']);
+  const personas = await esDeAqui([...new Set([...duenas, ...pares.flat()].filter(Boolean))]);
+  return { seguimientoVencido: duenas.filter((id) => personas.has(id)).length, duplicadosPendientes: pares.filter((ab) => ab.some((id) => personas.has(id))).length };
+}
+
+// --- El rápido ---
+/** Lo que una paciente suma en cada lugar: `p` ella, `v` visitas, `e` estudios y, de estos, `t:` tipo, `r:` resultado y `g:` etapa. */
+type Aporte = [estado: string, comunidad: string, cuentas: Record<string, number>][];
+function aporteDe(x: Expediente): string {
+  const lugares = new Map<string, Aporte[number]>();
+  const sumar = (l: { estado: string; comunidad: string }, ...cuentas: string[]) => {
+    const estado = String(l.estado ?? ''), comunidad = String(l.comunidad ?? ''), k = JSON.stringify([estado, comunidad]);
+    if (!lugares.has(k)) lugares.set(k, [estado, comunidad, {}]);
+    const c = lugares.get(k)![2];
+    for (const cuenta of cuentas) c[cuenta] = (c[cuenta] ?? 0) + 1;
+  };
+  sumar({ estado: x.estado, comunidad: x.p.comunidad }, 'p');
+  for (const v of x.visitas) sumar(lugarVisita(x, v), 'v');
+  for (const e of x.estudios) sumar(lugarEstudio(x, e), 'e', `t:${e.tipo}`, `r:${e.resultado ?? 'pendiente'}`, `g:${e.etapa}`);
+  // Siempre en el mismo orden: si no cambió, se reconoce sin sumar ni restar.
+  return JSON.stringify([...lugares.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, [estado, comunidad, c]]) => [estado, comunidad, Object.fromEntries(Object.entries(c).sort(([a], [b]) => (a < b ? -1 : 1)))]));
+}
+// Quita lo que la paciente sumaba y pone lo de ahora, solo si nadie le escribió desde que se leyó (su marca
+// sigue igual). Si le escribieron, se queda anotada y entra en la siguiente vuelta.
+const SCRIPT_RESUMEN_SUMAR = `
+local function sumar(aporte, signo)
+  for _, l in ipairs(cjson.decode(aporte)) do
+    for cuenta, n in pairs(l[3]) do
+      local campo = cjson.encode({l[1], l[2], cuenta})
+      if redis.call('HINCRBY', KEYS[3], campo, signo * n) == 0 then redis.call('HDEL', KEYS[3], campo) end
+    end
+  end
+end
+for _, k in ipairs(KEYS) do
+  local t = redis.call('TYPE', k).ok
+  if t ~= 'none' and t ~= 'hash' then error('se esperaba hash y la clave es ' .. t) end
+end
+local hechas = 0
+for i = 1, #ARGV, 3 do
+  local id, marca, nuevo = ARGV[i], ARGV[i + 1], ARGV[i + 2]
+  if redis.call('HGET', KEYS[1], id) == marca then
+    local viejo = redis.call('HGET', KEYS[2], id) or ''
+    if viejo ~= nuevo then
+      if viejo ~= '' then sumar(viejo, -1) end
+      if nuevo ~= '' then
+        sumar(nuevo, 1)
+        redis.call('HSET', KEYS[2], id, nuevo)
+      else
+        redis.call('HDEL', KEYS[2], id)
+      end
+    end
+    redis.call('HDEL', KEYS[1], id)
+    hechas = hechas + 1
+  end
+end
+return hechas`;
+/** Vuelve a sumar a las anotadas. Con escrituras llegando sin parar puede quedar alguna para la siguiente petición. */
+async function resumenAlDia() {
+  for (let vuelta = 0; vuelta < 3; vuelta++) {
+    const sucias = Object.entries(await valkey.hgetall(K.resumenSucias));
+    if (!sucias.length) return;
+    for (const lote of enLotes(sucias)) {
+      const aportes = new Map((await cargarLote(lote.map(([id]) => id))).map((x) => [x.llave, aporteDe(x)]));
+      await valkey.eval(SCRIPT_RESUMEN_SUMAR, 3, K.resumenSucias, K.resumenAporte, K.resumenLugares, ...lote.flatMap(([id, marca]) => [id, marca, aportes.get(id) ?? '']));
+    }
+  }
+}
+// Tira las sumas y anota a todas, de un golpe: lo que se estuviera sumando con una marca de antes ya no entra.
+const SCRIPT_RESUMEN_REHACER = `
+for _, k in ipairs({KEYS[1], KEYS[2], KEYS[3]}) do
+  local t = redis.call('TYPE', k).ok
+  if t ~= 'none' and t ~= 'hash' then error('se esperaba hash y la clave es ' .. t) end
+end
+redis.call('DEL', KEYS[2], KEYS[3])
+local ids = redis.call('SMEMBERS', KEYS[5])
+for _, id in ipairs(ids) do redis.call('HSET', KEYS[1], id, redis.call('INCR', KEYS[4])) end
+return #ids`;
+/**
+ * Rehace las sumas del resumen desde los expedientes. Se puede repetir y correr con la API atendiendo. Corre en cada
+ * arranque: así da igual que la base venga de antes de las sumas, de una carga directa o de una versión anterior de la
+ * API, que escribe sin anotar.
+ */
+export async function reconstruirResumen() {
+  const n = await valkey.eval(SCRIPT_RESUMEN_REHACER, 5, K.resumenSucias, K.resumenAporte, K.resumenLugares, K.resumenReloj, K.todas);
+  await resumenAlDia();
+  return n as number;
+}
+async function resumenRapido(f: TFiltros): Promise<TResumen> {
+  await resumenAlDia();
+  const { tipos, resultados, etapas } = cuentasEnCero();
+  let personasUnicas = 0, visitas = 0, total = 0;
+  // De cada grupo, sus cuentas y cuánto pesa cada forma de escribirlo: se enseña la más usada.
+  type Grupo<T> = { cuenta: Conteo; nombres: Map<string, { fila: T; peso: number }> };
+  const porEstado = new Map<string, Grupo<{ estado: string }>>(), porComunidad = new Map<string, Grupo<{ comunidad: string; estado: string }>>();
+  const grupo = <T>(m: Map<string, Grupo<T>>, k: string, fila: T, nombre: string) => {
+    if (!m.has(k)) m.set(k, { cuenta: { personas: 0, estudios: 0, anormales: 0, pendientesPatologia: 0 }, nombres: new Map() });
+    const g = m.get(k)!;
+    if (!g.nombres.has(nombre)) g.nombres.set(nombre, { fila, peso: 0 });
+    return { cuenta: g.cuenta, nombre: g.nombres.get(nombre)! };
+  };
+  for (const [campo, valor] of Object.entries(await valkey.hgetall(K.resumenLugares))) {
+    const [estado, comunidad, cuenta] = JSON.parse(campo) as [string, string, string], n = Number(valor);
+    if (!coincide(f, { estado, comunidad })) continue;
+    const ke = clave(estado);
+    const grupos = [grupo(porEstado, ke, { estado }, estado), grupo(porComunidad, `${claveComunidad(comunidad)}|${ke}`, { comunidad, estado }, JSON.stringify([comunidad, estado]))];
+    const [letra, cual] = [cuenta.slice(0, 1), cuenta.slice(2)];
+    if (cuenta === 'p') { personasUnicas += n; for (const g of grupos) { g.cuenta.personas += n; g.nombre.peso += n; } }
+    else if (cuenta === 'v') visitas += n;
+    else if (cuenta === 'e') { total += n; for (const g of grupos) { g.cuenta.estudios += n; g.nombre.peso += n; } }
+    else if (letra === 't') tipos[cual] = (tipos[cual] ?? 0) + n;
+    else if (letra === 'r') { resultados[cual] = (resultados[cual] ?? 0) + n; if (cual === 'anormal') for (const g of grupos) g.cuenta.anormales += n; }
+    else if (letra === 'g') { etapas[cual] = (etapas[cual] ?? 0) + n; if (cual === 'en-laboratorio') for (const g of grupos) g.cuenta.pendientesPatologia += n; }
+  }
+  const filas = <T>(m: Map<string, Grupo<T>>) => [...m.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, g]) => {
+    const [mas] = [...g.nombres.entries()].sort(([a, x], [b, y]) => y.peso - x.peso || (a < b ? -1 : 1));
+    return { ...mas![1].fila, ...g.cuenta };
+  });
+  const pendientes = f.estado || f.comunidad
+    ? await pendientesDeEstas(async (ids) => {
+      const aqui = new Set<string>();
+      for (const lote of enLotes(ids)) for (const [i, a] of (await valkey.hmget(K.resumenAporte, ...lote)).entries()) {
+        const suyo = a ? (JSON.parse(a) as Aporte).find(([, , c]) => c.p) : undefined;
+        if (suyo && coincide(f, { estado: suyo[0], comunidad: suyo[1] })) aqui.add(lote[i]!);
+      }
+      return aqui;
+    })
+    : { seguimientoVencido: await valkey.zcount(K.seguimiento, '-inf', Date.now()), duplicadosPendientes: await valkey.zcard(K.duplicados) };
+  return {
+    personasUnicas, visitas, estudios: { total, porTipo: tipos, porResultado: resultados, porEtapa: etapas },
+    anormales: resultados.anormal!, pendientesPatologia: etapas['en-laboratorio']!, ...pendientes,
+    porEstado: filas(porEstado), porComunidad: filas(porComunidad),
+  };
+}
+
+// --- El completo ---
+async function resumenCompleto(f: TFiltros): Promise<TResumen> {
   const hayFiltro = !!(f.estado || f.comunidad);
   const cero = () => ({ personas: 0, estudios: 0, anormales: 0, pendientesPatologia: 0 });
   const porEstado = new Map<string, { estado: string } & ReturnType<typeof cero>>();
@@ -2126,9 +2301,7 @@ app.get('/resumen', solo(...COORD), sinUnionEnMedio(async (c) => {
     if (!porComunidad.has(kc)) porComunidad.set(kc, { comunidad, estado, ...cero() });
     return [porEstado.get(ke)!, porComunidad.get(kc)!];
   };
-  const tipos = { mastografia: 0, ultrasonido: 0, papanicolaou: 0, exploracion: 0 };
-  const resultados = { normal: 0, anormal: 0, pendiente: 0 };
-  const etapas = { tomado: 0, 'en-laboratorio': 0, interpretado: 0, avisado: 0 };
+  const { tipos, resultados, etapas } = cuentasEnCero();
   let personasUnicas = 0, visitas = 0, total = 0, anormales = 0;
   const personas = new Set<string>();
 
@@ -2143,9 +2316,9 @@ app.get('/resumen', solo(...COORD), sinUnionEnMedio(async (c) => {
       const l = lugarEstudio(x, e);
       if (!coincide(f, l)) continue;
       total++;
-      tipos[e.tipo]++;
-      resultados[e.resultado ?? 'pendiente']++;
-      etapas[e.etapa!]++;
+      tipos[e.tipo]!++;
+      resultados[e.resultado ?? 'pendiente']!++;
+      etapas[e.etapa!]!++;
       const anormal = e.resultado === 'anormal';
       if (anormal) anormales++;
       for (const g of fila(l.estado, l.comunidad)) {
@@ -2158,34 +2331,34 @@ app.get('/resumen', solo(...COORD), sinUnionEnMedio(async (c) => {
 
   // Seguimiento vencido y duplicados: sin filtro, el conteo directo; con filtro,
   // solo los de las pacientes que entran.
-  let seguimientoVencido: number, duplicadosPendientes: number;
-  if (!hayFiltro) {
-    seguimientoVencido = await valkey.zcount(K.seguimiento, '-inf', Date.now());
-    duplicadosPendientes = await valkey.zcard(K.duplicados);
-  } else {
-    const venc = await valkey.zrangebyscore(K.seguimiento, '-inf', Date.now());
-    const pv = valkey.pipeline();
-    for (const id of venc) pv.hget(K.segEstudio(id), 'pacienteId');
-    seguimientoVencido = sinErrores(await pv.exec()).filter((pid) => personas.has(pid as string)).length;
-    const pares = await valkey.zrange(K.duplicados, 0, -1);
-    const pd = valkey.pipeline();
-    for (const llave of pares) pd.hmget(llave, 'a', 'b');
-    duplicadosPendientes = sinErrores(await pd.exec()).filter((ab) => (ab as string[]).some((id) => personas.has(id))).length;
-  }
+  const pendientes = hayFiltro
+    ? await pendientesDeEstas(async () => personas)
+    : { seguimientoVencido: await valkey.zcount(K.seguimiento, '-inf', Date.now()), duplicadosPendientes: await valkey.zcard(K.duplicados) };
+  return {
+    personasUnicas, visitas, estudios: { total, porTipo: tipos, porResultado: resultados, porEtapa: etapas },
+    anormales, pendientesPatologia: etapas['en-laboratorio']!, ...pendientes,
+    porEstado: [...porEstado.values()], porComunidad: [...porComunidad.values()],
+  };
+}
 
+// Lo que la brigada ve al regresar: personas, estudios y pendientes por estado y comunidad.
+app.get('/resumen', solo(...COORD), sinUnionEnMedio(async (c) => {
+  const q = Filtros.safeParse(c.req.query());
+  if (!q.success) return c.json({ error: q.error.issues }, 400);
+  const f = q.data, r = await (c.req.query('completo') === '1' ? resumenCompleto(f) : resumenRapido(f));
   const orden = <T extends { personas: number; estudios: number }>(xs: T[]) => xs.filter((g) => g.personas || g.estudios).sort((a, b) => b.personas - a.personas || b.estudios - a.estudios);
   return c.json({
     corte: new Date().toISOString(),
     filtros: { ...(f.estado ? { estado: f.estado } : {}), ...(f.comunidad ? { comunidad: f.comunidad } : {}) },
-    personasUnicas,
-    visitas,
-    estudios: { total, porTipo: tipos, porResultado: resultados, porEtapa: etapas },
-    anormales,
-    pendientesPatologia: etapas['en-laboratorio'],
-    seguimientoVencido,
-    duplicadosPendientes,
-    porEstado: orden([...porEstado.values()]),
-    porComunidad: orden([...porComunidad.values()]),
+    personasUnicas: r.personasUnicas,
+    visitas: r.visitas,
+    estudios: r.estudios,
+    anormales: r.anormales,
+    pendientesPatologia: r.pendientesPatologia,
+    seguimientoVencido: r.seguimientoVencido,
+    duplicadosPendientes: r.duplicadosPendientes,
+    porEstado: orden(r.porEstado),
+    porComunidad: orden(r.porComunidad),
   });
 }));
 
