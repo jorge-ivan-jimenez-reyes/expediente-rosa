@@ -37,6 +37,22 @@ Guarda `CLAVE_DATOS` también fuera del servidor, y no junto a los respaldos. Si
 
 Si la máquina ya tiene nginx, omite `--profile tls` y apúntalo a `127.0.0.1:8787` con `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for`. Sin ese encabezado, el límite de intentos cuenta a todas las personas como una sola. La búsqueda lleva nombres en la URL: en ese sitio usa un formato de log con `$uri`, sin `$request` ni `$args`, y para `/api/jornada/<comunidad>/en-vivo` apaga `proxy_buffering`.
 
+## Sin Docker
+
+Para una máquina que ya tiene `node` 22 o más y `valkey-server` (una Mac, por ejemplo). Valkey y la API escuchan solo en `127.0.0.1`; los ajustes están en `despliegue/nativo/env.ejemplo` y los secretos se inventan en esa máquina, en la carpeta `.rosa` (o donde diga `ROSA_DIR`).
+
+```bash
+despliegue/nativo/rosa.sh preparar    # secretos, cuentas de Valkey y api/dist
+despliegue/nativo/rosa.sh levantar    # espera a que /api/salud conteste
+despliegue/nativo/rosa.sh demo        # cuentas con contraseñas nuevas y las pacientes ficticias de seed/
+despliegue/nativo/rosa.sh humo        # scripts/humo.sh contra esta instalación
+despliegue/nativo/rosa.sh respaldar   # copia la base y comprueba que se puede cargar
+```
+
+Valkey arranca con el mismo `despliegue/valkey.conf` y las mismas cuentas recortadas que en Docker. Lo que este camino no trae: reinicio solo si la máquina se apaga (hay que darlo de alta en `launchd` o `systemd`), el proxy con https y `restaurar.sh`. Para salir a internet pon delante un proxy o un túnel que dé https y, en `.rosa/.env`, `PROXY_CONFIANZA=1`; si no agrega cabeceras, también `HSTS=1`. El respaldo sin `RESPALDO_LLAVE_PUBLICA` queda sin cifrar: solo con datos ficticios.
+
+`scripts/humo.sh <url>` sirve contra cualquier instalación, también por https: prueba salud, cabeceras, login, un alta por `/sync`, que se pueda volver a bajar y el panel. Deja una paciente ficticia con id fijo.
+
 ## En AWS
 
 `despliegue/aws/expediente-rosa.yml` crea todo en una cuenta: red, una EC2 ARM con disco cifrado, su IP, el bucket de respaldos y tres alarmas por correo. No abre SSH; se entra con Session Manager. Hay un stack por organización. **Crear el stack cuesta dinero y necesita autorización de quien paga la cuenta.**
