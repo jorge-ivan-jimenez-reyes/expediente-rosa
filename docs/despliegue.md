@@ -174,6 +174,8 @@ curl -s localhost:8787/api/salud   # "version" es el commit nuevo
 
 Para regresar, haz lo mismo con `git checkout --detach <commit anterior>` y sin `--build`: la imagen anterior sigue en la máquina. Los datos se quedan. Restaura el respaldo solo si la versión nueva los dañó, porque se pierde lo capturado desde entonces.
 
+Hay una excepción: la versión de antes de `idExterno` (el commit `e12eea5` y los anteriores). Al arrancar, esta versión pasa el campo `idEira` de cada ficha a `idExterno` y borra el nombre viejo. La API anterior arranca sobre esa base, pero busca `idEira` y ya no lo encuentra: el identificador de la organización deja de verse y de poder corregirse. Para regresar a esa versión hay que restaurar el respaldo que se hizo antes de actualizar. `scripts/verificar-migracion.sh` lo comprueba de ida y de vuelta con datos ficticios, sin Docker.
+
 ## Comprobar
 
 `scripts/probar-produccion.sh` levanta una copia aparte con secretos desechables y revisa puertos, permisos de Valkey, sesión obligatoria, cifrado, que lo confirmado sobreviva a matar Valkey y que la API se niegue a arrancar mal configurada.
