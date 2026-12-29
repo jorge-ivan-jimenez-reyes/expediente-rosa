@@ -1198,19 +1198,19 @@ app.use('*', async (c, next) => {
   await next();
 });
 
-// De qué comunidades entra cada cuenta (alcance.ts). Toda ruta pasa por aquí; ninguna lo revisa por su lado.
-app.use('*', revisarAlcance({
-  comunidadDePaciente: async (id) => await valkey.hget(K.paciente((await fichaViva(id)).id), 'comunidad'),
-  // Como GET /seguimiento: lo anotado al entrar a seguimiento solo vale si el estudio ya no aparece.
-  pacienteDeEstudio: async (id) => (await ubicarEstudio(id))?.pacienteId ?? await valkey.hget(K.segEstudio(id), 'pacienteId'),
-}));
-
 // Tope de cada cuerpo. Va después de pedir sesión: a quien no ha entrado solo se le lee POST /sesion.
 // /sync lleva hasta 500 eventos. Un estudio con nota de 500 caracteres pesa unos 2 KB y una firma de 5,000
 // puntos, hasta 240 KB: caben 500 estudios u 8 firmas de ese tamaño. Quien se pase recibe 413 y parte el lote.
 const tope = (maxSize: number) => bodyLimit({ maxSize, onError: (c) => c.json({ error: 'Lo que mandaste es demasiado grande.' }, 413) });
 const TOPE_SYNC = tope(500 * 4096), TOPE = tope(16 * 1024);
 app.use('*', (c, next) => (c.req.path === '/api/sync' ? TOPE_SYNC : TOPE)(c, next));
+
+// Autorización por recurso, en un solo lugar (alcance.ts). Va después del tope: revisar /sync lee el cuerpo.
+app.use('*', revisarAlcance({
+  comunidadDePaciente: async (id) => await valkey.hget(K.paciente((await fichaViva(id)).id), 'comunidad'),
+  // Como GET /seguimiento: lo anotado al entrar a seguimiento solo vale si el estudio ya no aparece.
+  pacienteDeEstudio: async (id) => (await ubicarEstudio(id))?.pacienteId ?? await valkey.hget(K.segEstudio(id), 'pacienteId'),
+}));
 
 /** Solo estas cuentas pasan. El rol sale de la cuenta, nunca del cliente. */
 const solo = (...roles: Rol[]) => createMiddleware<Entorno>(async (c, next) => {

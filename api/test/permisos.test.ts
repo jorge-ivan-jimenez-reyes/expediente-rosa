@@ -370,3 +370,6 @@ describe('revisión independiente', () => {
     expect((await con(yo)).status).toBe(200);
   });
 });
+
+// Autorización por recurso: mismas cuentas y misma base (no queda otra libre para una suite más).
+await import('./alcance.casos');

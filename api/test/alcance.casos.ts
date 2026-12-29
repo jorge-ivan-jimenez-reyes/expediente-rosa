@@ -1,19 +1,17 @@
 // Autorización por recurso (src/alcance.ts): una cuenta con comunidades asignadas no lee ni cambia a las
-// pacientes de otra. Por la API completa, con Valkey real en la DB 9 (se limpia).
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { randomBytes, randomUUID } from 'node:crypto';
+// pacientes de otra. Por la API completa, con Valkey real.
+// No es una suite aparte: las 15 bases de prueba ya tienen dueña, así que permisos.test.ts carga este archivo
+// al final y corre en la suya. Esa suite borra los datos (no las cuentas) antes de cada prueba; por eso aquí
+// las cuentas se crean una vez y los expedientes se siembran antes de cada una.
+import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { comoRol } from './ayuda';
 import { ALCANCE, entraA, revisarAlcance } from '../src/alcance';
 import { asignarComunidades, crearUsuario, entrar, leerCuenta, listarCuentas, type Rol } from '../src/sesion';
 
-vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 }); // scrypt es lento a propósito
-const URL_PRUEBA = process.env.VALKEY_URL_TEST_ALCANCE ?? new URL('/9', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
-if (!/^rediss?:\/\/[^/?#]+\/9$/.test(URL_PRUEBA)) throw new Error('estas pruebas limpian la base: la URL debe terminar en /9'); // nunca borrar la DB de la demo
-process.env.VALKEY_URL = URL_PRUEBA;
-process.env.CLAVE_DATOS = randomBytes(32).toString('base64');
-
-const { default: raiz, valkey, cerrar } = await import('../src/index');
+if (!process.env.VALKEY_URL) throw new Error('este archivo lo carga permisos.test.ts, que ya eligió su base de prueba');
+const { default: raiz, valkey } = await import('../src/index');
 type Cliente = { login: string; request: (ruta: string, init?: RequestInit) => Promise<Response> };
 const CLAVE = 'contrasena-de-prueba';
 /** Una cuenta nueva con su sesión. `comunidades` sin definir: sin asignación, como las de antes. */
@@ -54,9 +52,15 @@ const coord = comoRol(raiz, valkey, 'coordinacion');
 let enfermera: Cliente, medico: Cliente, patologa: Cliente;
 const quien = (rol: Rol) => ({ enfermeria: enfermera, medico, patologia: patologa, coordinacion: coord } as Record<Rol, Pick<Cliente, 'request'>>)[rol];
 
+describe('autorización por recurso', () => {
+let sinAsignar: Cliente;
 beforeAll(async () => {
-  await valkey.flushdb();
-  const sinAsignar = await cuenta('patologia');
+  sinAsignar = await cuenta('patologia');
+  enfermera = await cuenta('enfermeria', [SUYA]);
+  medico = await cuenta('medico', [SUYA]);
+  patologa = await cuenta('patologia', [SUYA]);
+});
+beforeEach(async () => {
   for (const x of [propia, ajena]) {
     const r = await coord.request('/api/sync', lote(alta(x.p), est(x.anormal), est(x.incompleto), est(x.enLaboratorio), est(x.interpretado)));
     expect(r.status).toBe(200);
@@ -64,11 +68,7 @@ beforeAll(async () => {
     expect((await sinAsignar.request(`/api/estudios/${x.interpretado.id}/interpretacion`, json({ pacienteId: x.p.id, resultado: 'normal', clasificacion: 'Negativa' }))).status).toBe(200);
     expect((await coord.request('/api/jornadas', json({ comunidad: x.p.comunidad, estado: 'Jalisco', fecha: manana }))).status).toBe(201);
   }
-  enfermera = await cuenta('enfermeria', [SUYA]);
-  medico = await cuenta('medico', [SUYA]);
-  patologa = await cuenta('patologia', [SUYA]);
 });
-afterAll(async () => { await valkey.flushdb(); await cerrar(); });
 
 // Una por cada ruta que toca pacientes. `ajena`: lo que pide una cuenta de Tuxpan sobre Zozocolco.
 // - `rechaza`: la petición entera responde 403.
@@ -248,4 +248,5 @@ describe('la asignación en la cuenta', () => {
     expect(await asignarComunidades(valkey, 'nadie', [SUYA])).toBe(false);
     expect(await valkey.exists('usuario:nadie')).toBe(0);
   });
+});
 });

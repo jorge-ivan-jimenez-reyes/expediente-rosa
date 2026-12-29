@@ -232,6 +232,26 @@ En la máquina necesita `node` y `curl`, que usa el humo. En cron:
 
 Si el servidor de demostración también respalda, pon el reinicio después del respaldo; cada reinicio hace el suyo y cuenta para `RESPALDO_CONSERVAR`.
 
+### Comunidades de cada cuenta
+
+El rol dice qué puede hacer una cuenta; las comunidades asignadas dicen con qué pacientes.
+
+```bash
+docker compose -f compose.prod.yml exec api node dist/usuario.js comunidades <login> "Comunidad Uno" "Comunidad Dos"
+docker compose -f compose.prod.yml exec api node dist/usuario.js comunidades <login> --todas   # quita la asignación
+docker compose -f compose.prod.yml exec api node dist/usuario.js lista                          # dice quién tiene cuáles
+```
+
+- Una cuenta con comunidades asignadas solo lee y cambia a las pacientes cuya ficha dice una de ellas. Lo demás responde 403 con `motivo: "otra-comunidad"`, y en las listas (seguimiento, patología, búsqueda, jornadas) no aparece. Los nombres se comparan sin mayúsculas ni acentos.
+- Coordinación ve todo, tenga o no asignación.
+- **Una cuenta sin asignación entra a todas las comunidades.** Así quedan las cuentas que ya existían y las recién creadas, para que actualizar no deje a nadie fuera. Antes de guardar datos reales, asígnale las suyas a cada cuenta que no sea de coordinación: `lista` marca las que siguen «sin asignación».
+- Aplica en la siguiente petición, sin volver a entrar. Cambiar la contraseña con `alta` conserva la asignación; `baja` la borra con la cuenta.
+- Manda la comunidad de la ficha, no el lugar de la visita. Si en una jornada se atiende a alguien de una comunidad que la cuenta no tiene, `/api/sync` rechaza el envío entero con 403 y no guarda nada; el teléfono conserva lo capturado y lo sube cuando coordinación le asigne esa comunidad.
+- La búsqueda solo enseña pacientes de las comunidades asignadas. Si la persona ya tenía ficha en otra, el alta nueva queda como posible duplicado para coordinación.
+- Volver a una versión anterior de la API no rompe nada, pero esa versión ignora la asignación: todas las cuentas vuelven a ver todo.
+
+Qué regla sigue cada ruta está en `api/src/alcance.ts`. Una ruta nueva sin regla responde 403 y hace fallar `api/test/alcance.test.ts`.
+
 ## Respaldos
 
 `scripts/respaldar.sh` copia toda la base con la API corriendo. Es la foto de un instante: tiene todo lo confirmado antes de empezar y no parte ninguna transacción. Se cifra con [age](https://age-encryption.org) antes de tocar el disco, y junto queda su `.sha256`.
@@ -630,7 +650,8 @@ pnpm caidas --llena --contenedor <el de ese Valkey>
 
 - Un simulacro de restauración en la máquina de verdad, con una persona siguiendo estos pasos. La ida y vuelta la prueba un script, no se ha hecho en AWS.
 - La llave de los respaldos y `CLAVE_DATOS` guardadas por separado, al alcance de dos personas.
-- Autorización por recurso y firma del consentimiento en el servidor. La bitácora de lecturas ya está: ver abajo.
+- Las comunidades de cada cuenta asignadas (ver «Comunidades de cada cuenta»): la autorización por recurso ya existe, pero una cuenta sin asignación sigue viendo todo.
+- Firma del consentimiento en el servidor. La bitácora de lecturas ya está: ver abajo.
 - El stack creado en una cuenta de AWS dedicada, contrato de encargo y aviso de privacidad.
 - Cuánto tiempo se guardan los respaldos, decidido con quien lleve la parte legal.
 - Revisión de una persona sobre el login.
