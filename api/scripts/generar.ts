@@ -139,6 +139,7 @@ async function escribirAltas(valkey: Valkey, altas: { llave: string; p: Ficha }[
     m.set(`sync:envio:${llave}`, `v2:${huella}:{}`, 'EX', 2592000);
   }
   for (const [e] of (await m.exec())!) if (e) throw e;
+  await indexarBitacora(valkey); // el índice por paciente que la API llena al escribir
 }
 
 /** La API de este proceso, con la base y la llave de la prueba. */
@@ -303,8 +304,9 @@ async function comprobar(url: string, cuantas = 300) {
     const foto = async (v: Valkey) => {
       const out: Record<string, string> = {};
       for (const k of (await v.keys('*')).sort()) {
-        if (/^(banco|usuario|sesion|dispositivo|limite|curso|duplicado|duplicados|resumen)(:|$)|^epoca$/.test(k)) continue;
+        if (/^(banco|usuario|sesion|dispositivo|limite|curso|duplicado|duplicados|resumen)(:|$)|^epoca$/.test(k) || k === MARCA_INDICE) continue;
         const t = await v.type(k);
+        if (t === 'zset') { out[k] = String(await v.zcard(k)); continue; } // el índice de la bitácora: cuántos renglones tiene cada paciente
         out[k] = JSON.stringify(t === 'string' ? await v.get(k) : t === 'set' ? (await v.smembers(k)).sort()
           : t === 'stream' ? ((await v.xrange(k, '-', '+')) as [string, string[]][]).map(([, c]) => Array.from({ length: c.length / 2 }, (_, i) => `${c[2 * i]}=${c[2 * i + 1]}`).sort().join(' ')).sort()
             : Object.entries(await v.hgetallBuffer(k)).map(([c, x]) => [c, c === 'v' ? x.toString('hex') : descifrar(x.toString())]).filter(([c]) => c !== 'duplicados').sort());

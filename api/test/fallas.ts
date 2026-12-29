@@ -49,10 +49,14 @@ export function inyectar(valkey: Valkey, otro: Valkey) {
   // id de cada conflicto (aleatorio) cambiado por su posición.
   async function foto() {
     const out: Record<string, unknown> = {};
+    const ids = (await otro.type('eventos')) === 'stream' ? ((await otro.xrange('eventos', '-', '+')) as [string, string[]][]).map(([id]) => id) : [];
     for (const k of (await otro.keys('*')).sort()) {
       if (/^(usuario|sesion|dispositivo|limite):|^epoca$|^lecturas$/.test(k)) continue; // de quien entra, de quien lee o de la base, no del evento
       if (/^resumen:/.test(k)) continue; // sumas que se rehacen desde lo demás; las compara test/resumen-rapido.test.ts
       const t = await otro.type(k);
+      // El índice de la bitácora y su marca guardan ids del stream: se compara a qué renglón apuntan, por su posición.
+      if (k.startsWith('bitacora:paciente:') && t === 'zset') { out[k] = (await otro.zrange(k, 0, -1)).map((id) => ids.indexOf(id)); continue; }
+      if (k === 'migracion:bitacora-paciente-v1') { out[k] = ids.indexOf((await otro.get(k))!); continue; }
       if (t === 'string') out[k] = await otro.get(k);
       else if (t === 'hash') out[k] = Object.fromEntries(Object.entries(await otro.hgetallBuffer(k)).map(([c, v]) => [c, c === 'v' ? v.toString('hex') : v.toString()]).sort());
       else if (t === 'set') out[k] = (await otro.smembers(k)).sort();

@@ -9,6 +9,7 @@
 #   despliegue/nativo/rosa.sh salud       0 si Valkey y la API responden
 #   despliegue/nativo/rosa.sh humo        scripts/humo.sh contra esta instalación
 #   despliegue/nativo/rosa.sh respaldar   copia la base, comprueba que se puede cargar y conserva las últimas
+#   despliegue/nativo/rosa.sh archivar    saca la bitácora vieja a un archivo cifrado y la borra (si BITACORA_ARCHIVAR_DIAS está puesta)
 #   despliegue/nativo/rosa.sh estado      qué corre y en qué puertos
 #   despliegue/nativo/rosa.sh bajar       detiene la API y Valkey; los datos se quedan
 #
@@ -84,6 +85,13 @@ levantar() {
   fi
   esperar 30 api_sana || falla "la API no respondió; mira $ROSA_DIR/logs/api.log"
   echo "Arriba: $URL/panel/ · $(curl -s "$URL/api/salud")"
+}
+
+archivar() {
+  cargar
+  [[ -z "${BITACORA_ARCHIVAR_DIAS:-}" ]] || command -v age >/dev/null || falla "BITACORA_ARCHIVAR_DIAS está puesta pero falta age en esta máquina"
+  export BITACORA_ARCHIVO_DIR=${BITACORA_ARCHIVO_DIR:-$ROSA_DIR/archivo-bitacora}
+  (cd "$REPO/api" && node dist/bitacora.js archivar </dev/null)
 }
 
 demo() {
@@ -173,5 +181,6 @@ bajar() {
 case "${1:-}" in
   preparar|levantar|demo|salud|respaldar|estado|bajar) "$1" ;;
   humo) humo "${2:-}" ;;
-  *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  archivar) archivar ;;
+  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

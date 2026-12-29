@@ -367,6 +367,53 @@ En un servidor instalado antes de que existiera este script, la cuenta `api` de 
 
 `scripts/probar-vigilar.sh` lo comprueba en una copia aparte, y el CI lo corre en cada PR.
 
+## Bitácora
+
+La bitácora es evidencia: cada renglón dice quién hizo qué y cuándo, y no se edita. Vive en Valkey, en el stream `eventos`.
+
+**Índice por paciente.** Cada renglón que nombra a una paciente queda anotado también en `bitacora:paciente:<id>`, en la misma operación que lo escribe. Con eso «Bitácora de una paciente» lee solo sus renglones en vez de recorrer todo. Medido el 29-dic-2026 en una laptop, con `pnpm carga:generar --pacientes 6000` (35,225 renglones ficticios) y 40 pacientes, la API en el mismo proceso:
+
+| | p50 | p95 |
+|---|---|---|
+| Recorriendo toda la bitácora | 175 ms | 283 ms |
+| Con el índice | 3.9 ms | 8.4 ms |
+
+Las dos formas devolvieron los mismos renglones. Es una décima parte de la escala de [Capacidad](#capacidad), donde esa ruta tardó 3.4 segundos; falta repetir `pnpm carga:completa` para tener la cifra a 60,000.
+
+Lo que ya estaba escrito se indexa solo al arrancar la API: avanza desde donde se quedó (`migracion:bitacora-paciente-v1`), y repetirlo no duplica nada. Mientras no termina, la ruta contesta recorriendo todo, como antes. Para regresar a una versión anterior no hay que hacer nada: lee la misma bitácora e ignora el índice, y lo que escriba sin índice se recoge al volver a subir.
+
+**Archivado.** Por omisión la bitácora se queda completa en Valkey y crece sin límite. Para sacar lo viejo:
+
+| En `.env` | |
+|---|---|
+| `BITACORA_ARCHIVAR_DIAS` | Cuántos días se quedan en Valkey. Vacía, no se archiva ni se borra nada. |
+| `RESPALDO_LLAVE_PUBLICA` | La misma de los respaldos. Obligatoria para archivar. |
+| `BITACORA_ARCHIVO_DIR` | Carpeta local. Por omisión, `archivo-bitacora/`. |
+| `BITACORA_ARCHIVO_S3` | Opcional, `s3://bucket/carpeta`. Si está, nada se borra de Valkey antes de subir. |
+
+```
+scripts/archivar-bitacora.sh              # con Docker
+despliegue/nativo/rosa.sh archivar        # sin Docker
+```
+
+El orden es siempre el mismo, y cada paso se puede cortar sin perder nada:
+
+1. Escribe los renglones anteriores a esa fecha en `bitacora-<fecha>.jsonl.age`, cifrado con age, uno por línea con su id y sus campos.
+2. Comprueba que el archivo quedó entero y escribe su manifiesto (`.json`) y su `.sha256`. Sin manifiesto, el archivo no cuenta y nada se borra.
+3. Lo sube, si hay `BITACORA_ARCHIVO_S3`.
+4. Vuelve a comprobar el archivo contra su huella y borra de Valkey por bloques. Antes de cada bloque compara lo que hay en Valkey con lo que se archivó; si no coincide, se detiene.
+
+Si se corta a la mitad, la siguiente corrida termina de borrar lo que ya estaba archivado antes de empezar otro archivo. Los archivos no se borran nunca solos y no hay límite de cuántos se conservan: son la única copia de esos renglones. **Guarda una copia fuera del servidor** (para eso es `BITACORA_ARCHIVO_S3`, en un bucket sin ciclo de vida que los borre) y programa el comando después del respaldo de la noche.
+
+El servidor no puede abrir sus archivos, igual que con los respaldos. Lo que comprueba es que age terminó bien, que el archivo pesa lo que debe y que no cambió desde que se escribió. Para comprobar el contenido, o para consultar lo archivado, hace falta la llave privada, fuera del servidor:
+
+```
+BITACORA_ARCHIVO_DIR=carpeta-con-los-archivos pnpm bitacora verificar --llave llave-privada.txt
+age -d -i llave-privada.txt bitacora-<fecha>.jsonl.age | grep <id de la paciente>
+```
+
+Lo archivado ya no aparece en el panel ni en `/api/bitacora`. Volver a meterlo a Valkey no está hecho.
+
 ## Capacidad
 
 Medido el 23-dic-2026 en una máquina de GitHub con 4 núcleos y nada más corriendo, con `pnpm carga:completa` y datos ficticios: 60,000 pacientes, 80,000 estudios, 1,000 pares en la cola, 500 conflictos y 352,000 renglones de bitácora. Valkey y la API corrieron como en producción, cada uno en su contenedor con límite y con el AOF en `always`. Es una sola corrida y no es la máquina de AWS: son cifras para comparar, no una promesa.
@@ -378,7 +425,7 @@ Medido el 23-dic-2026 en una máquina de GitHub con 4 núcleos y nada más corri
 | 512 MB, hoy | unas 37,500 | unas 50,000 |
 | 1 GB | unas 75,000 | unas 100,000 |
 
-La cuenta es lineal, y la base no lo es: las firmas, los reintentos, los conflictos y la bitácora, que no se recorta, crecen aunque no entren pacientes nuevas. `pnpm carga:memoria` hace la cuenta con la base que tengas.
+La cuenta es lineal, y la base no lo es: las firmas, los reintentos, los conflictos y la bitácora crecen aunque no entren pacientes nuevas. `pnpm carga:memoria` hace la cuenta con la base que tengas. La bitácora es lo único de esa lista que se puede sacar de Valkey sin perderlo: ver [Bitácora](#bitácora).
 
 Propuesta, que es el tamaño `mediana` de «Tamaños». Por omisión sigue `chica`, porque cambia la máquina y el costo:
 

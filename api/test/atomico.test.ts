@@ -221,7 +221,10 @@ describe('id repetido con otro contenido', () => {
     const anotado = Object.keys(despues.huellas).filter((k) => k.startsWith('distinto:'));
     expect(anotado).toHaveLength(1);
     delete despues.huellas[anotado[0]];
-    expect(despues).toEqual(antes);
+    // El conflicto nombra a la paciente en la bitácora, así que su índice gana ese renglón.
+    const sinIndice = (f: Record<string, unknown>) => Object.fromEntries(Object.entries(f).filter(([k]) => !k.startsWith('bitacora:paciente:')));
+    expect(sinIndice(despues)).toEqual(sinIndice(antes));
+    expect(despues[`bitacora:paciente:${vecina.id}`]).toEqual([...antes[`bitacora:paciente:${vecina.id}`], eventos.length - 1]);
     const [cf] = await get('/api/conflictos');
     expect(cf).toMatchObject({ id: r.conflictoId, tipo, motivo: 'contenido-distinto', pacienteId: vecina.id, paciente: { id: vecina.id }, dispositivo: 'tel-1', propuesto: visto(tipo, distinto.paciente ?? distinto[tipo]) });
     if (tipo === 'alta') {

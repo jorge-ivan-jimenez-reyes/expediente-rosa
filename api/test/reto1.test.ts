@@ -317,3 +317,6 @@ describe('bitácora', () => {
 
 // La bitácora de lecturas se prueba aquí, en esta base y después de lo de arriba: ver test/lecturas.ts.
 await import('./lecturas');
+
+// Índice y archivado de la bitácora: van aquí porque no queda una base libre para otro archivo.
+await import('./archivado.pruebas');

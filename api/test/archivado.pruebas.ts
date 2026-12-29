@@ -1,6 +1,7 @@
 // El índice de la bitácora por paciente y su archivado cifrado.
-// Valkey real en la DB 9 (se limpia al empezar y al terminar).
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
+// No hay una base de Valkey libre para otro archivo de pruebas (config.test.ts): estas corren al final de
+// reto1.test.ts, en su base, y la vacían antes de cada una.
+import { describe, it, expect, beforeEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
@@ -8,9 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { comoRol } from './ayuda';
 
-process.env.VALKEY_URL = process.env.VALKEY_URL_TEST_ARCHIVADO ?? new URL('/9', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
-
-const { default: raiz, valkey, cerrar, indiceDeBitacora } = await import('../src/index');
+const { default: raiz, valkey, indiceDeBitacora } = await import('../src/index');
 const { archivar, borrarArchivado, bitacoraDe, indexarBitacora, MARCA_INDICE, pendientes, verificarConLlave, ArchivoNoConfiable } = await import('../src/archivado');
 const app = comoRol(raiz, valkey, 'coordinacion', 'Coord Prueba');
 
@@ -42,16 +41,10 @@ async function sembrar() {
   return { a, b };
 }
 
-beforeAll(async () => {
-  expect(process.env.VALKEY_URL).toMatch(/\/9$/); // nunca borrar la DB de la demo
-});
+describe('bitácora: índice y archivado', () => {
 beforeEach(async () => {
   await valkey.flushdb();
   carpeta = mkdtempSync(join(tmpdir(), 'archivo-bitacora-'));
-});
-afterAll(async () => {
-  await valkey.flushdb();
-  await cerrar();
 });
 
 describe('índice de la bitácora por paciente', () => {
@@ -190,6 +183,19 @@ describe('archivado de la bitácora', () => {
     expect(await valkey.xlen('eventos')).toBe(1);
   });
 
+  it('el comando no hace nada si no se configuró, y sin llave pública no archiva', async () => {
+    await sembrar(); const antes = await todos();
+    const correr = (env: Record<string, string>) => {
+      try { return { codigo: 0, salida: execFileSync('pnpm', ['-s', 'bitacora', 'archivar'], { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, BITACORA_ARCHIVAR_DIAS: '', RESPALDO_LLAVE_PUBLICA: '', BITACORA_ARCHIVO_DIR: carpeta, ...env } }) }; }
+      catch (e: any) { return { codigo: e.status as number, salida: String(e.stderr) }; }
+    };
+    expect(correr({})).toMatchObject({ codigo: 0, salida: expect.stringMatching(/No se hizo nada/) });
+    expect(correr({ BITACORA_ARCHIVAR_DIAS: '30' })).toMatchObject({ codigo: 1, salida: expect.stringMatching(/RESPALDO_LLAVE_PUBLICA/) });
+    expect(correr({ BITACORA_ARCHIVAR_DIAS: 'pronto', RESPALDO_LLAVE_PUBLICA: 'age1abc' })).toMatchObject({ codigo: 1 });
+    expect(readdirSync(carpeta)).toEqual([]);
+    expect(await todos()).toEqual(antes);
+  }, 30_000);
+
   const hayAge = (() => { try { execFileSync('age', ['--version']); execFileSync('age-keygen', ['--version']); return true; } catch { return false; } })();
   it.skipIf(!hayAge)('con age de verdad: el archivo solo se abre con la llave privada y trae cada renglón', async () => {
     await sembrar(); const antes = await todos();
@@ -206,4 +212,5 @@ describe('archivado de la bitácora', () => {
     expect(await borrarArchivado(valkey, opciones())).toEqual({ borrados: 35, archivos: 1 });
     expect(await todos()).toEqual(antes.slice(35));
   });
+});
 });

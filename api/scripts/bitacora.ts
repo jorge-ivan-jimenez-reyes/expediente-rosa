@@ -39,18 +39,19 @@ if (accion === 'archivar') {
   if (!/^[1-9]\d*$/.test(dias)) falla('BITACORA_ARCHIVAR_DIAS tiene que ser un número de días, de 1 en adelante');
   if (!/^age1[0-9a-z]+$/.test(llave)) falla('falta RESPALDO_LLAVE_PUBLICA (age1…): sin ella no se archiva ni se borra nada');
 }
+let antes = { borrados: 0, archivos: 0 };
 const db = new Valkey(process.env.VALKEY_URL ?? 'redis://localhost:6379');
 try {
   if (accion === 'pendientes') for (const m of await pendientes(carpeta)) console.log(join(carpeta, m.archivo));
   if (accion === 'archivar') {
     // Lo que se cortó la vez anterior va primero: su archivo ya está comprobado.
-    if (!resto.includes('--sin-borrar')) await borrarArchivado(db, { carpeta });
+    if (!resto.includes('--sin-borrar')) antes = await borrarArchivado(db, { carpeta });
     if ((await pendientes(carpeta)).length) falla('hay archivos sin borrar de Valkey: corre «pnpm bitacora borrar» cuando ya estén copiados');
     const m = await archivar(db, Number(dias), { carpeta, cifrador: [age, '-r', llave] });
     console.log(m ? `${join(carpeta, m.archivo)}: ${m.renglones} renglones anteriores al ${m.antesDe}` : `No hay bitácora de hace más de ${dias} días.`);
   }
   if (accion === 'borrar' || (accion === 'archivar' && !resto.includes('--sin-borrar'))) {
     const r = await borrarArchivado(db, { carpeta });
-    console.log(`Se borraron de Valkey ${r.borrados} renglones que ya están en ${r.archivos} archivo(s). Quedan ${await db.xlen('eventos')}.`);
+    console.log(`Se borraron de Valkey ${r.borrados + antes.borrados} renglones que ya están en ${r.archivos + antes.archivos} archivo(s). Quedan ${await db.xlen('eventos')}.`);
   }
 } catch (e) { falla((e as Error).message); } finally { db.disconnect(); }

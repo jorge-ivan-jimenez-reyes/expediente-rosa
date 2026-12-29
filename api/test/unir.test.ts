@@ -100,8 +100,8 @@ describe('unir es todo o nada', () => {
     // Lo que se movió dice de dónde venía; lo que ya era de a, no.
     expect(f[`paciente:${a.id}:estudios`].map((s: string) => JSON.parse(s).fichaOriginal)).toEqual([undefined, b.id, b.id]);
     expect([f[`visita:${vb.id}`].fichaOriginal, f[`visita:${va.id}`].fichaOriginal]).toEqual([b.id, undefined]);
-    // Fuera de su propia ficha, de sus eventos y de las decisiones, el id de b solo queda en quien ya la distinguió y en `fichaOriginal`.
-    const conB = Object.keys(f).filter((k) => !/^(eventos|huellas|decisiones)$/.test(k) && (k.includes(b.id) || JSON.stringify(f[k]).includes(b.id)));
+    // Fuera de su propia ficha, de sus eventos (y su índice) y de las decisiones, el id de b solo queda en quien ya la distinguió y en `fichaOriginal`.
+    const conB = Object.keys(f).filter((k) => !/^(eventos|huellas|decisiones|bitacora:paciente:.*)$/.test(k) && (k.includes(b.id) || JSON.stringify(f[k]).includes(b.id)));
     expect(conB.sort()).toEqual([`paciente:${b.id}`, `distintas:${b.id}`, `distintas:${d.id}`, `paciente:${a.id}:estudios`, `visita:${vb.id}`].sort());
     expect(f.eventos.filter((x: string) => x.includes('duplicado-unir'))).toHaveLength(1);
     expect((await get('/api/patologia')).map((x: any) => [x.estudio.id, x.paciente.id])).toEqual([[pap.id, a.id]]);
