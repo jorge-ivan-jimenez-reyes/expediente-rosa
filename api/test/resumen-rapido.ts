@@ -8,7 +8,7 @@ import { paciente, estudio, visita, alta, est, vis, act, inyectar, type Ev } fro
 import { clave, claveComunidad } from '../src/texto';
 
 type Api = typeof import('../src/index');
-export function pruebasDelResumenRapido({ default: raiz, valkey, preparar, reconstruirResumen }: Api) {
+export function pruebasDelResumenRapido({ default: raiz, valkey, preparar, reconstruirResumen, sumasResumen, indices }: Api) {
 const app = comoRol(raiz, valkey, 'coordinacion');
 const patologa = comoRol(raiz, valkey, 'patologia', 'Dra. Patóloga', '1234567');
 const enfermera = comoRol(raiz, valkey, 'enfermeria', 'enf-1');
@@ -216,6 +216,43 @@ describe('resumen rápido', () => {
       otro.disconnect();
     }
   }, 120_000);
+
+  // Una escritura cortada, o una versión anterior de la API, puede dejar un renglón de estudio que no se lee.
+  it('un renglón de estudio ilegible no tumba el arranque: no cuenta, ni en el rápido ni en el completo', async () => {
+    const p = paciente({ nombre: 'Ofelia', apellidoPaterno: 'Rentería', edad: 50, comunidad: 'Huejuquilla', municipio: 'Huejuquilla el Alto, Jalisco' });
+    await sync(alta(p), est(estudio(p.id, { tipo: 'papanicolaou', resultado: 'pendiente' })));
+    await valkey.rpush(`paciente:${p.id}:estudios`, '{"id":"renglón cort');
+    await preparar();
+    expect(sumasResumen.listas).toBe(true);
+    expect(indices.listos).toBe(true);
+    expect(await valkey.hlen('resumen:sucias')).toBe(0);
+    const r = await iguales('renglón ilegible');
+    expect(r.personasUnicas).toBe(1);
+    expect(r.estudios.total).toBe(1);
+  });
+
+  it('si las sumas no se pueden rehacer, la API arranca igual y el resumen sale del cálculo completo', async () => {
+    const p = paciente({ nombre: 'Ofelia', apellidoPaterno: 'Rentería', edad: 50, comunidad: 'Huejuquilla' });
+    await sync(alta(p));
+    await valkey.del('resumen:sucias');
+    await valkey.set('resumen:sucias', 'esto no es un hash'); // rehacer truena al ver el tipo
+    const avisos: unknown[][] = [], original = console.error;
+    console.error = (...a: unknown[]) => void avisos.push(a);
+    try {
+      indices.listos = false;
+      await preparar();
+    } finally {
+      console.error = original;
+    }
+    expect(avisos.map((a) => String(a[0])).join()).toContain('[resumen]');
+    expect(sumasResumen.listas).toBe(false);
+    expect(indices.listos).toBe(true); // los índices de seguimiento no dependen del resumen
+    expect((await get('/api/resumen')).personasUnicas).toBe(1);
+    await valkey.del('resumen:sucias');
+    await preparar();
+    expect(sumasResumen.listas).toBe(true);
+    expect((await iguales('rehechas')).personasUnicas).toBe(1);
+  });
 
   it('si no dejan de escribir, contesta con el cálculo completo en vez de cuentas atrasadas', async () => {
     const p = paciente({ nombre: 'Ofelia', apellidoPaterno: 'Rentería', edad: 50, comunidad: 'Huejuquilla' });

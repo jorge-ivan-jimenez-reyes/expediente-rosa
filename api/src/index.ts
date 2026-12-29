@@ -319,6 +319,8 @@ const INDICES: { llave: string; toca: (e: TEstudioGuardado) => boolean }[] = [
   { llave: K.idxIncompletos, toca: (e) => porConfirmar(e) || estaIncompleto(e) },
 ];
 export const indices = { listos: false };
+/** Mientras no se hayan rehecho en este arranque (o si rehacerlas falló), el resumen se contesta con el cálculo completo. */
+export const sumasResumen = { listas: false };
 /** Un renglón que no se puede leer cuenta: la lista completa tampoco lo pasaría por alto. */
 const cumple = (crudo: string, toca: (e: TEstudioGuardado) => boolean) => { try { return toca(conEtapa(JSON.parse(crudo) as TEstudioGuardado)); } catch { return true; } };
 /** Lo que se anota si a esa ficha le llegan estos estudios. */
@@ -1778,7 +1780,8 @@ export async function preparar() {
   await rellenarDecisiones();
   await unaVez('edad-v1', migrarEdad);
   await reconstruirIndices();
-  await reconstruirResumen();
+  // Las sumas del resumen son un atajo: si no se pueden rehacer, la API arranca igual y el resumen recorre a todas.
+  await reconstruirResumen().catch((e) => console.error('[resumen] no se pudieron rehacer las sumas; el resumen se contesta con el cálculo completo:', (e as Error).message));
   const m = await obtenerMotor();
   // Altas guardadas justo antes de una caída, sin su búsqueda de duplicados.
   for (const id of await valkey.smembers(K.porBuscar)) await completarDuplicados(id);
@@ -1926,7 +1929,7 @@ export function estadoDeMunicipio(municipio?: string) {
 type Expediente = { p: TPaciente; estudios: TEstudioGuardado[]; visitas: TVisita[]; estado: string; /** El id con el que se pidió. */ llave: string };
 
 /** Pacientes con estudios y visitas, un lote en memoria a la vez: 60,000 juntas no caben en la API. Las fusionadas no cuentan. */
-async function* expedientes(ids: string[]) { for (const lote of enLotes(ids)) yield* await cargarLote(lote); }
+async function* expedientes(ids: string[], ilegibles: 'truena' | 'salta' = 'truena') { for (const lote of enLotes(ids)) yield* await cargarLote(lote, ilegibles); }
 /** Solo las que tienen algún estudio que cumple `cual`: de las demás se leen nada más los estudios. */
 async function* conEstudio(ids: string[], cual: (e: TEstudioGuardado) => boolean) {
   for (const todas of enLotes(ids, 500)) {
@@ -1935,7 +1938,9 @@ async function* conEstudio(ids: string[], cual: (e: TEstudioGuardado) => boolean
     yield* expedientes(lote.filter((_, i) => listas[i].some((s) => cual(conEtapa(JSON.parse(s) as TEstudioGuardado)))));
   }
 }
-async function cargarLote(ids: string[]): Promise<Expediente[]> {
+/** Con `salta`, un renglón de estudio que no se puede leer (una escritura cortada) no cuenta, en vez de tronar: así lee el resumen. */
+async function cargarLote(ids: string[], ilegibles: 'truena' | 'salta' = 'truena'): Promise<Expediente[]> {
+  const leer = (s: string): TEstudioGuardado[] => { try { return [conEtapa(JSON.parse(s) as TEstudioGuardado)]; } catch (e) { if (ilegibles === 'salta') return []; throw e; } };
   const p1 = valkey.pipeline();
   for (const id of ids) p1.hgetall(K.paciente(id)).lrange(K.estudios(id), 0, -1).zrange(K.visitas(id), 0, -1);
   const r1 = sinErrores(await p1.exec());
@@ -1951,7 +1956,7 @@ async function cargarLote(ids: string[]): Promise<Expediente[]> {
     // La paciente queda en el estado de su visita más reciente que lo diga.
     const ultima = [...vs].reverse().find((v) => v.estado?.trim());
     const estado = ultima?.estado?.trim() || estadoDeMunicipio(p.municipio) || SIN_ESTADO;
-    return { p, llave: x.llave, visitas: vs, estado, estudios: enlazar(x.est.map((s) => conEtapa(JSON.parse(s) as TEstudioGuardado)), vs) };
+    return { p, llave: x.llave, visitas: vs, estado, estudios: enlazar(x.est.flatMap(leer), vs) };
   });
 }
 
@@ -2218,7 +2223,7 @@ async function resumenAlDia() {
     if (!sucias.length) return true;
     if (vuelta === 3) return false;
     for (const lote of enLotes(sucias)) {
-      const aportes = new Map((await cargarLote(lote.map(([id]) => id))).map((x) => [x.llave, aporteDe(x)]));
+      const aportes = new Map((await cargarLote(lote.map(([id]) => id), 'salta')).map((x) => [x.llave, aporteDe(x)]));
       await valkey.eval(SCRIPT_RESUMEN_SUMAR, 3, K.resumenSucias, K.resumenAporte, K.resumenLugares, ...lote.flatMap(([id, marca]) => [id, marca, aportes.get(id) ?? '']));
     }
   }
@@ -2239,13 +2244,15 @@ return #ids`;
  * API, que escribe sin anotar.
  */
 export async function reconstruirResumen() {
+  sumasResumen.listas = false;
   const n = await valkey.eval(SCRIPT_RESUMEN_REHACER, 5, K.resumenSucias, K.resumenAporte, K.resumenLugares, K.resumenReloj, K.todas);
   await resumenAlDia();
+  sumasResumen.listas = true;
   return n as number;
 }
 /** Sin respuesta si las sumas no quedaron al día: se contesta con el cálculo completo, nunca con cuentas atrasadas. */
 async function resumenRapido(f: TFiltros): Promise<TResumen | null> {
-  if (!await resumenAlDia()) return null;
+  if (!sumasResumen.listas || !await resumenAlDia()) return null;
   const { tipos, resultados, etapas } = cuentasEnCero();
   let personasUnicas = 0, visitas = 0, total = 0;
   // De cada grupo, sus cuentas y cuánto pesa cada forma de escribirlo: se enseña la más usada.
@@ -2307,7 +2314,7 @@ async function resumenCompleto(f: TFiltros): Promise<TResumen> {
   let personasUnicas = 0, visitas = 0, total = 0, anormales = 0;
   const personas = new Set<string>();
 
-  for await (const x of expedientes(await valkey.smembers(K.todas))) {
+  for await (const x of expedientes(await valkey.smembers(K.todas), 'salta')) {
     const lugarP = { estado: x.estado, comunidad: x.p.comunidad };
     if (coincide(f, lugarP)) {
       personasUnicas++; personas.add(x.p.id);
