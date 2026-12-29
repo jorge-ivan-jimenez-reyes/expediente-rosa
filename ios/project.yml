@@ -1,6 +1,6 @@
 name: ExpedienteRosa
 options:
-  bundleIdPrefix: org.expedienterosa
+  bundleIdPrefix: com.wearefaber
   deploymentTarget:
     iOS: "26.0"
   createIntermediateGroups: true
@@ -42,7 +42,7 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: Para leer hojas de registro en papel de jornadas anteriores.
         NSLocalNetworkUsageDescription: Para sincronizar con el servidor de la jornada.
-        BGTaskSchedulerPermittedIdentifiers: [org.expedienterosa.app.jornadas]
+        BGTaskSchedulerPermittedIdentifiers: [com.wearefaber.expedienterosa.jornadas]
         UIBackgroundModes: [fetch]
         # Solo HTTPS, salvo la red local (el simulador habla con la API de la Mac por localhost).
         NSAppTransportSecurity:
@@ -61,7 +61,7 @@ targets:
           esac
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.expedienterosa.app
+        PRODUCT_BUNDLE_IDENTIFIER: com.wearefaber.expedienterosa
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       configs:

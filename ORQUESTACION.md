@@ -66,7 +66,7 @@ enum LecturaEstudio { static func desdeDictado(_ t: String) -> EstudioLeido; sta
 
 ## Fase 0: esqueleto (un agente, ~15 min, bloquea a los demás)
 
-- [ ] **0.1** `ios/project.yml` (XcodeGen, iOS 26, bundle `org.expedienterosa.app`), target app + target tests. `xcodegen && xcodebuild build` pasa.
+- [ ] **0.1** `ios/project.yml` (XcodeGen, iOS 26, bundle `com.wearefaber.expedienterosa`), target app + target tests. `xcodegen && xcodebuild build` pasa.
 - [ ] **0.2** `ios/ExpedienteRosa/Modelo/`: modelos SwiftData, `Rol`, DTOs `Codable` iguales a los esquemas zod de `api/src/index.ts`.
 - [ ] **0.3** `ContentView` mínima, que Jorge reemplaza.
 

@@ -43,8 +43,8 @@ echo "4/5 Jornadas: ninguna (San Martín Peras se programa en vivo en el panel)"
 if [[ "${1:-}" == "--app" ]]; then
   echo "5/5 Simulador: reinstalando la app limpia"
   APP=ios/build/dd-esqueleto/Build/Products/Debug-iphonesimulator/ExpedienteRosa.app
-  xcrun simctl terminate "$SIM" org.expedienterosa.app 2>/dev/null || true
-  xcrun simctl uninstall "$SIM" org.expedienterosa.app 2>/dev/null || true
+  xcrun simctl terminate "$SIM" com.wearefaber.expedienterosa 2>/dev/null || true
+  xcrun simctl uninstall "$SIM" com.wearefaber.expedienterosa 2>/dev/null || true
   xcrun simctl install "$SIM" "$APP"
   xcrun simctl addmedia "$SIM" docs/hojas-ejemplo/*.jpg
 else
