@@ -283,6 +283,36 @@ Otra: si encendiste `FIRMAS_COMPRIMIDAS`, antes de regresar a una versión que n
 
 El CI corre los tres en cada PR.
 
+## Vigilancia
+
+`scripts/vigilar.sh` revisa el servidor y solo habla si algo anda mal: una línea por problema y termina en error. Si todo está bien no imprime nada.
+
+| Revisa | Avisa cuando |
+|---|---|
+| `/api/salud` | no responde `ok` |
+| Memoria de Valkey | pasa de 75 % de `maxmemory`. Al llegar al tope, Valkey rechaza las escrituras |
+| Disco de `DIR_DATOS` (por omisión, `/var/lib/docker`) | queda menos de 15 % libre |
+| `SLOWLOG` de Valkey | hubo comandos de más de 50 ms desde la revisión anterior. Dice cuántos y el nombre del más lento, nunca sus argumentos |
+| Último respaldo en `RESPALDO_DIR` | tiene más de 26 horas. Solo si `RESPALDO_DIR` está en `.env` |
+
+Prográmalo cada 15 minutos. Cron manda por correo lo que el script imprime, si la máquina tiene correo:
+
+```
+*/15 * * * * /ruta/a/expediente-rosa/scripts/vigilar.sh
+```
+
+Para recibirlo en otro lado, pon en `.env` un comando en `VIGILAR_AVISO_CMD`. Recibe el texto del aviso como último argumento:
+
+```
+VIGILAR_AVISO_CMD=/usr/local/bin/avisar-al-equipo
+```
+
+Mientras un problema siga, el aviso se repite en cada corrida; los comandos lentos se avisan una sola vez. Qué entrada fue la última avisada queda en `.vigilar-slowlog`, junto al repo.
+
+En un servidor instalado antes de que existiera este script, la cuenta `api` de Valkey todavía no puede leer `SLOWLOG` y el script lo dice. Toma el permiso al reiniciar Valkey, que deja la API sin responder unos segundos: `docker compose -f compose.prod.yml restart valkey`.
+
+`scripts/probar-vigilar.sh` lo comprueba en una copia aparte, y el CI lo corre en cada PR.
+
 ## Capacidad
 
 Medido el 23-dic-2026 en una máquina de GitHub con 4 núcleos y nada más corriendo, con `pnpm carga:completa` y datos ficticios: 60,000 pacientes, 80,000 estudios, 1,000 pares en la cola, 500 conflictos y 352,000 renglones de bitácora. Valkey y la API corrieron como en producción, cada uno en su contenedor con límite y con el AOF en `always`. Es una sola corrida y no es la máquina de AWS: son cifras para comparar, no una promesa.

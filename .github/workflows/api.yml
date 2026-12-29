@@ -67,6 +67,16 @@ jobs:
       - run: ./scripts/probar-actualizar.sh
       - run: ./scripts/probar-tamanos.sh
 
+  vigilancia:
+    name: vigilancia
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: ./scripts/probar-vigilar.sh
+
   respaldo:
     name: respaldo y restauración
     runs-on: ubuntu-latest
