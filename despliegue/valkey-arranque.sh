@@ -5,6 +5,23 @@
 # arranque y no sale de este contenedor.
 set -eu
 : "${VALKEY_CONTRASENA:?falta VALKEY_CONTRASENA}"
+# El tamaño se ajusta en .env (docs/despliegue.md, «Tamaños»). Sin nada, queda el de siempre.
+maxmemory=${VALKEY_MAXMEMORY:-512mb} tope=${VALKEY_MEM_LIMIT:-1g}
+# megas VALOR SUFIJO_DE_MEGAS SUFIJO_DE_GIGAS. Una sola forma de escribirlo: Valkey y Docker no
+# entienden igual las demás (para Valkey 1g son mil millones de bytes; para Docker, 1024 MB).
+megas() {
+  case $1 in
+    *"$3") n=${1%"$3"} f=1024 ;;
+    *"$2") n=${1%"$2"} f=1 ;;
+    *) return 1 ;;
+  esac
+  case $n in '' | 0* | *[!0-9]*) return 1 ;; esac
+  echo $((n * f))
+}
+m=$(megas "$maxmemory" mb gb) || { echo "VALKEY_MAXMEMORY ($maxmemory) se escribe como 512mb o 1gb" >&2; exit 1; }
+t=$(megas "$tope" m g) || { echo "VALKEY_MEM_LIMIT ($tope) se escribe como 1024m o 1g" >&2; exit 1; }
+# Al reescribir el AOF Valkey ocupa más que maxmemory. Si el tope no le deja lugar, el sistema lo mata.
+[ "$m" -lt "$t" ] || { echo "VALKEY_MAXMEMORY ($maxmemory) tiene que ser menor que VALKEY_MEM_LIMIT ($tope), el tope del contenedor" >&2; exit 1; }
 umask 077
 huella() { sha256sum | cut -d' ' -f1; }
 hash=$(printf %s "$VALKEY_CONTRASENA" | huella)
@@ -14,4 +31,4 @@ head -c 32 /dev/urandom | huella > /run/valkey/respaldo
   echo "user api on #$hash ~* &* +@all -@admin -@dangerous +info"
   echo "user respaldo on #$(tr -d '\n' < /run/valkey/respaldo | huella) -@all +ping +sync +psync +replconf"
 } > /run/valkey/usuarios.acl
-exec valkey-server /etc/valkey/valkey.conf
+exec valkey-server /etc/valkey/valkey.conf --maxmemory "$maxmemory"

@@ -145,7 +145,7 @@ aws cloudformation deploy --stack-name expediente-rosa --template-file despliegu
 4. Pon el archivo de la organización, agrega `ORGANIZACION` y `ORGANIZACION_DIR` a ese `.env` (ver «La organización») y levanta otra vez con `docker compose -f compose.prod.yml --profile tls up -d --wait`.
 5. Crea las cuentas y haz el primer respaldo con `systemctl start respaldo`. Hasta entonces, la alarma `SinRespaldo` está encendida.
 
-`Imagen` y `DiscoGB` no se cambian en un stack con datos, porque CloudFormation reemplazaría la máquina. El sistema se actualiza desde adentro, una vez al mes: `dnf upgrade -y --releasever=latest && reboot`.
+La máquina y la memoria se escogen juntas con `Tamano=chica`, `mediana` o `grande`; sin decirlo es `chica` (ver «Tamaños»). `Imagen` y `DiscoGB` no se cambian en un stack con datos, porque CloudFormation reemplazaría la máquina. El sistema se actualiza desde adentro, una vez al mes: `dnf upgrade -y --releasever=latest && reboot`.
 
 | Costo al mes en mx-central-1 | USD |
 |---|---|
@@ -156,7 +156,7 @@ aws cloudformation deploy --stack-name expediente-rosa --template-file despliegu
 | CloudWatch, dos métricas y tres alarmas | 0.90 |
 | **Total**, sin impuestos ni tráfico de salida | **19.44** |
 
-Precios bajo demanda de la [lista pública de AWS](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEC2/current/mx-central-1/index.csv), consultada el 23-dic-2026.
+La cuenta es del tamaño `chica`. Los otros dos cambian solo el renglón de EC2; su precio está en la misma lista. Precios bajo demanda de la [lista pública de AWS](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEC2/current/mx-central-1/index.csv), consultada el 23-dic-2026.
 
 ## La organización
 
@@ -296,7 +296,7 @@ Medido el 23-dic-2026 en una máquina de GitHub con 4 núcleos y nada más corri
 
 La cuenta es lineal, y la base no lo es: las firmas, los reintentos, los conflictos y la bitácora, que no se recorta, crecen aunque no entren pacientes nuevas. `pnpm carga:memoria` hace la cuenta con la base que tengas.
 
-Propuesta, sin aplicar todavía, porque cambia la máquina y el costo:
+Propuesta, que es el tamaño `mediana` de «Tamaños». Por omisión sigue `chica`, porque cambia la máquina y el costo:
 
 | | Hoy | Para 60,000 pacientes | Qué la respalda |
 |---|---|---|---|
@@ -304,6 +304,27 @@ Propuesta, sin aplicar todavía, porque cambia la máquina y el costo:
 | `mem_limit` de Valkey | 1 GB | 2 GB | Al reescribir el AOF con 20 teléfonos encima llegó a 902 MB, 1,053 con la caché de disco |
 | `mem_limit` de la API | 512 MB | 512 MB, igual | Lo más que usó fueron 326 MB con 20 teléfonos, y 384 en el peor caso del asistente |
 | Máquina | t4g.small, 2 GB | 4 GB | Los picos de los dos suman más de 1.4 GB, sin contar el sistema ni los respaldos |
+
+### Tamaños
+
+El tamaño son tres ajustes de `.env` que van juntos. Sin ellos queda `chica`, lo de siempre.
+
+| | `chica` | `mediana` | `grande` |
+|---|---|---|---|
+| Máquina | 2 GB, t4g.small | 4 GB, t4g.medium | 8 GB, t4g.large |
+| `VALKEY_MAXMEMORY` | `512mb` | `1gb` | `2gb` |
+| `VALKEY_MEM_LIMIT`, el tope del contenedor de Valkey | `1g` | `2g` | `4g` |
+| `API_MEM_LIMIT`, el tope del contenedor de la API | `512m` | `512m` | `1g` |
+| Pacientes al 75% de `maxmemory` | unas 37,500 | unas 75,000 | unas 150,000 |
+| De dónde sale | lo medido | la propuesta de arriba | la misma cuenta al doble, **sin medir** |
+
+Las pacientes son la cuenta lineal de arriba, con sus mismas reservas. `grande` no se ha corrido: antes de confiar en ella, `pnpm carga:completa --pacientes 120000 --maxmemory 2048 --memoria-valkey 4096`.
+
+`VALKEY_MAXMEMORY` se escribe como `512mb` o `1gb`, y los topes como `512m` o `1g`: son las unidades que Valkey y Docker entienden igual. Valkey no arranca si `VALKEY_MAXMEMORY` no es menor que `VALKEY_MEM_LIMIT`, y el log dice por qué. Deja el tope en el doble: al reescribir el AOF llegó a usar 1.7 veces lo que tenía guardado. `scripts/probar-tamanos.sh` arranca Valkey con los tres.
+
+**Cambiar de tamaño en un servidor propio.** Agranda primero la máquina. Luego pon los tres renglones en `.env` y `docker compose -f compose.prod.yml up -d --wait`: Valkey y la API se reinician, unos segundos sin servicio. La base no se toca. Para achicar, primero `pnpm carga:memoria`: si lo guardado no cabe en el `maxmemory` nuevo, Valkey arranca pero rechaza todo lo que escriba.
+
+**En AWS.** Al crear el stack, `Tamano` pone la máquina y escribe los tres renglones en `.env`. En un stack que ya existe solo cambia la máquina, y para eso la apaga y la prende, unos minutos: el `.env` se escribe una sola vez, así que los tres renglones se ponen a mano como arriba, después de agrandar o antes de achicar. El disco ya está cifrado y no cambia con el tamaño. Si tu stack usaba `TipoInstancia=t4g.medium`, ese parámetro ya no existe: pasa `Tamano=mediana` al actualizar, o la máquina regresa a t4g.small.
 
 ### Firmas comprimidas
 

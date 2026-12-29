@@ -29,10 +29,13 @@ Parameters:
     # reemplaza la maquina con todo y datos.
     Type: AWS::EC2::Image::Id
     Description: Amazon Linux 2023 arm64. Se escoge una vez y no se cambia en un stack con datos.
-  TipoInstancia:
+  Tamano:
     Type: String
-    Default: t4g.small
-    AllowedValues: [t4g.small, t4g.medium]
+    Default: chica
+    AllowedValues: [chica, mediana, grande]
+    Description: >-
+      Maquina y memoria juntas: chica 2 GB, mediana 4 GB, grande 8 GB. En un stack que ya existe
+      apaga y prende la maquina, y no cambia su .env. Ver Tamanos en docs/despliegue.md.
   DiscoGB:
     Type: Number
     Default: 20
@@ -43,6 +46,17 @@ Parameters:
     Default: 90
     MinValue: 7
     Description: Dias que un respaldo sigue en S3.
+
+Mappings:
+  # Un renglon por tamano. scripts/probar-tamanos.sh arranca Valkey con cada uno, y la tabla de
+  # docs/despliegue.md dice de donde sale cada cifra.
+  Tamanos:
+    chica: { Maquina: t4g.small, ValkeyMaxmemory: 512mb, ValkeyMemLimit: 1g, ApiMemLimit: 512m }
+    mediana: { Maquina: t4g.medium, ValkeyMaxmemory: 1gb, ValkeyMemLimit: 2g, ApiMemLimit: 512m }
+    grande: { Maquina: t4g.large, ValkeyMaxmemory: 2gb, ValkeyMemLimit: 4g, ApiMemLimit: 1g }
+
+Conditions:
+  EsChica: !Equals [!Ref Tamano, chica]
 
 Resources:
   Red:
@@ -154,7 +168,7 @@ Resources:
     DependsOn: [RutaInternet, RutasDeSubred, IpEnInterfaz]
     Properties:
       ImageId: !Ref Imagen
-      InstanceType: !Ref TipoInstancia
+      InstanceType: !FindInMap [Tamanos, !Ref Tamano, Maquina]
       IamInstanceProfile: !Ref Perfil
       # Borrar el stack falla mientras esto siga puesto. Es a proposito: aqui estan los datos.
       DisableApiTermination: true
@@ -169,7 +183,8 @@ Resources:
       Tags: [{ Key: Name, Value: !Ref AWS::StackName }]
       # Corre una sola vez. Los secretos se inventan aqui adentro y solo quedan en .env.
       UserData:
-        Fn::Base64: !Sub |
+        Fn::Base64: !Sub
+        - |
           #!/bin/bash
           set -euo pipefail
           dnf install -y docker git openssl awscli-2
@@ -194,7 +209,7 @@ Resources:
           CLAVE_DATOS=$(openssl rand -base64 32)
           DOMINIO=${Dominio}
           RESPALDO_LLAVE_PUBLICA=${LlavePublicaRespaldo}
-          RESPALDO_S3=s3://${Respaldos}/respaldos
+          RESPALDO_S3=s3://${Respaldos}/respaldos${Ajustes}
           ENV
           )
 
@@ -241,6 +256,19 @@ Resources:
           systemctl enable --now respaldo.timer disco.timer
 
           docker compose -f compose.prod.yml --profile tls up -d --build --wait
+        # Chica no escribe nada: son los valores por omision, y asi este texto queda igual al de
+        # antes y actualizar un stack que ya existe no apaga la maquina.
+        - Ajustes: !If
+            - EsChica
+            - ""
+            - !Join
+              - ""
+              - - "\nVALKEY_MAXMEMORY="
+                - !FindInMap [Tamanos, !Ref Tamano, ValkeyMaxmemory]
+                - "\nVALKEY_MEM_LIMIT="
+                - !FindInMap [Tamanos, !Ref Tamano, ValkeyMemLimit]
+                - "\nAPI_MEM_LIMIT="
+                - !FindInMap [Tamanos, !Ref Tamano, ApiMemLimit]
 
   Respaldos:
     Type: AWS::S3::Bucket

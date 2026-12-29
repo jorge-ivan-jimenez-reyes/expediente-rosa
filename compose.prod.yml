@@ -9,6 +9,9 @@ services:
     entrypoint: ["sh", "/etc/valkey/arranque.sh"]
     environment:
       VALKEY_CONTRASENA: ${VALKEY_CONTRASENA:?falta en .env}
+      # El tamaño: docs/despliegue.md, «Tamaños». El arranque no acepta un maxmemory que no quepa en el tope.
+      VALKEY_MAXMEMORY: ${VALKEY_MAXMEMORY:-512mb}
+      VALKEY_MEM_LIMIT: ${VALKEY_MEM_LIMIT:-1g}
     volumes:
       - datos:/data
       - ./despliegue/valkey.conf:/etc/valkey/valkey.conf:ro
@@ -21,7 +24,7 @@ services:
       timeout: 3s
       retries: 12
     stop_grace_period: 30s
-    mem_limit: 1g
+    mem_limit: ${VALKEY_MEM_LIMIT:-1g}
     restart: unless-stopped
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -51,7 +54,7 @@ services:
     depends_on:
       valkey: { condition: service_healthy }
     stop_grace_period: 10s
-    mem_limit: 512m
+    mem_limit: ${API_MEM_LIMIT:-512m}
     read_only: true
     tmpfs: [/tmp]
     restart: unless-stopped

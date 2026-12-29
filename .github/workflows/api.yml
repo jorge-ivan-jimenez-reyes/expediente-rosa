@@ -65,6 +65,7 @@ jobs:
           persist-credentials: false
       - run: ./scripts/probar-produccion.sh
       - run: ./scripts/probar-actualizar.sh
+      - run: ./scripts/probar-tamanos.sh
 
   respaldo:
     name: respaldo y restauración
