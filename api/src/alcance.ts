@@ -64,6 +64,7 @@ export const ALCANCE: Record<string, Regla> = {
   'GET /api/conflictos': COORD,
   'POST /api/conflictos/:id/resolver': COORD,
   'GET /api/bitacora': COORD,
+  'GET /api/bitacora/lecturas': COORD, // quién leyó qué, de todas las comunidades
   'GET /api/resumen': COORD,
   'GET /api/estadisticas': COORD,
   'POST /api/jornadas': COORD,

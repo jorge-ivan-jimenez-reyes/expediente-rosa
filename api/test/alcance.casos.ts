@@ -125,6 +125,12 @@ describe('toda ruta declara su alcance', () => {
     expect(Object.keys(CASOS).sort()).toEqual(tocan.sort());
   });
 
+  it('la bitácora de lecturas es de coordinación y de nadie más, ni de una cuenta con «todas»', async () => {
+    expect(ALCANCE['GET /api/bitacora/lecturas']).toEqual({ tipo: 'coordinacion' });
+    expect((await coord.request('/api/bitacora/lecturas')).status).toBe(200);
+    for (const otra of [medico, enfermera, patologa, conTodas]) expect((await otra.request('/api/bitacora/lecturas')).status).toBe(403);
+  });
+
   it('una ruta sin regla no le contesta a nadie, ni a coordinación', async () => {
     const app = new Hono<{ Variables: { cuenta: unknown } }>();
     app.use('*', async (c, next) => { c.set('cuenta', { login: 'c', rol: 'coordinacion', nombre: 'C' }); await next(); });
