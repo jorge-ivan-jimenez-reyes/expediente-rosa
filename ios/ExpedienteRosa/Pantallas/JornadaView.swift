@@ -4,6 +4,9 @@ import SwiftUI
 struct JornadaView: View {
     @Environment(Sincronizador.self) private var sync
     @AppStorage("comunidad") private var comunidad = ""
+    /// Lo que se está escribiendo en «Comunidad». No es la comunidad de trabajo hasta confirmarlo: con cada tecla
+    /// guardada, una visita capturada a medio escribir salía con «San M».
+    @State private var borradorComunidad = ""
     /// Entidad federativa de la jornada. Va en cada visita nueva junto con «comunidad · mes año».
     @AppStorage("estado") private var entidad = ""
     #if DEBUG
@@ -176,19 +179,25 @@ struct JornadaView: View {
     @ViewBuilder private var camposPreparar: some View {
         SelectorEntidad(titulo: "Estado", entidad: $entidad)
         HStack(alignment: .bottom, spacing: Tema.Espacio.m) {
-            CampoTexto(titulo: "Comunidad", texto: $comunidad)
+            CampoTexto(titulo: "Comunidad", texto: $borradorComunidad)
+                .submitLabel(.done)
+                .onSubmit { confirmarComunidad() }
+                .onAppear { borradorComunidad = comunidad }
+                // Elegir una jornada programada también la cambia.
+                .onChange(of: comunidad) { _, nueva in borradorComunidad = nueva }
             Button {
-                Task { await prepararJornada() }
+                confirmarComunidad()
             } label: {
                 Group {
-                    if preparando { ProgressView() } else { Text("Bajar") }
+                    // Sin señal no hay qué bajar, pero sí se puede decir en qué comunidad se trabaja.
+                    if preparando { ProgressView() } else { Text(sync.enLinea ? "Bajar" : "Usar") }
                 }
                 .font(.seccion)
                 .frame(minWidth: 64, minHeight: Tema.toque)
             }
             .buttonStyle(.glass)
             .tint(Tema.rosa)
-            .disabled(!sync.enLinea || preparando || comunidad.limpio.isEmpty)
+            .disabled(preparando || borradorComunidad.limpio.isEmpty)
         }
         if let preparadas {
             Label("\(preparadas) pacientes en el teléfono", systemImage: "checkmark.circle.fill")
@@ -286,6 +295,15 @@ struct JornadaView: View {
             try? await Task.sleep(for: .seconds(2.4))
             celebrando = false
         }
+    }
+
+    /// «Bajar», «Usar» o la tecla de aceptar: hasta aquí lo escrito pasa a ser la comunidad de trabajo.
+    private func confirmarComunidad() {
+        let escrita = borradorComunidad.limpio
+        guard !escrita.isEmpty, !preparando else { return }
+        comunidad = escrita
+        borradorComunidad = escrita
+        if sync.enLinea { Task { await prepararJornada() } }
     }
 
     private func prepararJornada() async {

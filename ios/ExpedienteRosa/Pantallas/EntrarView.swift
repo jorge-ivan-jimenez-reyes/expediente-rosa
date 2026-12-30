@@ -49,6 +49,7 @@ struct EntrarView: View {
                                 .disabled(reentrar)
                                 .focused($foco, equals: .usuario)
                                 .onSubmit { foco = .contrasena }
+                                .accessibilityLabel("Usuario")
                         }
                         campo("Contraseña") {
                             HStack {
@@ -61,6 +62,7 @@ struct EntrarView: View {
                                 .submitLabel(.go)
                                 .focused($foco, equals: .contrasena)
                                 .onSubmit { Task { await entrar() } }
+                                .accessibilityLabel("Contraseña")
                                 Button { verContrasena.toggle() } label: {
                                     Image(systemName: verContrasena ? "eye.slash" : "eye").foregroundStyle(Tema.secundario)
                                         .frame(minWidth: Tema.toque, minHeight: Tema.toque)
@@ -117,7 +119,7 @@ struct EntrarView: View {
                 .padding(.leading, Tema.Espacio.m)
                 .frame(minHeight: Tema.toque)
                 .background(Tema.campo, in: .rect(cornerRadius: Tema.Radio.campo))
-                .accessibilityLabel(titulo)
+            // La etiqueta de accesibilidad va en cada control: puesta aquí pisaba la del botón del ojo.
         }
     }
 

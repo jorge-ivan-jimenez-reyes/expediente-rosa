@@ -81,13 +81,13 @@ enum Inteligencia {
 
     /// Vision (es-MX) → texto → datos. Lanza solo si Vision falla.
     static func leerHoja(_ imagen: CGImage, orientacion: CGImagePropertyOrientation? = nil) async throws -> HojaLeida {
-        let texto = try await LectorTexto.leer(imagen, orientacion: orientacion)
-        return await interpretarHoja(texto: texto)
+        let lectura = try await LectorTexto.leerConDudas(imagen, orientacion: orientacion)
+        return await interpretarHoja(texto: lectura.texto, dudosos: lectura.dudosos)
     }
 
     /// Segunda mitad de leerHoja, separada para probarla con texto.
-    static func interpretarHoja(texto: String, conModelo: Bool = disponible) async -> HojaLeida {
-        var hoja = HojaLeida(textoCrudo: texto, paciente: nil, estudios: RevisionHoja.estudios(en: texto))
+    static func interpretarHoja(texto: String, dudosos: [String] = [], conModelo: Bool = disponible) async -> HojaLeida {
+        var hoja = HojaLeida(textoCrudo: texto, paciente: nil, estudios: RevisionHoja.estudios(en: texto, dudosos: dudosos))
         guard !TextoIA.limpio(texto).isEmpty else { return hoja }
         if conModelo {
             let sesion = LanguageModelSession(model: modelo, instructions: """
@@ -114,6 +114,7 @@ enum Inteligencia {
         }
         // Sin nombre ni apellido, la hoja no dice quién es: una comunidad suelta suele ser la dirección impresa.
         if let p = hoja.paciente, p.nombre.isEmpty, p.apellidoPaterno.isEmpty { hoja.paciente = nil; hoja.conModelo = false }
+        hoja.paciente = hoja.paciente.map { RevisionHoja.sinDudas($0, dudosos: dudosos) }
         return hoja
     }
 

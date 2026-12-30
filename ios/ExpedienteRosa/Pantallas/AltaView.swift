@@ -19,6 +19,8 @@ struct AltaView: View {
     @State private var guardada = false
     @State private var error: String?
     @State private var avisos = 0
+    /// Con el teclado abierto el botón de abajo se sube con él y tapa la firma: mientras tanto no se muestra.
+    @State private var conTeclado = false
 
     private var faltan: [String] {
         captura.datos.faltan + (texto == nil ? [Self.faltaTexto] : captura.firma == nil ? ["firma"] : [])
@@ -100,10 +102,20 @@ struct AltaView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { cerrar() } }
+                // El teclado numérico de «Edad» no trae tecla para cerrarse.
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Listo") { cerrarTeclado() }.fontWeight(.semibold)
+                }
             }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in conTeclado = true }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in conTeclado = false }
+            // Al empezar a firmar ya no se está escribiendo.
+            .onChange(of: captura.firma != nil) { _, firmo in if firmo { cerrarTeclado() } }
             .safeAreaInset(edge: .bottom) {
                 // Mientras falte algo, el botón dice qué y al tocarlo lleva ahí (la firma queda
                 // abajo del pliegue). Sin firma nunca se guarda: `guardar()` solo corre si `listo`.
+                if !conTeclado {
                 Group {
                     if listo {
                         BotonPrincipal(titulo: "Guardar", icono: "checkmark", accion: guardar)
@@ -120,6 +132,7 @@ struct AltaView: View {
                 .padding(.horizontal, Tema.Espacio.l).padding(.bottom, Tema.Espacio.s)
                 .animation(Tema.resorte, value: faltan)
                 .sensoryFeedback(.warning, trigger: avisos)
+                }
             }
             .overlay { if guardada { Guardada() } }
             .sensoryFeedback(.success, trigger: guardada)
@@ -129,6 +142,10 @@ struct AltaView: View {
             captura = CapturaAlta(datos: DatosAlta(inicial, formulario: sync.organizacion.formulario))
             texto = sync.organizacion.consentimiento
         }
+    }
+
+    private func cerrarTeclado() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     private func irAFalta(_ lector: ScrollViewProxy) {

@@ -10,7 +10,29 @@ enum LectorTexto {
     static let palabrasPropias = ["mastografía", "mastografia", "papanicolaou", "ultrasonido", "BI-RADS",
                                   "exploración", "tamizaje", "comunidad", "municipio", "folio"]
 
+    /// El texto y los fragmentos con números de los que Vision no está seguro.
+    struct Lectura: Sendable, Hashable {
+        var texto: String
+        var dudosos: [String] = []
+    }
+
     static func leer(_ imagen: CGImage, orientacion: CGImagePropertyOrientation? = nil) async throws -> String {
+        try await leerConDudas(imagen, orientacion: orientacion).texto
+    }
+
+    /// Vision da 0.3, 0.5 o 1.0 por fragmento. Menos de 1.0 es que no está seguro.
+    static let confianzaSegura: Float = 0.9
+
+    /// Un fragmento con números es dudoso si Vision no está seguro de él o si otra lectura igual de segura trae otros
+    /// números. Las lecturas menos seguras no cuentan: casi siempre hay alguna con un dígito de menos.
+    /// Una letra mal leída se nota al comparar con el papel; un «11» leído como «01» parece una fecha buena.
+    static func esDudoso(_ candidatos: [(texto: String, confianza: Float)]) -> Bool {
+        func numeros(_ s: String) -> [String] { s.split(whereSeparator: { !$0.isNumber }).map(String.init) }
+        guard let mejor = candidatos.first, !numeros(mejor.texto).isEmpty else { return false }
+        return mejor.confianza < confianzaSegura || candidatos.dropFirst().contains { $0.confianza >= mejor.confianza && numeros($0.texto) != numeros(mejor.texto) }
+    }
+
+    static func leerConDudas(_ imagen: CGImage, orientacion: CGImagePropertyOrientation? = nil) async throws -> Lectura {
         var peticion = RecognizeTextRequest()
         peticion.recognitionLevel = .accurate
         peticion.usesLanguageCorrection = true
@@ -18,11 +40,15 @@ enum LectorTexto {
         peticion.recognitionLanguages = idiomas(soportados: peticion.supportedRecognitionLanguages)
 
         let observaciones = try await peticion.perform(on: imagen, orientation: orientacion)
-        return renglones(observaciones.compactMap { obs -> Fragmento? in
-            guard let texto = obs.topCandidates(1).first?.string, !texto.isEmpty else { return nil }
+        var dudosos: [String] = []
+        let fragmentos = observaciones.compactMap { obs -> Fragmento? in
+            let candidatos = obs.topCandidates(5)
+            guard let texto = candidatos.first?.string, !texto.isEmpty else { return nil }
+            if esDudoso(candidatos.map { (texto: $0.string, confianza: $0.confidence) }) { dudosos.append(texto) }
             let caja = obs.boundingBox.cgRect   // normalizada, origen abajo-izquierda
             return Fragmento(texto: texto, x: caja.minX, y: caja.midY, alto: caja.height)
-        })
+        }
+        return Lectura(texto: renglones(fragmentos), dudosos: dudosos)
     }
 
     /// es-MX si Vision lo trae; si no, el español que tenga.

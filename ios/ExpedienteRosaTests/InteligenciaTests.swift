@@ -45,6 +45,60 @@ final class InteligenciaTests: XCTestCase {
         }
     }
 
+    // MARK: Lo que Vision no lee seguro se marca
+
+    /// Vision puede leer mal un número (en el simulador ha leído «05/01/2022» donde dice «05/11/2022»). Lo que no
+    /// puede pasar es que una fecha mal leída se muestre como buena.
+    func testUnaFechaMalLeidaPorVisionQuedaMarcadaComoDudosa() async throws {
+        for h in Self.hojas {
+            let lectura = try await LectorTexto.leerConDudas(try Self.imagen(h.archivo))
+            let leidos = RevisionHoja.estudios(en: lectura.texto, dudosos: lectura.dudosos)
+            guard leidos.count == h.estudios.count else { continue }   // de eso se queja testVisionLeeLasTresHojas
+            for (leido, esperado) in zip(leidos, h.estudios) {
+                guard let fecha = leido.fecha.map(FechasIA.texto), fecha != esperado.1 else { continue }
+                XCTAssertTrue(leido.fechaDudosa, "\(h.archivo): leyó \(fecha) donde dice \(esperado.1) y no lo marcó")
+            }
+        }
+    }
+
+    func testUnNumeroLeidoSinSeguridadEsDudoso() {
+        XCTAssertFalse(LectorTexto.esDudoso([("05/11/2022 Papanicolaou - normal", 1), ("05/11/2022 Papanicolaou — normal", 1)]), "solo cambia la raya")
+        XCTAssertTrue(LectorTexto.esDudoso([("05/01/2022 Mastografía - normal", 0.5)]), "poca confianza")
+        XCTAssertTrue(LectorTexto.esDudoso([("05/01/2022 Mastografía", 1), ("05/11/2022 Mastografía", 1)]), "otra lectura trae otro mes")
+        XCTAssertTrue(LectorTexto.esDudoso([("14/02/2025 Mastografía", 1), ("(4/02/2025 Mastografía", 1)]))
+        XCTAssertFalse(LectorTexto.esDudoso([("Paciente: Rosa Isela Vásquez", 0.3), ("Paciente: Rosa Isela Vasquez", 0.3)]), "sin números se ve contra el papel")
+        XCTAssertFalse(LectorTexto.esDudoso([("12/03/2024", 1), ("12/03/202", 0.5)]), "una lectura peor siempre trae un dígito de menos")
+        XCTAssertFalse(LectorTexto.esDudoso([]))
+    }
+
+    func testLaFechaDeUnRenglonDudosoSeMarcaYLasDemasNo() {
+        let texto = "05/01/2022 Mastografía - normal\n05/11/2022 Papanicolaou - normal\nUltrasonido anormal"
+        let e = RevisionHoja.estudios(en: texto, dudosos: ["05/01/2022 Mastografía - normal", "Edad: 52"])
+        XCTAssertEqual(e.map(\.fechaDudosa), [true, false, false])
+        XCTAssertEqual(RevisionHoja.estudios(en: texto).map(\.fechaDudosa), [false, false, false], "sin dudas de Vision no se marca nada")
+    }
+
+    /// Lo que pasó en el simulador: «05/11/2022» escrito a mano se leyó «05/1/2022» con la confianza más alta.
+    func testUnaFechaALaQueLePudoFaltarUnDigitoSeMarca() {
+        let e = RevisionHoja.estudios(en: "05/11/2022 Mastografía - normal\n05/1/2022 Papanicolaou - normal\n3-07-2024 Ultrasonido anormal")
+        XCTAssertEqual(e.map(\.fechaDudosa), [false, true, true])
+        XCTAssertEqual(e[1].fecha.map(FechasIA.texto), "2022-01-05", "se muestra lo leído, marcado")
+    }
+
+    func testUnNacimientoDudosoNoPasaAlFormulario() {
+        let p = NuevaPaciente(nombre: "Juana", apellidoPaterno: "Gómez", nacimiento: "1968-07-03", comunidad: "Prueba")
+        XCTAssertNil(RevisionHoja.sinDudas(p, dudosos: ["F. nac.: 03/07/1968"]).nacimiento, "se escribe a mano")
+        XCTAssertEqual(RevisionHoja.sinDudas(p, dudosos: ["Edad: 52", "20/08/2023 Ultrasonido"]), p)
+    }
+
+    func testLosEstudiosDeLaHojaNoSeGuardanYLaPantallaLoDice() async {
+        let hoja = await Inteligencia.interpretarHoja(texto: "Nombre: Ana Ruiz Pérez\nEdad: 52\nMastografía 12/03/2026 normal",
+                                                      dudosos: ["Mastografía 12/03/2026 normal"], conModelo: false)
+        XCTAssertEqual(hoja.estudios.map(\.fechaDudosa), [true])
+        XCTAssertNotNil(hoja.noSeGuarda)
+        XCTAssertTrue(EscanearView.experimental.contains("experimental"))
+    }
+
     func testRevisionCorrigeLoQueElModeloInventa() {
         let texto = """
             Paciente: Rosa Isela Vásquez

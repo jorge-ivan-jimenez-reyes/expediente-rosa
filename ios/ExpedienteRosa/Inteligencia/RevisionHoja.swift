@@ -8,6 +8,8 @@ struct EstudioDeHoja: Sendable, Hashable {
     var clasificacion: String?
     /// Lo que leyó Vision, sin cambios, para compararlo con el papel.
     var renglon: String
+    /// Vision no estaba seguro de los números de ese renglón: la fecha puede ser otra y hay que verla en el papel.
+    var fechaDudosa = false
 }
 
 /// Lo que se saca de una hoja contra el texto que leyó Vision. Los estudios salen solo con reglas; el modelo del
@@ -71,7 +73,9 @@ enum RevisionHoja {
 
     /// Un estudio por cada mención con fecha, resultado o clasificación en su propio renglón. Sin eso, la palabra
     /// suele ser del formato impreso.
-    static func estudios(en texto: String) -> [EstudioDeHoja] {
+    /// `dudosos`: los fragmentos de `LectorTexto.Lectura.dudosos`. Una fecha que salga en uno de ellos queda marcada.
+    static func estudios(en texto: String, dudosos: [String] = []) -> [EstudioDeHoja] {
+        let fechasDudosas = fechas(en: dudosos)
         let lineas = texto.split(whereSeparator: \.isNewline).map { String($0).trimmingCharacters(in: .whitespaces) }
         // Con la lista Bethesda impresa, el resultado del papanicolaou lo captura el médico.
         let listaBethesda = TextoClinico.plegar(texto).contains("bethesda")
@@ -84,6 +88,7 @@ enum RevisionHoja {
             for (tipo, tramo) in tramos where !TextoClinico.diceQueNoSeHizo(tramo) {
                 var e = EstudioDeHoja(tipo: tipo, renglon: tramo)
                 e.fecha = fechaUnica(en: tramo)
+                e.fechaDudosa = e.fecha.map { fechasDudosas.contains(FechasIA.texto($0)) || fechaCorta(en: tramo) } ?? false
                 if !(tipo == .papanicolaou && listaBethesda) {
                     e.resultado = TextoClinico.resultado(en: tramo)
                     if tipo == .mastografia || tipo == .ultrasonido { e.clasificacion = TextoClinico.birads(en: tramo, previo: true) }
@@ -95,6 +100,25 @@ enum RevisionHoja {
             }
         }
         return salida
+    }
+
+    /// Una fecha con el día o el mes de un solo dígito («05/1/2022»). Vision se come un dígito sin bajar su confianza
+    /// (así leyó un «05/11/2022» escrito a mano), y lo que queda parece una fecha buena: se confirma con el papel.
+    static func fechaCorta(en texto: String) -> Bool {
+        texto.matches(of: #/\b(\d{1,2})[\/\-.](\d{1,2})[\/\-.]\d{4}/#).contains { $0.1.count == 1 || $0.2.count == 1 }
+    }
+
+    /// Las fechas completas escritas en esos fragmentos, como «AAAA-MM-DD».
+    static func fechas(en fragmentos: [String]) -> Set<String> {
+        Set(fragmentos.flatMap { $0.matches(of: #/\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{4}/#).compactMap { FechasIA.normalizar(String($0.0)) } })
+    }
+
+    /// Una fecha de nacimiento de la que Vision no estaba seguro no pasa al formulario: se escribe a mano.
+    static func sinDudas(_ p: NuevaPaciente, dudosos: [String]) -> NuevaPaciente {
+        guard let n = p.nacimiento, fechas(en: dudosos).contains(n) else { return p }
+        var p = p
+        p.nacimiento = nil
+        return p
     }
 
     /// Un renglón impreso con opciones numeradas: «1. Si 2. No».

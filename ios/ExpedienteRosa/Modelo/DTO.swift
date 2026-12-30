@@ -173,10 +173,11 @@ extension EventoPendiente {
             return EventoDTO(llave: llave, tipo: tipo, consentimiento: c)
         case "estudio":
             guard var e = try? d.decode(EstudioDTO.self, from: payload) else { return nil }
-            e.interpretadoPor = nil; e.interpretadoEn = nil   // los pone el servidor
+            e.interpretadoPor = nil; e.interpretadoEn = nil; e.fichaOriginal = nil   // los pone el servidor
             return EventoDTO(llave: llave, tipo: tipo, estudio: e)
         case "visita":
-            guard let v = try? d.decode(VisitaDTO.self, from: payload) else { return nil }
+            guard var v = try? d.decode(VisitaDTO.self, from: payload) else { return nil }
+            v.fichaOriginal = nil   // la pone el servidor
             return EventoDTO(llave: llave, tipo: tipo, visita: v)
         case "actualizacion":
             guard var a = try? d.decode(ActualizacionDTO.self, from: payload) else { return nil }
@@ -391,6 +392,14 @@ enum ISO {
 }
 
 extension Paciente {
+    /// Lo que se encola como alta. El servidor no acepta un alta sin la fecha en que aceptó (la rechaza y no se puede
+    /// reintentar), así que sin esa fecha no se arma.
+    func dtoDeAlta() throws -> PacienteDTO {
+        guard consentimiento != nil else { throw Repositorio.Falla.sinFirma }
+        return dto
+    }
+
+    /// Para comparar y para pruebas. Un alta se arma con `dtoDeAlta()`: aquí una ficha sin fecha de firma sale con "".
     var dto: PacienteDTO {
         PacienteDTO(id: id, folio: folio, nombre: nombre, apellidoPaterno: apellidoPaterno, apellidoMaterno: apellidoMaterno,
                     nacimiento: nacimiento, edad: edad, comunidad: comunidad, municipio: municipio,

@@ -23,7 +23,7 @@ struct EscanearView: View {
                     if imagen == nil && !leyendo {
                         VStack(spacing: Tema.Espacio.s) {
                             Mascota(estado: .saluda, tamano: 96)
-                            Text("Hoja completa, con buena luz y sin sombras.\nLa app la lee aquí mismo, sin señal.")
+                            Text("Hoja completa, con buena luz y sin sombras.\nLa app la lee aquí mismo, sin señal.\n\(Self.experimental)")
                                 .font(.footnote).foregroundStyle(Tema.secundario)
                                 .multilineTextAlignment(.center)
                         }
@@ -134,6 +134,9 @@ struct EscanearView: View {
             Label("Revisa lo leído", systemImage: h.conModelo ? "apple.intelligence" : "doc.viewfinder")
                 .font(.seccion)
                 .labelStyle(EtiquetaIA())
+            Label(Self.experimental, systemImage: "flask")
+                .font(.nota).foregroundStyle(Tema.ambar)
+                .fixedSize(horizontal: false, vertical: true)
             if let p = h.paciente {
                 VStack(alignment: .leading, spacing: Tema.Espacio.s) {
                     fila("Nombre", [p.nombre, p.apellidoPaterno, p.apellidoMaterno].compactMap { $0?.nilSiVacio }.joined(separator: " "))
@@ -163,8 +166,16 @@ struct EscanearView: View {
         .transition(.opacity)
     }
 
+    /// La lectura se puede equivocar sin que se note (un mes por otro), así que se dice en la pantalla.
+    nonisolated static let experimental = "Función experimental: puede leer mal números y fechas. Compara cada dato con el papel."
+
     @ViewBuilder private func chips(_ e: EstudioDeHoja) -> some View {
-        if let f = e.fecha { Text(f.formatted(.dateTime.day().month(.abbreviated).year())).font(.nota) } else { sinLeer("Fecha sin leer") }
+        if let f = e.fecha {
+            Text(f.formatted(.dateTime.day().month(.abbreviated).year())).font(.nota)
+            if e.fechaDudosa { sinLeer("Fecha dudosa: mírala en el papel") }
+        } else {
+            sinLeer("Fecha sin leer")
+        }
         if let r = e.resultado {
             Chip(texto: r.nombre, icono: Tema.icono(r), color: Tema.color(r))
         } else {

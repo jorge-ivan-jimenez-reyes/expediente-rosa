@@ -119,10 +119,12 @@ extension Repositorio {
     }
 
     func corregirAlta(_ ev: EventoPendiente, _ p: Paciente, _ campos: [String: ValorCampo]) throws {
+        // Antes de tocar la ficha: sin fecha de firma el alta volvería a salir rechazada.
+        guard p.consentimiento != nil else { throw Falla.sinFirma }
         let deOtra = esDeOtra(ev, p.creadaPor)
         for (k, v) in campos { p.poner(k, v) }
         if deOtra { p.creadaPor = autor }
-        try reemplazar(ev, con: try JSONEncoder().encode(p.dto), deOtra: deOtra)
+        try reemplazar(ev, con: try JSONEncoder().encode(p.dtoDeAlta()), deOtra: deOtra)
     }
 
     func estudio(enCola llave: String) -> Estudio? {

@@ -109,7 +109,7 @@ struct Repositorio {
         paciente.idExterno = externo
         if let ficha, !Coincidencias.puedeSerElla(paciente, guardada: ficha) { throw Falla.pareceOtra }
         let eventos = [
-            EventoPendiente(tipo: "alta", payload: try JSONEncoder().encode(paciente.dto)),
+            EventoPendiente(tipo: "alta", payload: try JSONEncoder().encode(paciente.dtoDeAlta())),
             EventoPendiente(tipo: "consentimiento", payload: try JSONEncoder().encode(consentimiento(de: paciente.id, firma: firma, texto: texto, aceptado: ahora))),
         ]
         guard let ficha else { try guardar([paciente], eventos); return paciente }
