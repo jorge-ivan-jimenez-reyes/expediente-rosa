@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import Ajv2020 from 'ajv/dist/2020';
 import Valkey from 'iovalkey';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { crearUsuario } from '../src/sesion';
+import { asignarComunidades, crearUsuario } from '../src/sesion';
 
 const API_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const RAIZ = resolve(API_DIR, '..');
@@ -68,6 +68,8 @@ beforeAll(async () => {
   await levantarApi();
   await crearUsuario(valkey, { login: 'enfermera-iphone', rol: 'enfermeria', nombre: 'Rocío Ficticia', contrasena: CLAVE });
   await crearUsuario(valkey, { login: 'enfermera-android', rol: 'enfermeria', nombre: 'Lucía Ficticia', contrasena: CLAVE });
+  // Una cuenta que no es de coordinación nace sin comunidades y no ve a nadie: aquí se prueba la sincronización, no el alcance.
+  for (const login of ['enfermera-iphone', 'enfermera-android']) if (!(await asignarComunidades(valkey, login, 'todas'))) throw new Error(`no se pudo asignar comunidades a ${login}`);
   await crearUsuario(valkey, { login: 'coordinacion-panel', rol: 'coordinacion', nombre: 'Ana Ficticia', contrasena: CLAVE });
 }, 60_000);
 

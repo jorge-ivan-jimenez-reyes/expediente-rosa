@@ -14,7 +14,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Valkey from 'iovalkey';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { crearUsuario } from '../src/sesion';
+import { asignarComunidades, crearUsuario } from '../src/sesion';
 
 const API_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLAVE = 'una-contrasena-larga-e2e';
@@ -88,6 +88,8 @@ beforeAll(async () => {
   await esperar(() => /\[busqueda\] motor:/.test(registro) && veces(registro, 'API en http') === 2);
 
   await crearUsuario(valkey, { login: 'enfermera-procesos', rol: 'enfermeria', nombre: 'Lucía Ficticia', contrasena: CLAVE });
+  // Sin comunidades no vería a nadie: aquí se prueban los procesos, no el alcance.
+  if (!(await asignarComunidades(valkey, 'enfermera-procesos', 'todas'))) throw new Error('no se pudo asignar comunidades a enfermera-procesos');
   await crearUsuario(valkey, { login: 'coordinacion-procesos', rol: 'coordinacion', nombre: 'Ana Ficticia', contrasena: CLAVE });
   token = await entrar('enfermera-procesos');
   tokenCoord = await entrar('coordinacion-procesos');

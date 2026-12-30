@@ -1349,11 +1349,14 @@ export const SIN_LECTURA: Record<string, string> = {
 app.get('/organizacion', (c) => c.json(publica(ORGANIZACION)));
 const sinComunidades: { n: number | null; visto: number } = { n: null, visto: -Infinity };
 /** Cuántas cuentas activas (no suspendidas) no tienen comunidades ni alcance total. Recorre las cuentas: no va en cada petición. */
-export async function contarSinComunidades(): Promise<number> {
-  sinComunidades.visto = performance.now();
-  const n = (await listarCuentas(valkey)).filter((cu) => !cu.suspendida && !sinLimite(cu as Cuenta) && !(Array.isArray(cu.comunidades) && cu.comunidades.length)).length;
-  sinComunidades.n = n;
-  return n;
+let contando: Promise<number> | null = null; // una cuenta a la vez, aunque la pidan varias peticiones
+export function contarSinComunidades(): Promise<number> {
+  return contando ??= (async () => {
+    sinComunidades.visto = performance.now();
+    const n = (await listarCuentas(valkey)).filter((cu) => !cu.suspendida && !sinLimite(cu as Cuenta) && !(Array.isArray(cu.comunidades) && cu.comunidades.length)).length;
+    sinComunidades.n = n;
+    return n;
+  })().finally(() => { contando = null; });
 }
 /** El aviso del arranque: quien actualiza un servidor ve por qué su personal no ve pacientes. Sin nombres. */
 export const avisoSinComunidades = (n: number) => n > 0
@@ -1361,9 +1364,11 @@ export const avisoSinComunidades = (n: number) => n > 0
   : null;
 // `lecturas.ok` en false: la bitácora de lecturas no se puede escribir (casi siempre, Valkey sin memoria) y no se están entregando fichas.
 // `cuentasSinComunidades`: cuántas cuentas activas no ven a ninguna paciente porque no tienen comunidades asignadas
-// (ver alcance.ts). Solo el número: /salud es pública. null hasta la primera cuenta; se vuelve a contar a lo más cada minuto.
+// (ver alcance.ts). Solo el número: /salud es pública. La primera vez se espera a contarlas; después se sirve lo último
+// y se vuelve a contar, sin esperar, a lo más cada minuto. null: no se pudieron contar.
 app.get('/salud', async (c) => {
-  if (performance.now() - sinComunidades.visto > 60_000) void contarSinComunidades().catch(() => {});
+  if (sinComunidades.n === null) await contarSinComunidades().catch(() => {});
+  else if (performance.now() - sinComunidades.visto > 60_000) void contarSinComunidades().catch(() => {});
   return c.json({ ok: true, valkey: await valkey.ping(), cifrado: cifradoActivo(), lecturas: estadoLecturas, cuentasSinComunidades: sinComunidades.n, version: process.env.VERSION ?? 'desarrollo' });
 });
 

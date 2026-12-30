@@ -46,9 +46,10 @@ La app pide iniciar sesión, así que la revisión necesita una cuenta que funci
 ```sh
 cd api && pnpm seed          # 40 pacientes ficticias de tres comunidades (README, «Datos ficticios»)
 docker compose -f compose.prod.yml exec api node dist/usuario.js alta revision-apple medico "Revisión Apple"
+docker compose -f compose.prod.yml exec api node dist/usuario.js comunidades revision-apple --todas
 ```
 
-El segundo comando imprime la contraseña. Va en App Store Connect › TestFlight › Test Information › Sign-in required, y no se escribe en el repo. Conviene un servidor aparte del que use una organización real: quien revisa puede crear y cambiar registros.
+El segundo comando imprime la contraseña. El tercero le da las tres comunidades del sembrado: una cuenta de médico nace sin comunidades y, sin él, quien revisa entraría a una app sin pacientes. Va en App Store Connect › TestFlight › Test Information › Sign-in required, y no se escribe en el repo. Conviene un servidor aparte del que use una organización real: quien revisa puede crear y cambiar registros.
 
 **Notas para la revisión**
 
