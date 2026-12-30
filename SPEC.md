@@ -223,6 +223,8 @@ Cola, seguimiento, contadores y tablero salen del estudio ya ajustado. Un reenv�
 - `{ llave, estado: 'conflicto', conflictoId }`: también lo quita; decide coordinación. Un reenvío trae el mismo `conflictoId`.
 - `{ llave, estado: 'rechazado', motivo, reintentable }`: se queda en la cola. Si no es reintentable, alguien tiene que corregirlo. Motivos: `campo-desconocido:<campo>`, `dato-invalido:<ruta>`, `paciente-pendiente` (su alta no ha llegado), `otra-comunidad` (la paciente es de una comunidad que la cuenta no tiene asignada; no reintentable: se reintenta a mano cuando se la asignen, o se descarta) y `error-interno`. El motivo nunca trae el valor. `llave` es `null` si el evento no la traía.
 
+Compromiso aceptado: en el resto de la API un id de otra comunidad contesta igual que uno que no existe; aquí no. `paciente-pendiente` (no existe, reintentable) y `otra-comunidad` (existe y es ajena, no reintentable) se distinguen porque, si fueran iguales, el teléfono reenviaría el registro ajeno para siempre. La respuesta solo dice ese hecho: no trae la comunidad ni datos de la paciente. Los ids son UUID al azar, así que no se pueden recorrer. Detalle en `docs/despliegue.md`, «Comunidades de cada cuenta».
+
 Todos menos el rechazado llevan `redirigidoA` si la ficha se había unido a otra. Un campo que el servidor no conoce se rechaza; sin `protocolo` se descarta. Otro número de protocolo responde 426 `{ error, minimo, maximo }` sin guardar nada. Si Valkey no responde, 500 y se reenvía el lote.
 
 ### Unir dos fichas
