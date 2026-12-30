@@ -324,7 +324,7 @@
     if (DEMO) { location.href = '/panel/'; return; }
     const res = await llamar('/api/sesion', 'DELETE').catch(() => null);
     if (!res?.ok && res?.status !== 401) { avisar('La sesión sigue abierta en este equipo.', { tipo: 'error', detalle: 'No se pudo cerrar en el servidor. Intenta otra vez antes de irte.' }); return; }
-    usuario = null; borradores.clear(); rutaVista = null;
+    usuario = null; borradores.clear(); enviando.clear(); formularios.clear(); rutaVista = null;
     ir('');
   }
 
@@ -357,7 +357,7 @@
       function terminar(ok) {
         if (hecho) return; hecho = true;
         dlg.close(); dlg.remove(); reentrada = null; listo(ok);
-        if (!ok) { usuario = null; borradores.clear(); rutaVista = null; ir(''); }
+        if (!ok) { usuario = null; borradores.clear(); enviando.clear(); formularios.clear(); rutaVista = null; ir(''); }
       }
       dlg.addEventListener('cancel', (ev) => { ev.preventDefault(); terminar(false); });
       document.body.append(dlg);
@@ -653,6 +653,9 @@
   // Lo capturado y todavía sin guardar, por muestra (id del estudio → { clasificacion, nota }). Vive en memoria:
   // tocar otra muestra no lo borra, y antes de recargar o cerrar la pestaña el navegador pregunta.
   const borradores = new Map();
+  // Muestras con un guardado en camino (id del estudio): mientras esté aquí no sale otro POST, aunque la vista
+  // se vuelva a pintar. Y el formulario que hoy está en pantalla para cada muestra, para avisarle si el guardado falló.
+  const enviando = new Set(), formularios = new Map();
   window.addEventListener('beforeunload', (ev) => {
     if (!borradores.size) return;
     ev.preventDefault();
@@ -725,9 +728,9 @@
       }
     }
 
-    // Muestras con un guardado en camino (no se manda otro) y muestras que ya salen de la lista
+    // Muestras que ya salen de la lista
     // (guardadas, interpretadas por otra sesión o de una ficha que cambió): de esas no se vuelve a recordar nada.
-    const enviando = new Set(), cerradas = new Set();
+    const cerradas = new Set();
     const cerrar = (id) => { cerradas.add(id); borradores.delete(id); marcarBorrador(id); };
 
     // Marca en la lista las muestras con captura a medias.
@@ -784,6 +787,7 @@
           boton.disabled = true;
           boton.setAttribute('aria-busy', 'true'); boton.textContent = 'Guardando…';
           errorEl.hidden = true;
+          const folio = m.paciente.folio;
           const anormal = clasificacion !== 'Negativa';
           const cuerpo = { pacienteId: m.paciente.id, resultado: anormal ? 'anormal' : 'normal', clasificacion };
           if (nota.value.trim()) cuerpo.nota = nota.value.trim();
@@ -809,6 +813,8 @@
             } else if (anormal) avisar(`${m.paciente.folio} guardada como anormal (${elegido}).`, { tipo: 'anormal', detalle: 'Entró a seguimiento: coordinación la ve para avisarle.' });
             else avisar(`${m.paciente.folio} guardada como normal.`, { tipo: 'normal' });
             enviando.delete(id);
+            // La vista se volvió a pintar mientras se guardaba: la que está en pantalla se pone al día.
+            if (!ul.isConnected) { borradores.delete(id); if (rutaActual().ruta === 'patologia') mostrar(); return; }
             const i = muestras.indexOf(m);
             if (i < 0) return; // ya no está en la lista: no se saca otra en su lugar
             muestras.splice(i, 1);
@@ -822,16 +828,14 @@
             if (siguiente) detalle.querySelector('input[name="bethesda"]')?.focus({ preventScroll: true });
             return;
           }
-          guardando = false; enviando.delete(id);
-          const teniaFoco = document.activeElement === boton || document.activeElement === document.body;
-          boton.removeAttribute('aria-busy'); boton.textContent = 'Guardar interpretación';
-          pintarResultado();
-          // Al deshabilitarse el botón perdió el foco: se le regresa para poder reintentar con el teclado.
-          if (teniaFoco && form.isConnected) boton.focus({ preventScroll: true });
-          // Si la muestra se volvió a abrir mientras se guardaba, su formulario nuevo también se libera.
-          if (elegida === m && !form.isConnected) pintarFormulario(m);
-          errorEl.textContent = `No se guardó (${porque(r)}). ${r.datos?.error ? (typeof r.datos.error === 'string' ? r.datos.error : 'Revisa los datos.') : 'Intenta otra vez.'}`;
-          errorEl.hidden = false;
+          enviando.delete(id);
+          const motivo = `No se guardó (${porque(r)}). ${r.datos?.error ? (typeof r.datos.error === 'string' ? r.datos.error : 'Revisa los datos.') : 'Intenta otra vez.'}`;
+          falla(motivo); // este formulario, por si sigue o vuelve a la pantalla
+          // El error se dice donde se vea: en el formulario de esa muestra que hoy está en pantalla (este u otro
+          // que se pintó después) o, si está abierta otra muestra, en un aviso con el folio.
+          const actual = formularios.get(id);
+          if (actual && actual.falla !== falla && actual.form.isConnected) actual.falla(motivo);
+          else if (!form.isConnected) avisar(`${folio} no se guardó.`, { tipo: 'pendiente', detalle: `${motivo} Lo capturado sigue en la muestra: ábrela para reintentar.`, largo: true });
         },
       },
         h('fieldset', { class: 'bethesda', 'aria-describedby': 'resultado' },
@@ -845,6 +849,18 @@
           h('span', { class: 'firma', style: 'margin-left:auto' }, `Firma: ${usuario.nombre}${usuario.cedula ? ` · Cédula ${usuario.cedula}` : ''}`)),
         errorEl,
       );
+
+      // El guardado falló: se suelta el botón, se dice por qué y el foco vuelve al botón para reintentar con teclado.
+      function falla(motivo) {
+        guardando = false;
+        const teniaFoco = document.activeElement === boton || document.activeElement === document.body;
+        boton.removeAttribute('aria-busy'); boton.textContent = 'Guardar interpretación';
+        pintarResultado();
+        errorEl.textContent = motivo;
+        errorEl.hidden = false;
+        if (teniaFoco && form.isConnected) boton.focus({ preventScroll: true });
+      }
+      formularios.set(id, { form, falla });
 
       const p = m.paciente;
       detalle.replaceChildren(
