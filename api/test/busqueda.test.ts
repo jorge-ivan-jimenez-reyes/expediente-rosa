@@ -58,7 +58,8 @@ describe.skipIf(!disponible)('buscar con valkey-search (KNN)', async () => {
     // Diez de otra comunidad que se llaman justo como se busca, y la propia, escrita un poco distinto: queda más lejos que todas.
     const propia = alta({ ...misma, apellidoMaterno: 'Luna', comunidad: 'Tecolutla' });
     const eventos = [...Array.from({ length: 10 }, () => alta({ ...misma, comunidad: 'Zozocolco' })), propia];
-    await app.request('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dispositivo: 't', eventos }) });
+    const sembrado = await app.request('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dispositivo: 't', eventos }) });
+    expect(sembrado.status).toBe(200);
     const login = `enf-${randomUUID().slice(0, 8)}`;
     await crearUsuario(valkey, { login, rol: 'enfermeria', nombre: 'Prueba enfermería', contrasena: 'contrasena-de-prueba' });
     expect(await asignarComunidades(valkey, login, ['Tecolutla'])).toBe(true);
@@ -66,13 +67,21 @@ describe.skipIf(!disponible)('buscar con valkey-search (KNN)', async () => {
     if (!sesion.ok) throw new Error('no se pudo entrar');
     const ruta = `/api/buscar?nombre=Elvira&apellidoPaterno=Montes&apellidoMaterno=Lara&k=${k}`;
     const buscar = async (quien: 'coordinacion' | 'enfermeria') => (await (quien === 'coordinacion' ? app.request(ruta) : raiz.request(ruta, { headers: { authorization: `Bearer ${sesion.token}` } })).json()) as any;
-    await vi.waitFor(async () => expect((await buscar('coordinacion')).motor).toBe('valkey-search'), { timeout: 10_000, interval: 100 });
+    // Cada espera dice qué paso no llegó. La prueba dura más que sus esperas: con el tope de 5 s de vitest
+    // se cortaba antes de que la espera dijera qué había fallado.
+    const espera = { timeout: 10_000, interval: 100 };
     // Para que valga: sin límite, las k que salen son de la otra comunidad.
-    expect((await buscar('coordinacion')).resultados.map((x: any) => x.paciente.comunidad)).toEqual(['Zozocolco', 'Zozocolco']);
-    const r = await buscar('enfermeria');
-    expect(r.motor).toBe('valkey-search');
-    expect(r.resultados.map((x: any) => x.paciente.id)).toEqual([propia.paciente.id]);
-  });
+    await vi.waitFor(async () => {
+      const r = await buscar('coordinacion');
+      expect(r.motor).toBe('valkey-search');
+      expect(r.resultados.map((x: any) => x.paciente.comunidad)).toEqual(['Zozocolco', 'Zozocolco']);
+    }, espera);
+    await vi.waitFor(async () => {
+      const r = await buscar('enfermeria');
+      expect(r.motor).toBe('valkey-search');
+      expect(r.resultados.map((x: any) => x.paciente.id)).toEqual([propia.paciente.id]);
+    }, espera);
+  }, 30_000);
 
   it('si el índice se pierde o se rehace con la API viva, la sigue encontrando', async () => {
     const p = alta({ nombre: 'Eulalia', apellidoPaterno: 'Zepeda', apellidoMaterno: 'Cano', edad: 52, comunidad: 'Naupan' });
