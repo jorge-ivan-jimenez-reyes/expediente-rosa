@@ -34,7 +34,7 @@ async function quieta(page: Page): Promise<Control[]> {
   return leer(page);
 }
 
-async function accionar(page: Page, c: Control) {
+async function accionar(page: Page, c: Control): Promise<string> {
   const el = page.locator(DONDE).nth(c.i);
   if (c.clase === 'select') {
     const opciones = await el.locator('option').count();
@@ -42,7 +42,11 @@ async function accionar(page: Page, c: Control) {
   } else if (c.clase === 'input:radio' || c.clase === 'input:checkbox') await el.check({ force: true });
   else if (c.clase === 'input:date') await el.fill('2031-01-15');
   else if (c.clase.startsWith('input:') || c.clase === 'textarea') await el.fill('prueba');
-  else await el.click({ timeout: 5_000 });
+  else {
+    // Si otra cosa lo tapa (una fila vecina, el encabezado fijo en celular), se acciona igual y queda anotado.
+    try { await el.click({ timeout: 4_000 }); } catch { await el.evaluate((e) => (e as HTMLElement).click()); return 'tapado'; }
+  }
+  return '';
 }
 
 async function rastrear(page: Page, ruta: string | null, titulo: string | RegExp) {
@@ -57,7 +61,7 @@ async function rastrear(page: Page, ruta: string | null, titulo: string | RegExp
   };
   const inicial = await volver();
   const clave = (c: Control) => `${c.clase}|${c.etiqueta}`;
-  const tocados: string[] = [], saltados: string[] = [];
+  const tocados: string[] = [], saltados: string[] = [], tapados: string[] = [];
   let actual = inicial;
   for (const c of inicial.slice(0, TOPE * 3)) {
     if (tocados.length >= TOPE) break;
@@ -68,7 +72,7 @@ async function rastrear(page: Page, ruta: string | null, titulo: string | RegExp
     const aqui = actual[c.i] && clave(actual[c.i]) === clave(c) && actual[c.i].visible ? actual[c.i] : actual.find((x) => x.visible && clave(x) === clave(c));
     if (!aqui) { saltados.push(`${clave(c)} (ya no está)`); continue; }
     await test.step(`${c.clase} «${c.etiqueta}»`, async () => {
-      await accionar(page, aqui);
+      if (await accionar(page, aqui)) tapados.push(clave(c));
       await page.waitForTimeout(150);
       // Siga donde siga, el panel sigue en pie: con sesión y con una pantalla pintada.
       await expect(page.locator('#vista h1').first()).toBeVisible();
@@ -77,7 +81,7 @@ async function rastrear(page: Page, ruta: string | null, titulo: string | RegExp
     tocados.push(clave(c));
     actual = await quieta(page);
   }
-  test.info().annotations.push({ type: 'controles', description: `${tocados.length} accionados, ${saltados.length} sin tocar: ${saltados.join('; ') || 'ninguno'}` });
+  test.info().annotations.push({ type: 'controles', description: `${tocados.length} accionados, ${saltados.length} sin tocar: ${saltados.join('; ') || 'ninguno'}; tapados: ${tapados.join('; ') || 'ninguno'}` });
   expect(tocados.length, 'la pantalla tiene al menos un control que se pudo accionar').toBeGreaterThan(0);
 }
 

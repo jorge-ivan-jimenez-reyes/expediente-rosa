@@ -6,6 +6,7 @@
 #   scripts/e2e-local.sh                       # todo
 #   scripts/e2e-local.sh --project=celular     # lo que siga se le pasa a Playwright
 #
+# ORGANIZACION   la organización de la demo, la misma de scripts/demo-reset.sh; es obligatoria
 # VALKEY_URL     base a usar; por omisión redis://localhost:6379/0
 # E2E_BORRAR=1   borra esa base antes de sembrar. Sin esto, si la base ya tiene datos el script se detiene.
 # E2E_PUERTO     puerto de la API de pruebas; por omisión 8787
@@ -14,6 +15,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 RAIZ=$PWD
 
+: "${ORGANIZACION:?Falta ORGANIZACION: la de la demo, la misma que usa scripts/demo-reset.sh}"
+export ORGANIZACION
 export VALKEY_URL="${VALKEY_URL:-redis://localhost:6379/0}"
 PUERTO="${E2E_PUERTO:-8787}"
 BASE="http://localhost:$PUERTO"
@@ -46,7 +49,7 @@ else
 fi
 
 # La organización de la demo, sin modelo: el asistente contesta con las cifras de la base.
-ORGANIZACION=eira PORT="$PUERTO" ASISTENTE_MODELO=0 "${API[@]}" >"$REGISTRO" 2>&1 &
+PORT="$PUERTO" ASISTENTE_MODELO=0 "${API[@]}" >"$REGISTRO" 2>&1 &
 API_PID=$!
 # Al salir se detiene solo el proceso que este script inició.
 trap 'kill "$API_PID" 2>/dev/null || true; wait "$API_PID" 2>/dev/null || true' EXIT

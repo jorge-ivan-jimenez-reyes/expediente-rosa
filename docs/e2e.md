@@ -23,6 +23,7 @@ Hace falta un Valkey arriba y vacío. El script borra la base solo si se le pide
 docker run -d --rm -p 127.0.0.1:6379:6379 valkey/valkey-bundle:8 valkey-server --save ''
 (cd api && pnpm install)
 (cd e2e && pnpm install && pnpm exec playwright install chromium)
+export ORGANIZACION=eira                              # la de la demo; las pruebas usan sus comunidades
 scripts/e2e-local.sh                                  # todo
 scripts/e2e-local.sh --project=celular                # un tamaño
 scripts/e2e-local.sh pruebas/patologia.spec.ts --headed   # un archivo, viendo el navegador

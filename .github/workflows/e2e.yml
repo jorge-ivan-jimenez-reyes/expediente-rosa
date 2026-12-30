@@ -30,6 +30,7 @@ jobs:
           --health-retries 20
     env:
       VALKEY_URL: redis://localhost:6379/0
+      ORGANIZACION: eira # las pruebas usan las comunidades de la demo
     steps:
       - uses: actions/checkout@v7
         with:

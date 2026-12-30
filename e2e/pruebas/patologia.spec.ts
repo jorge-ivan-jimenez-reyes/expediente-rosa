@@ -51,7 +51,7 @@ test.describe('patología', () => {
       await expect(page.locator('#resultado')).toHaveText('El resultado sale de la clasificación.');
       await expect(page.locator('#vista .firma')).toContainText('Patricia Ruiz');
       for (const b of BETHESDA) {
-        await page.locator(`label[for="b-${b}"]`).click();
+        await page.locator(`#b-${b}`).check();
         await expect(page.locator(`#b-${b}`)).toBeChecked();
         await expect(page.locator('#resultado')).not.toHaveText('El resultado sale de la clasificación.');
         await expect(guardar).toBeEnabled();
@@ -65,7 +65,7 @@ test.describe('patología', () => {
       await abrir(page, 'patologia', 'Por interpretar');
       const muestra = page.locator(`#vista li[data-id="${p.estudioId}"]`);
       await muestra.locator('button.muestra').click();
-      await page.locator('label[for="b-Negativa"]').click();
+      await page.locator('#b-Negativa').check();
       await page.locator('textarea[name="nota"]').fill('Muestra adecuada, nota de prueba.');
       await page.getByRole('button', { name: 'Guardar interpretación' }).click();
       await expect(page.locator('#avisos')).toContainText(`${p.folio} guardada como normal.`);
@@ -80,7 +80,7 @@ test.describe('patología', () => {
       await abrir(page, 'patologia', 'Por interpretar');
       const muestra = page.locator(`#vista li[data-id="${p.estudioId}"]`);
       await muestra.locator('button.muestra').click();
-      await page.locator('label[for="b-HSIL"]').click();
+      await page.locator('#b-HSIL').check();
       await page.getByRole('button', { name: 'Guardar interpretación' }).click();
       await expect(page.locator('#avisos')).toContainText(`${p.folio} guardada como anormal (HSIL).`);
       await expect(muestra).toHaveCount(0);

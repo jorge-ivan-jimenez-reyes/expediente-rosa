@@ -19,7 +19,9 @@ test.describe('enfermería', () => {
   test('en la API lee lo de la brigada y no lo de coordinación ni lo de patología', async ({ api }) => {
     const suya = api('enfermera');
     expect((await suya.get('/sesion')).datos).toMatchObject({ login: 'enfermera' });
-    expect((await suya.get('/pacientes')).status).toBe(200);
+    // La lista se baja por comunidad; sin decir cuál, la API pide elegir una.
+    expect((await suya.get('/pacientes')).status).toBe(400);
+    expect((await suya.get(`/pacientes?comunidad=${encodeURIComponent('San Martín Peras')}`)).status).toBe(200);
     expect((await suya.get(`/pacientes/${EULALIA}`)).datos).toMatchObject({ folio: 'JUX-007' });
     expect((await suya.get('/seguimiento')).status).toBe(200);
     expect((await suya.get('/jornadas')).status).toBe(200);
