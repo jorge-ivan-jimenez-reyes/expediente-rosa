@@ -29,10 +29,6 @@ import { guardarVector, camposVector, hayModuloSearch, crearIndice, indiceListo,
 import { armar, revisar, usarModelo, type Fuente, type BitacoraA } from './asistente';
 import { alConfirmarPrincipal, esTrabajador, procesosDe, repartir } from './procesos';
 import { bitacoraDe, historiaArchivada, indexarBitacora, renglonesDe } from './archivado';
-import { revisarAlcance } from './alcance';
-import { RECHAZO_AJENO, revisarAlcance, type Alcance } from './alcance';
-import { RECHAZO_AJENO, conOtroId, revisarAlcance, type Alcance } from './alcance';
-import { entrar, salir, cuentaDeToken, leerCuenta, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
 import { RECHAZO_AJENO, conOtroId, entraA, revisarAlcance, sinLimite, type Alcance } from './alcance';
 import { entrar, salir, cuentaDeToken, leerCuenta, listarCuentas, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
 
