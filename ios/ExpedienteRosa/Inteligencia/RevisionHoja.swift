@@ -116,8 +116,14 @@ enum RevisionHoja {
     /// Una fecha de nacimiento de la que Vision no estaba seguro, o escrita con el día o el mes de un solo dígito
     /// (pudo faltarle uno), no pasa al formulario: se escribe a mano.
     static func sinDudas(_ p: NuevaPaciente, dudosos: [String], texto: String = "") -> NuevaPaciente {
-        let cortas = texto.split(whereSeparator: \.isNewline).map(String.init).filter { fechaCorta(en: $0) }
-        guard let n = p.nacimiento, fechas(en: dudosos + cortas).contains(n) else { return p }
+        // Se mira lo que dice el renglón de nacimiento (o el que le sigue), no el valor: de «13/7/1968» puede haber
+        // salido un 3 de julio.
+        let lineas = texto.split(whereSeparator: \.isNewline).map { TextoClinico.plegar(String($0)) }
+        let corta = lineas.indices.contains { i in
+            let deNacer = lineas[i].contains(#/\bnac/#) || (i > 0 && lineas[i - 1].contains(#/\bnac/#) && TextoClinico.tipos(en: lineas[i]).isEmpty)
+            return deNacer && fechaCorta(en: lineas[i])
+        }
+        guard let n = p.nacimiento, corta || fechas(en: dudosos).contains(n) else { return p }
         var p = p
         p.nacimiento = nil
         return p

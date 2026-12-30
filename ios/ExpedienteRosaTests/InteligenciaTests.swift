@@ -94,9 +94,25 @@ final class InteligenciaTests: XCTestCase {
         XCTAssertEqual(RevisionHoja.sinDudas(p, dudosos: [], texto: "F. nac.: 03/07/1968\n5/8/2023 Ultrasonido"), p, "la fecha corta es de otro renglón")
     }
 
-    func testUnNacimientoEscritoCortoNoPasaAunqueVisionEsteSeguro() async {
-        let hoja = await Inteligencia.interpretarHoja(texto: "Nombre: Ana Ruiz Pérez\nFecha de nacimiento: 3/7/1968\nComunidad: Prueba", conModelo: false)
-        XCTAssertNil(hoja.paciente?.nacimiento)
+    func testUnNacimientoEscritoCortoNoPasaAunqueVisionEsteSeguro() {
+        func generada(_ nacimiento: String) -> PacienteGenerada {
+            PacienteGenerada(nombreTalCual: "Ana Ruiz Pérez", nombre: "Ana", apellidoPaterno: "Ruiz", apellidoMaterno: "Pérez",
+                             nacimiento: nacimiento, edad: nil, comunidad: "Prueba", municipio: nil)
+        }
+        let texto = "Nombre: Ana Ruiz Pérez\nFecha de nacimiento: 3/7/1968\nComunidad: Prueba"
+        let p = RevisionHoja.paciente(generada("3/7/1968"), texto: texto)
+        XCTAssertEqual(p.nacimiento, "1968-07-03", "sin la revisión de dudas, la fecha corta llega")
+        XCTAssertNil(RevisionHoja.sinDudas(p, dudosos: [], texto: texto).nacimiento)
+
+        // De un «13/7» sale un 3 de julio: el valor ya no es el de la hoja, pero el renglón sigue teniendo una fecha corta.
+        let trece = "Nombre: Ana Ruiz Pérez\nNació el 13/7/1968\nComunidad: Prueba"
+        let q = RevisionHoja.paciente(generada("1968-07-03"), texto: trece)
+        XCTAssertEqual(q.nacimiento, "1968-07-03")
+        XCTAssertNil(RevisionHoja.sinDudas(q, dudosos: [], texto: trece).nacimiento)
+
+        let completa = "Nombre: Ana Ruiz Pérez\nFecha de nacimiento: 03/07/1968\nComunidad: Prueba"
+        let r = RevisionHoja.paciente(generada("03/07/1968"), texto: completa)
+        XCTAssertEqual(RevisionHoja.sinDudas(r, dudosos: [], texto: completa).nacimiento, "1968-07-03", "una fecha completa sí pasa")
     }
 
     func testLaComunidadEscritaSinConfirmarSeAvisa() {

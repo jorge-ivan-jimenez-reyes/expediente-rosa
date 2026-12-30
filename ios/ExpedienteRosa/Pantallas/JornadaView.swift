@@ -181,7 +181,8 @@ struct JornadaView: View {
         HStack(alignment: .bottom, spacing: Tema.Espacio.m) {
             CampoTexto(titulo: "Comunidad", texto: $borradorComunidad)
                 .submitLabel(.done)
-                .onSubmit { confirmarComunidad() }
+                // Aceptar con el campo vacío no quita la comunidad: eso se hace con el botón, que dice «Quitar».
+                .onSubmit { if !borradorComunidad.limpio.isEmpty { confirmarComunidad() } }
                 .onAppear { borradorComunidad = comunidad }
                 // Elegir una jornada programada también la cambia.
                 .onChange(of: comunidad) { _, nueva in borradorComunidad = nueva }
