@@ -1662,17 +1662,17 @@ app.get('/seguimiento', solo(...BRIGADA), lee(), sinUnionEnMedio(async (c) => {
   // De quién es lo dice la ficha donde está el estudio. Lo anotado en `info` solo vale si el estudio ya no aparece.
   const pacientes: (TPaciente | null)[] = [];
   for (const lote of enLotes(infos.map((x, i) => K.paciente(estudios[i]?.pacienteId ?? x.pacienteId ?? '')))) pacientes.push(...(await leerHashes(lote)).map(abrirPaciente));
-  const out = [], leidas: string[] = [];
+  const out: unknown[] = [], ilegibles: unknown[] = [], leidas: string[] = [];
   for (const [i, [estudioId, puntaje]] of chunk2(filas).entries()) {
     const info = infos[i], estudio = estudios[i]?.e, p = pacientes[i];
     if (!p) continue;
     // Un plazo ilegible (dato viejo) no tumba la lista ni saca a la paciente de ella: un anormal no desaparece.
-    // Se muestra como vencido y marcado para que alguien lo revise.
+    // Se muestra como vencido, marcado para que alguien lo revise y al principio: los clientes no reordenan la lista.
     const ilegible = !Number.isFinite(Number(puntaje)), limite = ilegible ? ahora : Number(puntaje);
     if (ilegible) console.warn('seguimiento: un estudio tiene un plazo ilegible; se muestra como vencido');
     if (comunidad && claveComunidad(p.comunidad) !== claveComunidad(comunidad)) continue;
     leidas.push(p.id);
-    out.push(ver(c, 'seguimiento', {
+    (ilegible ? ilegibles : out).push(ver(c, 'seguimiento', {
       estudioId, tipo: info.tipo ?? estudio?.tipo, fecha: info.fecha ?? estudio?.fecha, motivo: info.motivo ?? (estudio && decidirSeguimiento(estudio)?.motivo) ?? 'resultado anormal',
       fechaLimite: new Date(limite).toISOString(), resultado: estudio?.resultado, interpretadoEn: estudio?.interpretadoEn,
       vencido: ilegible || limite < ahora,
@@ -1683,7 +1683,7 @@ app.get('/seguimiento', solo(...BRIGADA), lee(), sinUnionEnMedio(async (c) => {
     }));
   }
   leyo(c, leidas, filtro);
-  return c.json(out);
+  return c.json([...ilegibles, ...out]);
 }));
 
 /** Los demás conflictos no se abren: una firma pesa hasta 240 KB. */
@@ -1752,7 +1752,10 @@ app.post('/seguimiento/:estudioId/atendido', solo('medico', 'coordinacion'), asy
     const limite = await valkey.zscore(K.seguimiento, id);
     if (limite == null) return { estado: 'no-esta' as const };
     const anotada = await valkey.hget(K.segEstudio(id), 'pacienteId') ?? '', u = await ubicarEstudio(id), pacienteId = u?.pacienteId || anotada; // como en la lista
-    if (visto.pacienteId !== pacienteId || Date.parse(visto.fechaLimite) !== Number(limite) || visto.resultado !== u?.e.resultado || visto.interpretadoEn !== u?.e.interpretadoEn) return CAMBIO;
+    // Con un plazo ilegible la lista mandó la hora de ese momento: no hay fecha que comparar, y el script sí compara el puntaje.
+    // Si el estudio ya no aparece, la lista no traía resultado y el esquema pone «pendiente»: tampoco se compara.
+    const legible = Number.isFinite(Number(limite));
+    if (visto.pacienteId !== pacienteId || (legible && Date.parse(visto.fechaLimite) !== Number(limite)) || (u && visto.resultado !== u.e.resultado) || visto.interpretadoEn !== u?.e.interpretadoEn) return CAMBIO;
     return { estado: (await valkey.eval(SCRIPT_ATENDER, 3, K.seguimiento, K.segEstudio(id), K.estudios(u?.pacienteId ?? ''), id, limite, anotada, u?.crudo ?? '', ...aplanar([
       ['zrem', K.seguimiento, id], ['del', K.segEstudio(id)],
       comandoBitacora({ tipo: 'seguimiento-atendido', pacienteId, estudioId: id, ...firma(c) }),

@@ -582,8 +582,13 @@ describe('validación de lo que entra', () => {
     try {
       const r = await app.request('/api/seguimiento');
       expect(r.status).toBe(200);
-      expect((await r.json() as any[]).find((f) => f.estudioId === id)).toMatchObject({ vencido: true, revisar: 'plazo-ilegible', paciente: { id: senora.id } });
+      const lista = await r.json() as any[], fila = lista.find((f) => f.estudioId === id);
+      expect(fila).toMatchObject({ vencido: true, revisar: 'plazo-ilegible', paciente: { id: senora.id } });
+      expect(lista[0].estudioId, 'va al principio: el teléfono no reordena').toBe(id);
       expect(aviso).toHaveBeenCalled();
+      // Y se puede cerrar: sin esto se quedaría en la lista para siempre.
+      expect((await post(`/api/seguimiento/${id}/atendido`, { pacienteId: senora.id, fechaLimite: fila.fechaLimite })).status).toBe(200);
+      expect((await (await app.request('/api/seguimiento')).json() as any[]).some((f) => f.estudioId === id)).toBe(false);
     } finally { await valkey.multi().zrem('seguimiento', id).del(`seguimiento:estudio:${id}`).exec(); aviso.mockRestore(); }
   });
 
