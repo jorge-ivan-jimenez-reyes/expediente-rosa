@@ -96,24 +96,14 @@ archivar() {
   local s3=${BITACORA_ARCHIVO_S3:-}
   bitacora() { (cd "$REPO/api" && node dist/bitacora.js "$@" </dev/null); }
   case "${1:-}" in pendientes|apartar) bitacora "$@"; return ;; esac
-  # Sin días no se archiva nada, y sin S3 no hay nada que subir: lo decide el comando.
-  if [[ -z "${BITACORA_ARCHIVAR_DIAS:-}" || -z "$s3" ]]; then bitacora archivar "$@"; return; fi
-  # Con BITACORA_ARCHIVO_S3: nada se borra de Valkey sin haber subido antes. Si no sube, termina en error y no borra.
-  command -v aws >/dev/null || falla "BITACORA_ARCHIVO_S3 está puesta pero falta aws en esta máquina: no se archivó ni se borró nada"
-  subir() {
-    local lista a f
-    lista=$(bitacora pendientes) || falla "no se pudo saber qué archivos faltan de subir: no se borró nada de Valkey"
-    while read -r a; do
-      [[ -n "$a" ]] || continue
-      for f in "$a" "$a.sha256" "$a.json"; do
-        aws s3 cp --only-show-errors "$f" "${s3%/}/" || falla "$f no subió a $s3: no se borró nada de Valkey"
-      done
-    done <<<"$lista"
-  }
-  # Primero lo que una corrida anterior dejó a medias; luego lo nuevo.
-  subir; bitacora borrar
-  bitacora archivar --sin-borrar "$@"
-  subir; bitacora borrar
+  # Sin días no se archiva nada: lo dice el comando.
+  if [[ -z "${BITACORA_ARCHIVAR_DIAS:-}" ]]; then bitacora archivar "$@"; return; fi
+  [[ -z "$s3" ]] || command -v aws >/dev/null || falla "BITACORA_ARCHIVO_S3 está puesta pero falta aws en esta máquina: no se archivó ni se borró nada"
+  # Una corrida a la vez, y nada se borra de Valkey sin haber subido antes: solo lo que esta corrida subió y confirmó.
+  mkdir -p "$BITACORA_ARCHIVO_DIR"
+  BITACORA_EN_DISCO=$BITACORA_ARCHIVO_DIR; BITACORA_S3=$s3
+  source "$REPO/scripts/bitacora-corrida.sh"
+  bitacora_corrida "$@"
 }
 
 demo() {

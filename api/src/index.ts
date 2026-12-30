@@ -28,7 +28,7 @@ import { cifradosEn, cifrar, descifrar, seAbre, sePuedeDescifrar, cifradoActivo,
 import { guardarVector, camposVector, hayModuloSearch, crearIndice, indiceListo, knn, llaveVector } from './busqueda';
 import { armar, revisar, usarModelo, type Fuente, type BitacoraA } from './asistente';
 import { alConfirmarPrincipal, esTrabajador, procesosDe, repartir } from './procesos';
-import { bitacoraDe, indexarBitacora, renglonesDe } from './archivado';
+import { bitacoraDe, historiaArchivada, indexarBitacora, renglonesDe } from './archivado';
 import { entrar, salir, cuentaDeToken, leerCuenta, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
 
 // Antes de abrir la conexión: con una configuración insegura el proceso no llega a escuchar.
@@ -1871,6 +1871,18 @@ const anotarEstudios = (id: string, comandos: (e: TEstudioGuardado, pacienteId: 
   const viva = (await fichaViva(id)).id; // después de leer: así no se escapa lo que se movió antes
   return { estado: viva === id || await anotar(viva) ? 'listo' : 'releer' };
 });
+/**
+ * Una preparación que no es de las demás: si falla se anota, las siguientes corren igual y esta se reintenta
+ * sola. Solo para las que tienen camino de respaldo mientras no terminan (los índices de seguimiento y el de
+ * la bitácora se contestan recorriendo todo).
+ */
+export async function aparte(que: string, hacer: () => Promise<unknown>, reintentoMs = 30_000): Promise<boolean> {
+  try { await hacer(); return true; } catch (e) {
+    console.error(`[preparar] ${que}: falló y lo demás sigue; se reintenta en ${reintentoMs / 1000} s:`, (e as Error).message);
+    if (reintentoMs > 0) setTimeout(() => { void aparte(que, hacer, reintentoMs); }, reintentoMs).unref();
+    return false;
+  }
+}
 export async function preparar() {
   await comprobarLlave();
   // Brigada: estudios cargados antes de tener etapa → mapa estudio→paciente y cola del patólogo.
@@ -1906,11 +1918,12 @@ export async function preparar() {
   await leerEpoca();
   await rellenarDecisiones();
   await unaVez('edad-v1', migrarEdad);
-  await reconstruirIndices();
+  await aparte('índices de seguimiento (mientras, se recorre a todas)', reconstruirIndices);
   // Las sumas del resumen son un atajo: si no se pueden rehacer, la API arranca igual y el resumen recorre a todas.
   await reconstruirResumen().catch((e) => console.error('[resumen] no se pudieron rehacer las sumas; el resumen se contesta con el cálculo completo:', (e as Error).message));
-  await indexarBitacora(valkey);
-  indiceDeBitacora.alDia = true;
+  await aparte('índice de la bitácora (mientras, la bitácora de una paciente se contesta recorriéndola)', async () => {
+    try { await indexarBitacora(valkey); indiceDeBitacora.alDia = true; } catch (e) { indiceDeBitacora.alDia = false; throw e; }
+  });
   const m = await obtenerMotor();
   // Altas guardadas justo antes de una caída, sin su búsqueda de duplicados.
   for (const id of await valkey.smembers(K.porBuscar)) await completarDuplicados(id);
@@ -2012,6 +2025,10 @@ app.get('/bitacora', solo(...COORD), lee(), async (c) => {
   if (!q.success) return c.json({ error: q.error.issues }, 400);
   const { limite, pacienteId } = q.data;
   const out: Record<string, unknown>[] = [];
+  // La respuesta es una lista y así la leen el panel y la app: el aviso de que hay historia fuera de
+  // Valkey (archivada y borrada, ver archivado.ts) va en encabezados, no dentro de la lista.
+  const archivada = await historiaArchivada(valkey);
+  if (archivada) { c.header('X-Bitacora-Archivada-Hasta', archivada.hasta); c.header('X-Bitacora-Archivados', String(archivada.renglones)); }
   /** false cuando ya hay `limite`. */
   const anotar = async (filas: [string, string[]][]) => {
     for (const [sid, plano] of filas) {

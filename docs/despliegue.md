@@ -405,16 +405,24 @@ El orden es siempre el mismo, y cada paso se puede cortar sin perder nada:
 
 Si se corta a la mitad, la siguiente corrida termina de borrar lo que ya estaba archivado antes de empezar otro archivo. Los archivos no se borran nunca solos y no hay límite de cuántos se conservan: son la única copia de esos renglones. **Guarda una copia fuera del servidor** (para eso es `BITACORA_ARCHIVO_S3`, en un bucket sin ciclo de vida que los borre) y programa el comando después del respaldo de la noche.
 
-**Una corrida a la vez.** Mientras una corrida archiva o borra tiene un candado en Valkey (`candado:bitacora-archivado`); otra que llegue al mismo tiempo se niega con un error y no hace nada. Si una corrida muere, su candado vence solo en un minuto. Aun sin candado, dos corridas no se pisan: cada una tiene su archivo, y un bloque solo se borra si en ese instante es idéntico a lo archivado.
+**Una corrida a la vez.** El script entero toma un candado en la carpeta de los archivos (`.candado-corrida`, hecho con `mkdir`); otra corrida que llegue mientras tanto termina con error sin hacer nada, y si la dueña del candado murió, la siguiente lo toma. Además, mientras se archiva o se borra hay un candado en Valkey (`candado:bitacora-archivado`) que vence solo en un minuto si la corrida muere. Aun sin candados, dos corridas no se pisan: cada una tiene su archivo, un bloque solo se borra si en ese instante es idéntico a lo archivado, y **el borrado recibe por nombre los archivos que esa misma corrida subió y confirmó**: lo que otra corrida haya archivado entre tanto no está en esa lista y no se toca. Un archivo a medias (`.parcial`) que dejó una corrida muerta se limpia en la corrida siguiente.
 
-**Freno contra un reloj adelantado.** El último renglón escrito sirve de segundo reloj. Si la fecha de corte queda después de ese renglón, la corrida se llevaría la bitácora entera, hasta lo de hoy: eso pasa con el reloj de la máquina adelantado, y también si de verdad nadie escribió nada en `BITACORA_ARCHIVAR_DIAS` días. En los dos casos el comando se niega y no archiva ni borra. Revisa la fecha con `date`; si es correcta y quieres archivar todo, pídelo a propósito:
+**Con qué reloj se corta.** Con el de Valkey (su comando `TIME`), que es el que puso los ids de la bitácora; el reloj del proceso que archiva no decide nada. Hay tres frenos, y ninguno archiva ni borra cuando se niega:
+
+1. Si el reloj del proceso y el de Valkey difieren más de un día, se niega: uno de los dos está mal.
+2. Si desde la corrida anterior el reloj de Valkey avanzó más de 8 días (o más de `BITACORA_ARCHIVAR_DIAS`, si son menos), se niega: o el reloj saltó, o el archivado estuvo detenido. Por eso conviene programarlo diario. La hora de la última corrida aceptada queda en Valkey, en `bitacora:archivado`.
+3. Si nadie ha escrito en más de `BITACORA_ARCHIVAR_DIAS` días, el corte de reloj se llevaría la bitácora entera. No se la lleva: los días se cuentan desde el último renglón escrito, así que siempre se conservan los últimos días de actividad. No es un error: el comando lo avisa y termina bien, aunque no haya nada que archivar.
+
+Para los dos primeros, revisa la fecha con `date` y, si es correcta, repite con `--reloj-revisado`. Para archivar todo aunque nadie haya escrito, `--bitacora-entera`:
 
 ```
-scripts/archivar-bitacora.sh --bitacora-entera
+scripts/archivar-bitacora.sh --reloj-revisado
 despliegue/nativo/rosa.sh archivar --bitacora-entera
 ```
 
-Lo que el freno no cubre: si el reloj se adelanta y el sistema sigue escribiendo con esa fecha, el último renglón también queda adelantado y el corte parece bueno. Lo viejo se archivaría antes de tiempo; no se pierde, queda en el archivo cifrado.
+Lo que los frenos no cubren: en la **primera** corrida no hay corrida anterior con qué comparar, y un salto de reloj menor a 8 días archiva antes de tiempo lo que tenga hasta esos días de menos. En los dos casos nada se pierde: queda en el archivo cifrado.
+
+**La API avisa que hay historia archivada.** Cuando ya se borraron renglones de Valkey, `GET /api/bitacora` contesta la misma lista de siempre y agrega dos encabezados: `X-Bitacora-Archivada-Hasta` (lo anterior a esa fecha puede estar solo en los archivos) y `X-Bitacora-Archivados` (cuántos renglones). Va en encabezados porque la respuesta es una lista y así la leen el panel y las apps.
 
 **Si un pendiente se atora.** Si alguien tocó la bitácora entre archivar y borrar, un bloque ya no coincide con el archivo: el comando se detiene sin borrar ese bloque, el archivo queda pendiente y las corridas siguientes se niegan a empezar otro. La salida no borra nada:
 

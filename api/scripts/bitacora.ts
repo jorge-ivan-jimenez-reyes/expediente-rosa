@@ -4,11 +4,14 @@
 //   pnpm bitacora archivar            escribe el archivo cifrado y su manifiesto, y borra de Valkey lo archivado
 //   pnpm bitacora archivar --sin-borrar   solo el archivo: para copiarlo a otro lado antes de borrar
 //   pnpm bitacora borrar              borra lo que ya está en archivos comprobados (termina uno que se cortó)
+//   pnpm bitacora borrar ARCHIVO…     solo lo de esos archivos: quien los copia a otro lado pasa los que copió y confirmó
 //   pnpm bitacora pendientes          los archivos que todavía no se borran de Valkey
 //   pnpm bitacora apartar ARCHIVO     un pendiente que ya no coincide con la bitácora deja de contar; no borra
 //                                     nada, y lo que sigue en Valkey se archiva otra vez en la corrida siguiente
 //   pnpm bitacora archivar --bitacora-entera   archiva aunque el corte quede después del último renglón escrito.
-//                                     Sin esto se niega, porque es lo que pasa con el reloj adelantado.
+//                                     Sin esto los días se cuentan desde ese último renglón y nunca se va todo.
+//   pnpm bitacora archivar --reloj-revisado    sigue aunque el reloj del proceso y el de Valkey difieran más de un día,
+//                                     o aunque desde la corrida anterior hayan pasado más de 8 días. Antes revisa la fecha.
 //   pnpm bitacora verificar --llave ARCHIVO   con la llave privada, fuera del servidor: abre cada archivo
 //                                             de la carpeta y lo compara con su manifiesto. El servidor no
 //                                             tiene esa llave y no descifra: solo esto prueba que se abren.
@@ -22,7 +25,7 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import Valkey from 'iovalkey';
-import { apartar, archivar, borrarArchivado, CorteDudoso, pendientes, verificarConLlave, type Manifiesto } from '../src/archivado';
+import { apartar, archivar, borrarArchivado, RelojDudoso, pendientes, verificarConLlave, type Manifiesto } from '../src/archivado';
 
 const [accion, ...resto] = process.argv.slice(2);
 const carpeta = process.env.BITACORA_ARCHIVO_DIR || 'archivo-bitacora', age = process.env.AGE || 'age';
@@ -38,7 +41,7 @@ if (accion === 'verificar') {
   }
   process.exit(mal ? 1 : 0);
 }
-if (!['archivar', 'borrar', 'pendientes', 'apartar'].includes(accion ?? '')) { console.error('Uso: pnpm bitacora archivar [--sin-borrar] [--bitacora-entera] | borrar | pendientes | apartar ARCHIVO | verificar --llave ARCHIVO'); process.exit(2); }
+if (!['archivar', 'borrar', 'pendientes', 'apartar'].includes(accion ?? '')) { console.error('Uso: pnpm bitacora archivar [--sin-borrar] [--bitacora-entera] [--reloj-revisado] | borrar [ARCHIVO…] | pendientes | apartar ARCHIVO | verificar --llave ARCHIVO'); process.exit(2); }
 if (accion === 'apartar' && !resto[0]) falla('uso: pnpm bitacora apartar ARCHIVO (el nombre que da «pnpm bitacora pendientes»)');
 
 const dias = process.env.BITACORA_ARCHIVAR_DIAS ?? '', llave = process.env.RESPALDO_LLAVE_PUBLICA ?? '';
@@ -59,13 +62,15 @@ try {
     // Lo que se cortó la vez anterior va primero: su archivo ya está comprobado.
     if (!resto.includes('--sin-borrar')) antes = await borrarArchivado(db, { carpeta });
     if ((await pendientes(carpeta)).length) falla('hay archivos sin borrar de Valkey: corre «pnpm bitacora borrar» cuando ya estén copiados');
-    const m = await archivar(db, Number(dias), { carpeta, cifrador: [age, '-r', llave], bitacoraEntera: resto.includes('--bitacora-entera') });
-    console.log(m ? `${join(carpeta, m.archivo)}: ${m.renglones} renglones anteriores al ${m.antesDe}` : `No hay bitácora de hace más de ${dias} días.`);
+    const m = await archivar(db, Number(dias), { carpeta, cifrador: [age, '-r', llave], bitacoraEntera: resto.includes('--bitacora-entera'), relojRevisado: resto.includes('--reloj-revisado'), aviso: (t) => console.log(t) });
+    console.log(m ? `${join(carpeta, m.archivo)}: ${m.renglones} renglones anteriores al ${m.antesDe}` : `No había nada que archivar: no hay bitácora de hace más de ${dias} días.`);
   }
   if (accion === 'borrar' || (accion === 'archivar' && !resto.includes('--sin-borrar'))) {
-    const r = await borrarArchivado(db, { carpeta });
+    // Con nombres, solo esos: lo que otra corrida haya archivado entre tanto no se toca.
+    const solo = accion === 'borrar' && resto.length ? resto.map((x) => x.split('/').pop()!) : undefined;
+    const r = await borrarArchivado(db, { carpeta, solo });
     console.log(`Se borraron de Valkey ${r.borrados + antes.borrados} renglones que ya están en ${r.archivos + antes.archivos} archivo(s). Quedan ${await db.xlen('eventos')}.`);
   }
 } catch (e) {
-  falla((e as Error).message + (e instanceof CorteDudoso ? '. Revisa la fecha de la máquina; si es correcta y de verdad quieres archivar todo, repite con --bitacora-entera' : ''));
+  falla((e as Error).message + (e instanceof RelojDudoso ? '. Revisa la fecha de la máquina y la del Valkey; si son correctas, repite con --reloj-revisado' : ''));
 } finally { db.disconnect(); }

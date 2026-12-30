@@ -11,6 +11,9 @@
 //      huella que quedó en el manifiesto: solo se borra lo que es idéntico a lo archivado.
 // Si se corta en cualquier punto, volver a correrlo termina lo pendiente o no hace nada.
 //
+// El corte se calcula con el reloj de Valkey (el que puso los ids), nunca con el de este proceso, y hay
+// tres frenos contra un reloj adelantado: ver archivarConCandado.
+//
 // Dos corridas a la vez no se estorban, por tres cosas que no dependen una de otra:
 //   - Un candado en Valkey: solo una corrida archiva o borra; la otra se niega.
 //   - Cada corrida escribe en un archivo con nombre propio, que se abre solo si no existe.
@@ -112,13 +115,23 @@ export type Opciones = {
   carpeta: string;
   /** Con qué se cifra: lee claro por la entrada y escribe cifrado por la salida. */
   cifrador: string[];
+  /** El reloj de este proceso. Solo se compara con el de Valkey: el corte nunca sale de aquí. */
   ahora?: () => number;
+  /** Solo para las pruebas: el reloj de Valkey (por defecto, su comando TIME), en milisegundos. */
+  ahoraValkey?: () => number | Promise<number>;
+  /**
+   * Alguien revisó la fecha de la máquina y pide seguir aunque el reloj del proceso y el de Valkey no
+   * coincidan, o aunque desde la corrida anterior haya pasado más de lo que el reloj debería avanzar.
+   */
+  relojRevisado?: boolean;
+  /** Avisos que no son error: por ejemplo, que nadie escribió en mucho tiempo y el corte se ancló al último renglón. */
+  aviso?: (texto: string) => void;
   porBloque?: number;
   /** Solo para las pruebas: corre antes de borrar cada bloque. */
   antesDeBloque?: (i: number) => void | Promise<void>;
   /**
    * Archivar aunque el corte quede después del último renglón escrito, es decir, la bitácora entera.
-   * Sin esto se niega: es lo que pasa con el reloj adelantado.
+   * Sin esto el corte se cuenta desde el último renglón escrito y nunca se va todo.
    */
   bitacoraEntera?: boolean;
   /** Solo para las pruebas: otra llave para el candado, y cuánto dura sin renovarse. */
@@ -130,6 +143,26 @@ export class ArchivoNoConfiable extends Error {}
 export class Ocupado extends Error {}
 /** El corte no es creíble: se llevaría hasta el último renglón. */
 export class CorteDudoso extends Error {}
+/** Los relojes no cuadran: el del proceso contra el de Valkey, o el de Valkey contra la corrida anterior. */
+export class RelojDudoso extends CorteDudoso {}
+
+const DIA = 24 * 60 * 60 * 1000;
+/** Cuánto pueden diferir el reloj del proceso y el de Valkey. */
+export const MARGEN_RELOJ_MS = DIA;
+/** Entre una corrida y la siguiente el reloj de Valkey no debería avanzar más que esto (o que los días que se conservan, si son menos). */
+export const SALTO_MAXIMO_DIAS = 8;
+/**
+ * Lo que el archivado recuerda en Valkey: `corrida` (la hora de Valkey de la última corrida aceptada),
+ * `hasta` (todo lo anterior a ese instante que ya se borró está en archivos) y `renglones` (cuántos se han borrado).
+ */
+export const ESTADO = 'bitacora:archivado';
+/** La hora de Valkey, que es la que pone los ids de la bitácora. */
+export async function horaDeValkey(db: Valkey) { const [s, us] = (await db.time()) as unknown as [string | number, string | number]; return Number(s) * 1000 + Math.floor(Number(us) / 1000); }
+/** null si nunca se ha borrado nada por archivado. */
+export async function historiaArchivada(db: Valkey): Promise<{ hasta: string; renglones: number } | null> {
+  const [hasta, renglones] = await db.hmget(ESTADO, 'hasta', 'renglones');
+  return hasta ? { hasta, renglones: Number(renglones ?? 0) } : null;
+}
 
 // --- Candado ------------------------------------------------------------------
 // Una llave con vencimiento: si la corrida muere, se suelta sola en un minuto. Mientras corre se
@@ -197,10 +230,18 @@ async function comprobarArchivo(ruta: string, m: Pick<Manifiesto, 'bytesClaro' |
   if (await huellaDeArchivo(ruta) !== m.sha256) throw new ArchivoNoConfiable(`${ruta} no es el que se escribió: su huella cambió`);
 }
 
-async function* pendientesEn(carpeta: string) {
+async function* pendientesEn(carpeta: string, solo?: string[]) {
   for (const n of (await readdir(carpeta).catch(() => [] as string[])).filter((x) => ES_MANIFIESTO.test(x)).sort()) {
     const m = JSON.parse(await readFile(join(carpeta, n), 'utf8')) as Manifiesto;
-    if (!m.borrado) yield m;
+    if (!m.borrado && (!solo || solo.includes(m.archivo))) yield m;
+  }
+}
+/** Lo que dejó a medias una corrida que murió (kill -9, se fue la luz): parciales que ya nadie está escribiendo. */
+async function limpiarParciales(carpeta: string, ahora: number, masViejosQueMs: number) {
+  for (const n of await readdir(carpeta).catch(() => [] as string[])) {
+    if (!/^\.?bitacora-[0-9TZ]+.*\.parcial$/.test(n)) continue;
+    const ruta = join(carpeta, n), s = await stat(ruta).catch(() => null);
+    if (s?.isFile() && ahora - s.mtimeMs > masViejosQueMs) await rm(ruta, { force: true });
   }
 }
 /** Los archivados que ya tienen archivo y manifiesto pero todavía no se borran de Valkey. */
@@ -220,15 +261,33 @@ async function archivarConCandado(db: Valkey, dias: number, o: Opciones, mio: ()
   if ((await pendientes(o.carpeta)).length) throw new Error('hay un archivado sin terminar: primero se borra lo que ya está archivado');
   // Sin el índice al día, borrar dejaría entradas que apuntan a nada. La API lo pone al arrancar.
   if (!(await db.exists(MARCA_INDICE))) throw new Error('esta base todavía no tiene el índice de la bitácora: arranca la API una vez con esta versión');
-  const ahora = (o.ahora ?? Date.now)(), corte = ahora - dias * 24 * 60 * 60 * 1000, porBloque = o.porBloque ?? 500;
-  // Freno contra un reloj adelantado: el último renglón escrito es un segundo reloj. Si el corte queda
-  // después de él, se iría la bitácora entera, hasta lo de hoy. Eso solo es cierto si nadie escribió
-  // nada en `dias` días, y entonces lo decide una persona (bitacoraEntera), no el cron.
+  // El corte sale del reloj de Valkey, que es el que puso los ids de la bitácora, no del de este proceso.
+  const ahora = await (o.ahoraValkey ? o.ahoraValkey() : horaDeValkey(db)), proceso = (o.ahora ?? Date.now)(), porBloque = o.porBloque ?? 500;
+  const fecha = (ms: number) => new Date(ms).toISOString();
+  // Un parcial solo lo escribe quien tiene el candado, y el candado de una corrida muerta dura lo que su vencimiento:
+  // lo que sea más viejo que eso (con la hora real de Valkey, que es la del disco) es de una corrida que ya no existe.
+  await limpiarParciales(o.carpeta, await horaDeValkey(db), o.candadoMs ?? 60_000);
+  // Freno 1: los dos relojes tienen que decir lo mismo. Si no, uno está mal y no se sabe cuál.
+  if (!o.relojRevisado && Math.abs(proceso - ahora) > MARGEN_RELOJ_MS) {
+    throw new RelojDudoso(`el reloj de este proceso (${fecha(proceso)}) y el de Valkey (${fecha(ahora)}) difieren más de un día. No se archivó ni se borró nada`);
+  }
+  // Freno 2: un reloj adelantado que también puso el id del último renglón no se distingue, con los datos, de
+  // un servidor que estuvo callado. Lo que sí se nota es que el reloj avanzó de golpe desde la corrida anterior.
+  const previa = Number((await db.hget(ESTADO, 'corrida')) ?? 0), salto = Math.min(dias, SALTO_MAXIMO_DIAS) * DIA;
+  if (!o.relojRevisado && previa && ahora - previa > salto) {
+    throw new RelojDudoso(`la corrida anterior fue el ${fecha(previa)} y el reloj de Valkey dice ${fecha(ahora)}: pasaron más de ${salto / DIA} días. O el reloj saltó, o el archivado estuvo detenido. No se archivó ni se borró nada`);
+  }
+  await db.hset(ESTADO, 'corrida', ahora);
   const [masNuevo] = (await db.xrevrange(EVENTOS, '+', '-', 'COUNT', 1)) as Fila[];
   if (!masNuevo) return null;
+  // Freno 3: el último renglón escrito es otro reloj. Si el corte queda después de él se iría la bitácora
+  // entera; eso solo lo decide una persona (bitacoraEntera). El cron cuenta los días desde ese último renglón:
+  // un servidor callado conserva sus últimos `dias` días de actividad y no es un error.
   const ultimoMs = partes(masNuevo[0])[0];
+  let corte = ahora - dias * DIA;
   if (corte > ultimoMs && !o.bitacoraEntera) {
-    throw new CorteDudoso(`el corte (${new Date(corte).toISOString()}) queda después del último renglón escrito (${new Date(ultimoMs).toISOString()}): se archivaría y borraría la bitácora entera. O el reloj de esta máquina está adelantado, o nadie escribió nada en ${dias} días. No se archivó ni se borró nada`);
+    corte = ultimoMs - dias * DIA;
+    o.aviso?.(`Nadie ha escrito en la bitácora desde el ${fecha(ultimoMs)}, hace más de ${dias} días: no se archiva entera. Se conservan los ${dias} días anteriores a ese último renglón (para archivar todo: --bitacora-entera).`);
   }
   const archivo = nombreDe(ahora), final = join(o.carpeta, archivo), parcial = join(o.carpeta, `.${archivo}.parcial`);
   // 'wx': si ya existe no se abre. Lo que no abrió esta corrida, esta corrida no lo escribe ni lo quita.
@@ -284,6 +343,7 @@ async function archivarConCandado(db: Valkey, dias: number, o: Opciones, mio: ()
 }
 
 // Borra un bloque y sus entradas del índice, todo o nada. Solo si lo que hay es lo que se comparó.
+// Deja anotado en ESTADO que hay historia fuera de Valkey, en la misma unidad que el borrado.
 const LUA_BORRAR = `
 local filas = redis.call('XRANGE', KEYS[1], ARGV[1], ARGV[2])
 if #filas == 0 then return 0 end
@@ -301,16 +361,21 @@ for _, fila in ipairs(filas) do
   end
 end
 redis.call('XDEL', KEYS[1], unpack(ids))
+redis.call('HINCRBY', KEYS[3], 'renglones', #filas)
+if (redis.call('HGET', KEYS[3], 'hasta') or '') < ARGV[5] then redis.call('HSET', KEYS[3], 'hasta', ARGV[5]) end
 return #filas`;
 
 /**
  * Borra de Valkey lo que ya está en archivos comprobados. Un bloque que ya no está se salta (se
  * borró antes de una caída); uno que está pero no coincide con lo archivado detiene todo.
  */
-export async function borrarArchivado(db: Valkey, o: Pick<Opciones, 'carpeta' | 'antesDeBloque' | 'ahora' | 'candado' | 'candadoMs'>) {
+export async function borrarArchivado(db: Valkey, o: Pick<Opciones, 'carpeta' | 'antesDeBloque' | 'ahora' | 'candado' | 'candadoMs'> & {
+  /** Solo estos archivos (su nombre, sin carpeta). Quien sube los archivos a otro lado pasa aquí los que subió y confirmó: los demás no se tocan. */
+  solo?: string[];
+}) {
   return conCandado(db, o, async (mio) => {
     let borrados = 0, archivos = 0;
-    for await (const m of pendientesEn(o.carpeta)) {
+    for await (const m of pendientesEn(o.carpeta, o.solo)) {
       await comprobarArchivo(join(o.carpeta, m.archivo), m);
       for (const [i, b] of m.bloques.entries()) {
         const filas = (await db.xrange(EVENTOS, b.primero, b.ultimo)) as Fila[];
@@ -318,12 +383,12 @@ export async function borrarArchivado(db: Valkey, o: Pick<Opciones, 'carpeta' | 
         if (filas.length !== b.n || sha256(filas.map(linea).join('')) !== b.sha256) throw new ArchivoNoConfiable(`del ${b.primero} al ${b.ultimo} la bitácora no es la que está en ${m.archivo}: no se borró. Para seguir sin borrar nada: «pnpm bitacora apartar ${m.archivo}» (docs/despliegue.md, «Bitácora»)`);
         await o.antesDeBloque?.(i);
         await mio();
-        const n = (await db.eval(LUA_BORRAR, 2, EVENTOS, bitacoraDe(''), b.primero, b.ultimo, b.n, sello(filas))) as number;
+        const n = (await db.eval(LUA_BORRAR, 3, EVENTOS, bitacoraDe(''), ESTADO, b.primero, b.ultimo, b.n, sello(filas), m.antesDe)) as number;
         if (n === 0) continue; // entre leerlo y borrarlo ya no estaba: lo borró otra corrida con el mismo contenido archivado
         if (n !== b.n) throw new ArchivoNoConfiable(`del ${b.primero} al ${b.ultimo} la bitácora cambió mientras se borraba: no se borró`);
         borrados += n;
       }
-      await escribirSeguro(rutaManifiesto(o.carpeta, m.archivo), JSON.stringify({ ...m, borrado: new Date((o.ahora ?? Date.now)()).toISOString() }, null, 1));
+      await escribirSeguro(rutaManifiesto(o.carpeta, m.archivo), JSON.stringify({ ...m, borrado: new Date(await horaDeValkey(db)).toISOString() }, null, 1));
       archivos++;
     }
     return { borrados, archivos };

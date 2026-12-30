@@ -7,6 +7,8 @@
 #   scripts/archivar-bitacora.sh pendientes   los archivos que todavía no se borran de Valkey
 #   scripts/archivar-bitacora.sh apartar ARCHIVO   un pendiente que ya no coincide con la bitácora deja de contar; no borra nada
 #   scripts/archivar-bitacora.sh --bitacora-entera   archiva aunque el corte quede después del último renglón escrito
+#   scripts/archivar-bitacora.sh --reloj-revisado    sigue aunque los relojes no cuadren (antes revisa la fecha de la máquina)
+# Una corrida a la vez: si hay otra, esta termina con error sin hacer nada.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/respaldo-comun.sh
@@ -31,23 +33,10 @@ bitacora() {
     -e BITACORA_ARCHIVO_DIR=/archivo -e BITACORA_ARCHIVAR_DIAS="$DIAS" -e RESPALDO_LLAVE_PUBLICA="$LLAVE" \
     api node dist/bitacora.js "$@" </dev/null
 }
-subir() {
-  [[ -n "$S3" ]] || return 0
-  local lista a f
-  lista=$(bitacora pendientes) || falla "no se pudo saber qué archivos faltan de subir: no se borró nada de Valkey"
-  while read -r a; do
-    [[ -n "$a" ]] || continue
-    a=$CARPETA/$(basename "$a")
-    for f in "$a" "$a.sha256" "$a.json"; do
-      aws s3 cp --only-show-errors "$f" "${S3%/}/" || falla "$f no subió a $S3: no se borró nada de Valkey"
-    done
-  done <<<"$lista"
-}
-
 [[ "${1:-}" == pendientes ]] && { bitacora pendientes | sed "s|^/archivo|$CARPETA|"; exit 0; }
 [[ "${1:-}" == apartar ]] && { bitacora apartar "$(basename "${2:?uso: scripts/archivar-bitacora.sh apartar ARCHIVO}")"; exit 0; }
-ENTERA=(); [[ "${1:-}" == --bitacora-entera ]] && ENTERA=(--bitacora-entera)
-# Primero lo que una corrida anterior dejó a medias; luego lo nuevo. Nada se borra sin haber subido.
-subir; bitacora borrar
-bitacora archivar --sin-borrar ${ENTERA[@]+"${ENTERA[@]}"}
-subir; bitacora borrar
+# Nada se borra sin haber subido, y solo lo que esta corrida subió: scripts/bitacora-corrida.sh.
+BITACORA_EN_DISCO=$CARPETA; BITACORA_S3=$S3
+source scripts/bitacora-corrida.sh
+BITACORA_AL_SALIR='rm -rf "$T"'
+bitacora_corrida "$@"

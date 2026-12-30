@@ -1,10 +1,10 @@
 // El índice de la bitácora por paciente y su archivado cifrado.
 // No hay una base de Valkey libre para otro archivo de pruebas (config.test.ts): estas corren al final de
 // reto1.test.ts, en su base, y la vacían antes de cada una.
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
+import { existsSync, mkdirSync, utimesSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { comoRol } from './ayuda';
@@ -13,7 +13,10 @@ const { default: raiz, valkey, indiceDeBitacora } = await import('../src/index')
 const { apartar, archivar, borrarArchivado, bitacoraDe, indexarBitacora, MARCA_INDICE, pendientes, verificarConLlave, ArchivoNoConfiable, CANDADO, CorteDudoso, Ocupado } = await import('../src/archivado');
 const app = comoRol(raiz, valkey, 'coordinacion', 'Coord Prueba');
 
-const DIA = 24 * 60 * 60 * 1000, AHORA = Date.now();
+const { ESTADO, RelojDudoso, horaDeValkey, historiaArchivada } = await import('../src/archivado');
+const { preparar, indices } = await import('../src/index');
+// La hora de Valkey, no la de este proceso: el CI corre la suite con el reloj de la API en otras fechas.
+const DIA = 24 * 60 * 60 * 1000, AHORA = await horaDeValkey(valkey);
 const get = async (ruta: string) => (await app.request(ruta)).json() as Promise<any[]>;
 const alta = async (id = randomUUID()) => {
   const paciente = { id, folio: 'F' + Math.floor(Math.random() * 1e5), consentimiento: '2026-11-21T10:00:00Z', creadaPor: 'enf-1', creada: '2026-11-21T10:00:00Z', comunidad: 'Tuxpan', nombre: 'Ana', apellidoPaterno: 'Prueba', apellidoMaterno: 'Paz', edad: 50 };
@@ -293,20 +296,179 @@ describe('archivado de la bitácora', () => {
 
   it('con el reloj adelantado diez años se niega: no archiva ni borra la bitácora entera sin que alguien lo pida', async () => {
     await sembrar(); const antes = await todos();
+    // El reloj del proceso adelantado y el de Valkey bien: no cuadran, se niega.
     const enDiezAnios = { ahora: () => AHORA + 3650 * DIA };
     await expect(archivar(valkey, 30, opciones(enDiezAnios))).rejects.toThrow(CorteDudoso);
     await expect(archivar(valkey, 30, opciones(enDiezAnios))).rejects.toThrow(/reloj/);
-    // Basta con que el corte pase del último renglón escrito, aunque sea por poco.
-    await expect(archivar(valkey, 30, opciones({ ahora: () => AHORA + 31 * DIA }))).rejects.toThrow(CorteDudoso);
+    await expect(archivar(valkey, 30, opciones({ ahora: () => AHORA - 2 * DIA }))).rejects.toThrow(RelojDudoso); // atrasado, igual
     expect(readdirSync(carpeta)).toEqual([]);
     expect(await borrarArchivado(valkey, opciones())).toEqual({ borrados: 0, archivos: 0 });
     expect(await todos()).toEqual(antes);
     expect(await valkey.exists(CANDADO)).toBe(0);
-    // Si de verdad nadie escribió en todo ese tiempo, una persona lo pide a propósito.
-    const m = (await archivar(valkey, 30, opciones({ ...enDiezAnios, bitacoraEntera: true })))!;
-    expect(m.renglones).toBe(antes.length);
+    // Si alguien revisó la fecha y lo pide, el corte sale del reloj de Valkey: se van los 35 de hace 100 días, no todo.
+    const m = (await archivar(valkey, 30, opciones({ ...enDiezAnios, relojRevisado: true })))!;
+    expect(m.renglones).toBe(35);
     expect(await todos()).toEqual(antes); // y aun así, archivar no borra
   });
+
+  it('con los dos relojes adelantados nunca se va la bitácora entera: los días se cuentan desde el último renglón', async () => {
+    await sembrar(); const antes = await todos(), avisos: string[] = [];
+    const adelantados = { ahora: () => AHORA + 3650 * DIA, ahoraValkey: () => AHORA + 3650 * DIA, aviso: (t: string) => avisos.push(t) };
+    const m = (await archivar(valkey, 30, opciones(adelantados)))!;
+    expect(m.renglones).toBe(35); // lo de hace 10 días y lo de hoy se quedan
+    expect(avisos.join()).toMatch(/no se archiva entera/);
+    expect(await borrarArchivado(valkey, opciones())).toEqual({ borrados: 35, archivos: 1 });
+    expect(await todos()).toEqual(antes.slice(35));
+    // Entera, solo si una persona lo pide.
+    await valkey.hdel(ESTADO, 'corrida');
+    const todo = (await archivar(valkey, 30, opciones({ ...adelantados, bitacoraEntera: true })))!;
+    expect(todo.renglones).toBe(antes.length - 35);
+  });
+
+  it('un servidor tranquilo no es un error: si nadie escribió en mucho tiempo, no hay nada que archivar y lo dice', async () => {
+    const a = randomUUID(), avisos: string[] = [];
+    for (let i = 0; i < 6; i++) await viejo(`${AHORA - 100 * DIA + i * DIA}-0`, { tipo: 'visita', pacienteId: a, autor: 'enf-1' });
+    await indexarBitacora(valkey);
+    const antes = await todos();
+    // El último renglón es de hace 95 días: con 30 días el corte de reloj se llevaría todo.
+    expect(await archivar(valkey, 30, opciones({ aviso: (t: string) => avisos.push(t) }))).toBeNull();
+    expect(avisos.join()).toMatch(/Nadie ha escrito/);
+    expect(await todos()).toEqual(antes);
+    expect(readdirSync(carpeta)).toEqual([]);
+  });
+
+  it('si el reloj saltó desde la corrida anterior se niega, aunque el último renglón se haya escrito con ese reloj', async () => {
+    const a = randomUUID();
+    for (let i = 0; i < 20; i++) await viejo(`${AHORA - 100 * DIA + i}-0`, { tipo: 'visita', pacienteId: a, autor: 'enf-1' });
+    for (let i = 0; i < 5; i++) await viejo(`${AHORA - 5 * DIA + i}-0`, { tipo: 'visita', pacienteId: a, autor: 'enf-1' });
+    await indexarBitacora(valkey);
+    expect((await archivar(valkey, 90, opciones()))!.renglones).toBe(20); // la corrida de hoy, con el reloj bien
+    expect(await borrarArchivado(valkey, opciones())).toEqual({ borrados: 20, archivos: 1 });
+    // El reloj de la máquina salta 100 días (el del proceso y el de Valkey) y se escribe un renglón con él.
+    const salto = { ahora: () => AHORA + 100 * DIA, ahoraValkey: () => AHORA + 100 * DIA };
+    await viejo(`${AHORA + 100 * DIA}-0`, { tipo: 'visita', pacienteId: a, autor: 'enf-1' });
+    await indexarBitacora(valkey);
+    const antes = await todos();
+    await expect(archivar(valkey, 90, opciones(salto))).rejects.toThrow(RelojDudoso);
+    await expect(archivar(valkey, 90, opciones(salto))).rejects.toThrow(/corrida anterior/); // negarse no mueve la marca
+    expect(await todos()).toEqual(antes);
+    expect(readdirSync(carpeta).filter((x) => x.endsWith('.json'))).toHaveLength(1);
+    // Medio día después de la corrida anterior, normal.
+    expect(await archivar(valkey, 90, opciones({ ahora: () => AHORA + DIA / 2, ahoraValkey: () => AHORA + DIA / 2 }))).toBeNull();
+  });
+
+  it('borrar con lista solo borra lo de esos archivos: lo que archivó otra corrida entre tanto no se toca', async () => {
+    await sembrar(); const antes = await todos();
+    // La corrida A preguntó qué había pendiente (nada) antes de que B archivara.
+    const deA = (await pendientes(carpeta)).map((m) => m.archivo);
+    const deB = (await archivar(valkey, 30, opciones()))!;
+    expect(await borrarArchivado(valkey, opciones({ solo: deA }))).toEqual({ borrados: 0, archivos: 0 });
+    expect(await todos()).toEqual(antes);
+    expect(await pendientes(carpeta)).toHaveLength(1);
+    expect(await borrarArchivado(valkey, opciones({ solo: [deB.archivo] }))).toEqual({ borrados: 35, archivos: 1 });
+  });
+
+  it('la ruta avisa cuando hay historia archivada, sin cambiar la lista que contesta', async () => {
+    const { a } = await sembrar();
+    const sin = await app.request(`/api/bitacora?pacienteId=${a}`);
+    expect(sin.headers.get('x-bitacora-archivada-hasta')).toBeNull();
+    expect(await historiaArchivada(valkey)).toBeNull();
+    const m = (await archivar(valkey, 30, opciones()))!;
+    expect((await app.request('/api/bitacora')).headers.get('x-bitacora-archivada-hasta')).toBeNull(); // archivado pero todavía en Valkey
+    await borrarArchivado(valkey, opciones());
+    for (const ruta of [`/api/bitacora?pacienteId=${a}`, '/api/bitacora']) {
+      const r = await app.request(ruta);
+      expect(r.headers.get('x-bitacora-archivada-hasta')).toBe(m.antesDe);
+      expect(r.headers.get('x-bitacora-archivados')).toBe('35');
+      expect(Array.isArray(await r.json())).toBe(true);
+    }
+  });
+
+  it('un parcial huérfano de una corrida que murió se limpia en la siguiente; uno reciente no se toca', async () => {
+    await sembrar();
+    const nombres = { huerfano: '.bitacora-20260101T000000Z-deadbeef.jsonl.age.parcial', deManifiesto: 'bitacora-20260101T000000Z-deadbeef.jsonl.age.json.0a0a0a0a.parcial', reciente: '.bitacora-20260102T000000Z-cafecafe.jsonl.age.parcial', ajeno: 'notas.parcial' };
+    for (const f of Object.values(nombres)) writeFileSync(join(carpeta, f), 'a medias');
+    // El reloj de este proceso puede estar fijado en otra fecha: la hora real es la de Valkey.
+    const real = new Date((await horaDeValkey(valkey)) - 10 * 60_000);
+    for (const f of [nombres.huerfano, nombres.deManifiesto, nombres.ajeno]) utimesSync(join(carpeta, f), real, real);
+    const m = (await archivar(valkey, 30, opciones()))!;
+    expect(readdirSync(carpeta).sort()).toEqual([nombres.reciente, nombres.ajeno, m.archivo, `${m.archivo}.json`, `${m.archivo}.sha256`].sort());
+  });
+
+  it('si el índice de la bitácora no se puede armar al arrancar, lo demás se prepara y la ruta contesta recorriendo', async () => {
+    const a = await alta();
+    const esperado = await get(`/api/bitacora?pacienteId=${a}`);
+    const errores = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await valkey.del(MARCA_INDICE); await valkey.rpush(MARCA_INDICE, 'no es un cursor'); // indexar revienta con WRONGTYPE
+    await valkey.del(bitacoraDe(a)); // y el índice está incompleto
+    indices.listos = false;
+    try {
+      await preparar();
+      expect(indices.listos).toBe(true); // los índices de seguimiento sí quedaron
+      expect(indiceDeBitacora.alDia).toBe(false);
+      expect(errores.mock.calls.flat().join(' ')).toMatch(/índice de la bitácora/);
+      expect(await get(`/api/bitacora?pacienteId=${a}`)).toEqual(esperado); // por el camino sin índice
+      // Al arreglarse, la siguiente preparación lo pone al día.
+      await valkey.del(MARCA_INDICE);
+      await preparar();
+      expect(indiceDeBitacora.alDia).toBe(true);
+      expect(await get(`/api/bitacora?pacienteId=${a}`)).toEqual(esperado);
+    } finally { errores.mockRestore(); indiceDeBitacora.alDia = true; }
+  }, 30_000);
+
+  it('dos corridas del script intercaladas: nada se borra de Valkey sin haberse subido, y con el candado la segunda ni empieza', async () => {
+    await sembrar(); const antes = await todos();
+    const s3 = mkdtempSync(join(tmpdir(), 's3-falso-')), age = join(s3, '..', `age-falso-${randomUUID()}`);
+    writeFileSync(age, "#!/bin/sh\nprintf 'age-encryption.org/v1\\n'; cat; head -c 4096 /dev/zero | tr '\\0' '#'\n", { mode: 0o755 });
+    // Lo mismo que hacen scripts/archivar-bitacora.sh y rosa.sh archivar, con un S3 de mentira. ENTRE corre una sola
+    // vez, justo después de que esta corrida preguntó qué había pendiente.
+    const guion = `set -euo pipefail
+falla() { echo "falla: $*" >&2; exit 1; }
+aws() { if [[ "$2" == cp ]]; then cp "$4" "$S3_FALSO/"; else [[ -f "$S3_FALSO/$(basename "$3")" ]]; fi; }
+bitacora() {
+  pnpm -s bitacora "$@"
+  if [[ "$1" == pendientes && -n "\${ENTRE:-}" && ! -e "$S3_FALSO.ya" ]]; then touch "$S3_FALSO.ya"; (ENTRE_AHORA=$ENTRE; unset ENTRE; eval "$ENTRE_AHORA") >&2 || true; fi
+}
+BITACORA_EN_DISCO=$BITACORA_ARCHIVO_DIR; BITACORA_S3=s3://ejemplo/bitacora
+source ../scripts/bitacora-corrida.sh
+bitacora_corrida`;
+    const archivoGuion = join(s3, '..', `guion-${randomUUID()}.sh`); writeFileSync(archivoGuion, guion);
+    const correr = (entre = '') => {
+      rmSync(`${s3}.ya`, { force: true });
+      const env = { ...process.env, VALKEY_URL: process.env.VALKEY_URL!, BITACORA_ARCHIVAR_DIAS: '30', RESPALDO_LLAVE_PUBLICA: 'age1abc', BITACORA_ARCHIVO_DIR: carpeta, AGE: age, S3_FALSO: s3, ENTRE: entre, GUION: archivoGuion };
+      try { return { codigo: 0, salida: execFileSync('bash', ['-c', 'bash "$GUION" 2>&1'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env }) }; }
+      catch (e: any) { return { codigo: e.status as number, salida: String(e.stdout) + String(e.stderr) }; }
+    };
+    /** Todo lo que ya no está en Valkey tiene que estar en un archivo subido. */
+    const nadaSinSubir = async () => {
+      const quedan = new Set((await todos()).map(([id]) => id)), subidos = new Set(readdirSync(s3).filter((x) => x.endsWith('.jsonl.age')).flatMap((x) => contenido(join(s3, x)).map((r) => r.id)));
+      for (const [id] of antes) expect(quedan.has(id) || subidos.has(id), `${id} se borró sin subir`).toBe(true);
+    };
+    try {
+      // El intercalado exacto: A pregunta (nada pendiente), B archiva sin borrar, A sigue. A no borra lo de B.
+      const a = correr('pnpm -s bitacora archivar --sin-borrar');
+      expect(a.codigo).not.toBe(0);
+      expect(await todos()).toEqual(antes);
+      expect(readdirSync(s3)).toEqual([]);
+      expect(await pendientes(carpeta)).toHaveLength(1);
+      await nadaSinSubir();
+      expect(existsSync(join(carpeta, '.candado-corrida'))).toBe(false); // aunque terminó en error, soltó el candado
+      // Con el candado, una segunda corrida del script entero mientras corre la primera no hace nada.
+      const c = correr('bash "$GUION"');
+      expect(c.salida).toMatch(/Hay otra corrida/);
+      expect(c.codigo, c.salida).toBe(0); // la primera sí termina: sube lo que quedó pendiente y solo entonces lo borra
+      expect(readdirSync(s3).filter((x) => x.endsWith('.jsonl.age'))).toHaveLength(1);
+      expect(readdirSync(s3)).toHaveLength(3);
+      expect(await todos()).toEqual(antes.slice(35));
+      await nadaSinSubir();
+      // Un candado de una corrida que murió no atora a las siguientes; y sin nada que archivar, sale bien.
+      mkdirSync(join(carpeta, '.candado-corrida')); writeFileSync(join(carpeta, '.candado-corrida', 'pid'), '999999\n');
+      const d = correr();
+      expect(d, d.salida).toMatchObject({ codigo: 0, salida: expect.stringMatching(/No había nada que archivar/) });
+      expect(existsSync(join(carpeta, '.candado-corrida'))).toBe(false);
+      expect(await todos()).toEqual(antes.slice(35));
+    } finally { for (const f of [s3, age, archivoGuion, `${s3}.ya`]) rmSync(f, { recursive: true, force: true }); }
+  }, 180_000);
 
   it('un pendiente que ya no coincide se aparta sin borrar nada, y la siguiente corrida archiva lo que seguía en Valkey', async () => {
     await sembrar(); const antes = await todos();
