@@ -3,7 +3,7 @@
 // No es una suite aparte: las 15 bases de prueba ya tienen dueña, así que permisos.test.ts carga este archivo
 // al final y corre en la suya. Esa suite borra los datos (no las cuentas) antes de cada prueba; por eso aquí
 // las cuentas se crean una vez y los expedientes se siembran antes de cada una.
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { comoRol } from './ayuda';
@@ -11,7 +11,7 @@ import { ALCANCE, entraA, revisarAlcance } from '../src/alcance';
 import { asignarComunidades, crearUsuario, entrar, leerCuenta, listarCuentas, type Rol } from '../src/sesion';
 
 if (!process.env.VALKEY_URL) throw new Error('este archivo lo carga permisos.test.ts, que ya eligió su base de prueba');
-const { default: raiz, valkey } = await import('../src/index');
+const { default: raiz, valkey, contarSinComunidades, avisoSinComunidades } = await import('../src/index');
 type Cliente = { login: string; request: (ruta: string, init?: RequestInit) => Promise<Response> };
 const CLAVE = 'contrasena-de-prueba';
 /** Una cuenta nueva con su sesión. `comunidades` sin definir: sin asignación, como las de antes de este cambio. */
@@ -154,8 +154,12 @@ describe('una cuenta de otra comunidad', () => {
   for (const [firma, casos] of Object.entries(CASOS)) for (const [i, caso] of casos.entries()) {
     it(`${firma} (${caso.como}${casos.length > 1 ? `, caso ${i + 1}` : ''}): ${'rechaza' in caso ? 'rechazo' : 'sin la fila ajena'}`, async () => {
       const antes = await todo(coord);
+      const lecturas = await valkey.xlen('lecturas'), cambios = await valkey.xlen('eventos');
       const r = await quien(caso.como).request(...caso.ajena());
       if ('rechaza' in caso) {
+        // No leyó nada: no queda renglón de «leyó». En la bitácora de cambios los rechazos nunca se anotaron, y sigue igual.
+        expect(await valkey.xlen('lecturas'), 'un rechazo por alcance no deja renglón de lectura').toBe(lecturas);
+        expect(await valkey.xlen('eventos'), 'ni cambia nada').toBe(cambios);
         if (ALCANCE[firma]!.tipo === 'paciente' || ALCANCE[firma]!.tipo === 'estudio') {
           // Igual, byte por byte, que pedir un id que no existe: probar ids no dice cuáles hay.
           const [ruta, init] = caso.ajena(), nadie = randomUUID();
@@ -285,6 +289,143 @@ describe('una cuenta de otra comunidad', () => {
   it('la comunidad se compara sin mayúsculas ni acentos', async () => {
     expect((await enfermera.request('/api/pacientes?comunidad=TUXPÁN')).status).toBe(200);
     expect(entraA({ login: 'x', rol: 'medico', nombre: 'X', comunidades: ['San Martín Peras'] }, 'san  martin peras')).toBe(true);
+  });
+});
+
+describe('el alcance y la bitácora de lecturas', () => {
+  const renglones = async () => ((await valkey.xrange('lecturas', '-', '+')) as [string, string[]][]).map(([, plano]) => {
+    const f: Record<string, string> = {};
+    for (let i = 0; i < plano.length; i += 2) f[plano[i]!] = plano[i + 1]!;
+    return f;
+  });
+  const alPedir = async (como: Pick<Cliente, 'request'>, ruta: string) => {
+    const antes = await valkey.xlen('lecturas'), r = await como.request(ruta);
+    return { r, nuevos: (await renglones()).slice(antes) };
+  };
+  const LISTAS: [Rol, string][] = [['medico', '/api/seguimiento'], ['enfermeria', '/api/seguimiento'], ['medico', '/api/seguimiento/incompletos'], ['patologia', '/api/patologia'],
+    ['enfermeria', '/api/buscar?nombre=Elvira&apellidoPaterno=Montes&apellidoMaterno=Lara']];
+
+  it.each(LISTAS)('de una lista filtrada (%s, %s) se anota solo lo que se entregó', async (rol, ruta) => {
+    const { r, nuevos } = await alPedir(quien(rol), ruta);
+    expect(r.status).toBe(200);
+    expect(trae(await r.text(), propia)).toBe(true);
+    expect(nuevos).toHaveLength(1);
+    expect(nuevos[0]).toMatchObject({ n: '1', pacienteId: propia.p.id }); // la ajena estaba en la lista completa y no se cuenta
+    expect(JSON.stringify(nuevos)).not.toContain(ajena.p.id);
+    // Para que valga: a coordinación la misma lista le anota las dos.
+    const completa = await alPedir(coord, ruta);
+    expect(completa.nuevos).toHaveLength(1);
+    expect(completa.nuevos[0]).toMatchObject({ n: '2' });
+    expect(completa.nuevos[0]!.pacientes!.split(',').sort()).toEqual([propia.p.id, ajena.p.id].sort());
+  });
+
+  it('una lista que se quedó vacía al quitar lo ajeno no deja renglón', async () => {
+    for (const [rol, ruta] of [['medico', `/api/seguimiento?comunidad=${OTRA}`], ['medico', `/api/seguimiento/incompletos?comunidad=${OTRA}`], ['patologia', `/api/patologia?comunidad=${OTRA}`]] as [Rol, string][]) {
+      const { r, nuevos } = await alPedir(quien(rol), ruta);
+      expect(r.status, ruta).toBe(200);
+      expect(await r.json(), ruta).toEqual([]);
+      expect(nuevos, ruta).toEqual([]);
+    }
+  });
+
+  it('una cuenta sin comunidades no deja renglones: no leyó a nadie', async () => {
+    const sin = await cuenta('medico');
+    for (const ruta of ['/api/seguimiento', '/api/seguimiento/incompletos', `/api/pacientes/${propia.p.id}`, `/api/pacientes?comunidad=${SUYA}`]) {
+      const { r, nuevos } = await alPedir(sin, ruta);
+      expect(r.status, ruta).not.toBe(500);
+      expect(nuevos, ruta).toEqual([]);
+    }
+  });
+
+  it('si la lectura no se puede anotar, la lista filtrada tampoco se entrega', async () => {
+    const original = valkey.call.bind(valkey);
+    const espia = vi.spyOn(valkey, 'call').mockImplementation(((comando: string, ...args: unknown[]) => (comando === 'xadd' && args[0] === 'lecturas' ? Promise.reject(new Error('OOM de prueba')) : original(comando, ...(args as string[])))) as typeof valkey.call);
+    try {
+      const r = await medico.request('/api/seguimiento');
+      expect(r.status).toBe(503);
+      expect(JSON.stringify(await r.json())).not.toContain(propia.p.id);
+    } finally { espia.mockRestore(); }
+    expect((await medico.request('/api/seguimiento')).status).toBe(200); // y vuelve sola
+  });
+});
+
+describe('una paciente ajena no se distingue de una que no existe', () => {
+  /** Los comandos que la API le manda a Valkey para contestar una petición. */
+  async function comandos(como: Pick<Cliente, 'request'>, ruta: string, init?: RequestInit) {
+    const espia = vi.spyOn(valkey, 'sendCommand');
+    try {
+      const r = await como.request(ruta, init);
+      await r.text();
+      return { estado: r.status, n: espia.mock.calls.length };
+    } finally { espia.mockRestore(); }
+  }
+
+  it('la ficha: la misma respuesta y el mismo trabajo, no el doble', async () => {
+    await enfermera.request(`/api/pacientes/${randomUUID()}`); // la primera petición a una base nueva además le pone su época
+    const ajenaR = await comandos(enfermera, `/api/pacientes/${ajena.p.id}`), nadie = await comandos(enfermera, `/api/pacientes/${randomUUID()}`);
+    expect(ajenaR.n).toBeGreaterThan(0);
+    expect([ajenaR.estado, nadie.estado]).toEqual([404, 404]);
+    expect(nadie.n).toBe(ajenaR.n);
+  });
+
+  it('las rutas por estudio: a lo más cambia lo que cuesta buscar de quién es', async () => {
+    for (const [rol, x] of [['medico', de(ajena).atendido], ['patologia', de(ajena).interpretacion], ['enfermeria', de(ajena).avisado]] as [Rol, [string, RequestInit]][]) {
+      const [ruta, init] = x;
+      const ajenaR = await comandos(quien(rol), ruta, init), nadie = await comandos(quien(rol), ruta.replace(/[0-9a-f-]{36}/, randomUUID()), init);
+      expect(nadie.estado, ruta).toBe(ajenaR.estado);
+      expect(Math.abs(nadie.n - ajenaR.n), `${ruta}: ${ajenaR.n} con la ajena, ${nadie.n} con una que no existe`).toBeLessThanOrEqual(3);
+      // Antes la ajena daba la vuelta entera otra vez y la que no existía no: casi el doble.
+      expect(Math.max(nadie.n, ajenaR.n) / Math.min(nadie.n, ajenaR.n), ruta).toBeLessThan(1.5);
+    }
+  });
+
+  it('a quien no tiene límite no le cuesta la vuelta de más', async () => {
+    const [limitada, total] = [await comandos(enfermera, `/api/pacientes/${randomUUID()}`), await comandos(coord, `/api/pacientes/${randomUUID()}`)];
+    expect(total.estado).toBe(404);
+    expect(total.n).toBeLessThan(limitada.n);
+  });
+});
+
+describe('el tablero en vivo', () => {
+  it('si a la cuenta le quitan la comunidad con el tablero abierto, ya no recibe el siguiente aviso', async () => {
+    const enf = await cuenta('enfermeria', [SUYA]);
+    const ctrl = new AbortController(), r = await enf.request(`/api/jornada/${SUYA}/en-vivo`, { signal: ctrl.signal });
+    expect(r.status).toBe(200);
+    const lector = r.body!.getReader(), texto = new TextDecoder();
+    let recibido = texto.decode((await lector.read()).value);
+    expect(recibido).toContain('event: estado');
+    // Mientras la tiene, los avisos llegan.
+    const primera = paciente(SUYA), segunda = paciente(SUYA);
+    expect((await coord.request('/api/sync', lote(alta(primera)))).status).toBe(200);
+    while (!recibido.includes(primera.id)) { const { value, done } = await lector.read(); if (done) break; recibido += texto.decode(value); }
+    expect(recibido).toContain(primera.id);
+    expect(await asignarComunidades(valkey, enf.login, [OTRA])).toBe(true);
+    expect((await coord.request('/api/sync', lote(alta(segunda)))).status).toBe(200);
+    for (;;) { const { value, done } = await lector.read(); if (done) break; recibido += texto.decode(value); } // la API cierra
+    ctrl.abort();
+    expect(recibido).not.toContain(segunda.id);
+  }, 20_000);
+});
+
+describe('las cuentas que no ven a nadie', () => {
+  it('/api/salud dice cuántas cuentas activas no tienen comunidades ni alcance total: solo el número', async () => {
+    const antes = await contarSinComunidades();
+    const sin = await cuenta('enfermeria'), vacia = await cuenta('medico');
+    await valkey.hset(`usuario:${vacia.login}`, 'comunidades', '[]');
+    await cuenta('medico', [SUYA]); await cuenta('patologia', 'todas'); await cuenta('coordinacion'); // estas no cuentan
+    const suspendida = await cuenta('enfermeria');
+    await valkey.hset(`usuario:${suspendida.login}`, 'suspendida', '2026-11-21T10:00:00Z'); // no está activa
+    expect(await contarSinComunidades()).toBe(antes + 2);
+    const salud = await raiz.request('/api/salud'), cuerpo = await salud.json() as any;
+    expect(cuerpo.cuentasSinComunidades).toBe(antes + 2);
+    expect(JSON.stringify(cuerpo)).not.toContain(sin.login);
+    expect(await asignarComunidades(valkey, sin.login, [SUYA])).toBe(true);
+    expect(await contarSinComunidades()).toBe(antes + 1);
+  });
+
+  it('el aviso del arranque dice cuántas y cómo arreglarlo; con cero no hay aviso', () => {
+    expect(avisoSinComunidades(0)).toBeNull();
+    expect(avisoSinComunidades(3)).toMatch(/^\[alcance\] 3 cuenta\(s\) activa\(s\) sin comunidades asignadas.*usuario comunidades/);
   });
 });
 

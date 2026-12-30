@@ -33,6 +33,8 @@ import { revisarAlcance } from './alcance';
 import { RECHAZO_AJENO, revisarAlcance, type Alcance } from './alcance';
 import { RECHAZO_AJENO, conOtroId, revisarAlcance, type Alcance } from './alcance';
 import { entrar, salir, cuentaDeToken, leerCuenta, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
+import { RECHAZO_AJENO, conOtroId, entraA, revisarAlcance, sinLimite, type Alcance } from './alcance';
+import { entrar, salir, cuentaDeToken, leerCuenta, listarCuentas, origenDe, cookieDispositivo, DIAS_DISPOSITIVO, DIAS_SESION, ROLES, type Cuenta, type Rol } from './sesion';
 
 // Antes de abrir la conexión: con una configuración insegura el proceso no llega a escuchar.
 const problemas = problemasDeConfig(process.env);
@@ -1208,7 +1210,12 @@ const TOPE_SYNC = tope(500 * 4096), TOPE = tope(16 * 1024);
 app.use('*', (c, next) => (c.req.path === '/api/sync' ? TOPE_SYNC : TOPE)(c, next));
 
 // Autorización por recurso, en un solo lugar (alcance.ts). Va después del tope: revisar /sync lee el cuerpo.
+// Y antes de `lee()`, que va en cada ruta: lo que aquí se rechaza no llega a la bitácora de lecturas.
+// La marca de una petición que vuelve a entrar va en `env`, que solo pone el servidor: un cliente no la puede mandar,
+// y no depende del objeto Request, que el tope de cuerpo cambia por otro cuando no viene `content-length`.
+const REENTRADA = Symbol('reentrada');
 app.use('*', revisarAlcance({
+  esReentrada: (c) => !!(c.env as Record<symbol, unknown> | undefined)?.[REENTRADA],
   comunidadDePaciente: async (id) => await valkey.hget(K.paciente((await fichaViva(id)).id), 'comunidad'),
   // Como GET /seguimiento: lo anotado al entrar a seguimiento solo vale si el estudio ya no aparece.
   pacienteDeEstudio: async (id) => (await ubicarEstudio(id))?.pacienteId ?? await valkey.hget(K.segEstudio(id), 'pacienteId'),
@@ -1216,7 +1223,7 @@ app.use('*', revisarAlcance({
   comoSiNoExistiera: async (c, patron, param) => {
     const url = new URL(c.req.url), conCuerpo = c.req.method !== 'GET' && c.req.method !== 'HEAD';
     url.pathname = conOtroId(patron, url.pathname, param, randomUUID());
-    return app.fetch(new Request(url, { method: c.req.method, headers: c.req.raw.headers, ...(conCuerpo ? { body: await c.req.arrayBuffer() } : {}) }), c.env);
+    return app.fetch(new Request(url, { method: c.req.method, headers: c.req.raw.headers, ...(conCuerpo ? { body: await c.req.arrayBuffer() } : {}) }), { ...c.env, [REENTRADA]: true });
   },
 }));
 
@@ -1311,6 +1318,10 @@ const lee = () => Object.assign(createMiddleware<Entorno>(async (c, next) => {
   if (c.res.status >= 300) return;
   const leido = c.get('lectura');
   if (!leido) throw new Error(`[lecturas] ${ruta} entregó datos sin decir de quién eran`);
+  // De una lista de varias comunidades, primero se quita lo ajeno (alcance.ts): el renglón dice solo lo que se entregó.
+  const quitadas = await c.get('alcance')?.soloLoSuyo(c);
+  if (c.res.status >= 300) return;
+  if (quitadas?.size) leido.pacientes = leido.pacientes.filter((id) => !quitadas.has(id));
   if (leido.anotada || (!leido.pacientes.length && !leido.enVivo)) return;
   if (!(await anotarLectura(ruta, c.get('cuenta'), leido))) { c.res = undefined; c.res = SIN_ANOTAR(c); }
 }), { lectura: true as const });
@@ -1336,8 +1347,25 @@ export const SIN_LECTURA: Record<string, string> = {
 };
 
 app.get('/organizacion', (c) => c.json(publica(ORGANIZACION)));
+const sinComunidades: { n: number | null; visto: number } = { n: null, visto: -Infinity };
+/** Cuántas cuentas activas (no suspendidas) no tienen comunidades ni alcance total. Recorre las cuentas: no va en cada petición. */
+export async function contarSinComunidades(): Promise<number> {
+  sinComunidades.visto = performance.now();
+  const n = (await listarCuentas(valkey)).filter((cu) => !cu.suspendida && !sinLimite(cu as Cuenta) && !(Array.isArray(cu.comunidades) && cu.comunidades.length)).length;
+  sinComunidades.n = n;
+  return n;
+}
+/** El aviso del arranque: quien actualiza un servidor ve por qué su personal no ve pacientes. Sin nombres. */
+export const avisoSinComunidades = (n: number) => n > 0
+  ? `[alcance] ${n} cuenta(s) activa(s) sin comunidades asignadas: no ven a ninguna paciente. Míralas con «usuario lista» y asígnalas con «usuario comunidades <login> "<Comunidad>"» (docs/despliegue.md, «Comunidades de cada cuenta»).`
+  : null;
 // `lecturas.ok` en false: la bitácora de lecturas no se puede escribir (casi siempre, Valkey sin memoria) y no se están entregando fichas.
-app.get('/salud', async (c) => c.json({ ok: true, valkey: await valkey.ping(), cifrado: cifradoActivo(), lecturas: estadoLecturas, version: process.env.VERSION ?? 'desarrollo' }));
+// `cuentasSinComunidades`: cuántas cuentas activas no ven a ninguna paciente porque no tienen comunidades asignadas
+// (ver alcance.ts). Solo el número: /salud es pública. null hasta la primera cuenta; se vuelve a contar a lo más cada minuto.
+app.get('/salud', async (c) => {
+  if (performance.now() - sinComunidades.visto > 60_000) void contarSinComunidades().catch(() => {});
+  return c.json({ ok: true, valkey: await valkey.ping(), cifrado: cifradoActivo(), lecturas: estadoLecturas, cuentasSinComunidades: sinComunidades.n, version: process.env.VERSION ?? 'desarrollo' });
+});
 
 const segura = () => ({ httpOnly: true, sameSite: 'Strict', secure: process.env.NODE_ENV === 'production' }) as const;
 const cookieSesion = () => ({ ...segura(), path: '/api', maxAge: DIAS_SESION * 86400 });
@@ -1715,8 +1743,9 @@ app.get('/jornada/:comunidad/en-vivo', solo(...BRIGADA), lee(), (c) => {
     let abierto = true;
     stream.onAbort(() => { abierto = false; despertar?.(); });
     const conteo = await leerConteo(comunidad);
-    // La cuenta se relee antes de cada mensaje: si le cambiaron el rol con el tablero abierto, manda el nuevo.
-    const rolAhora = async () => { const r = (await autenticar(c, false))?.cuenta.rol; return r && BRIGADA.includes(r) ? r : null; };
+    // La cuenta se relee antes de cada mensaje: si le cambiaron el rol con el tablero abierto, manda el nuevo;
+    // y si le quitaron esta comunidad, se cierra. Sale de la misma lectura de la cuenta: no cuesta otra consulta.
+    const rolAhora = async () => { const cuenta = (await autenticar(c, false))?.cuenta; return cuenta && BRIGADA.includes(cuenta.rol) && entraA(cuenta, comunidad) ? cuenta.rol : null; };
     const alAbrir = await rolAhora();
     if (alAbrir) await stream.writeSSE({ event: 'estado', data: JSON.stringify(vista(alAbrir, 'conteo', conteo)) });
     else abierto = false;
@@ -2827,7 +2856,7 @@ if (process.env.NODE_ENV !== 'test') {
     for (const p of pendientesDe(ORGANIZACION)) console.warn(`[organizacion] NO USAR CON PACIENTES REALES: ${p}`);
     cifradoActivo(); // carga la llave al arrancar: avisa en el log si falta CLAVE_DATOS
     // Si Valkey no contestó antes de confirmar la llave, se vuelve a intentar: hasta entonces todo responde 503.
-    const arrancar = () => { preparar().then((m) => console.log(`[busqueda] motor: ${m}`)).catch((e) => { console.error('[preparar]', e); if (e instanceof LlaveDistinta) process.exit(1); if (!llave.confirmada) setTimeout(arrancar, 5000); }); };
+    const arrancar = () => { preparar().then((m) => { console.log(`[busqueda] motor: ${m}`); void contarSinComunidades().then((n) => { const aviso = avisoSinComunidades(n); if (aviso) console.warn(aviso); }).catch((e) => console.error('[alcance] no se pudieron contar las cuentas sin comunidades:', (e as Error).message)); }).catch((e) => { console.error('[preparar]', e); if (e instanceof LlaveDistinta) process.exit(1); if (!llave.confirmada) setTimeout(arrancar, 5000); }); };
     arrancar();
     // Si el modelo está activado, lo precalienta en segundo plano: la primera respuesta en frío tarda ~20–30 s.
     usarModelo(ASISTENTE_BIN, { calentar: true }, 60_000).then((r) => console.log(

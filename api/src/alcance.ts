@@ -8,6 +8,8 @@
 //   antes de este cambio quedan así hasta que se les asigne: ver «Comunidades de cada cuenta» en docs/despliegue.md.
 // - Se revisa en un solo lugar, `revisarAlcance`, que corre antes de cada ruta. Cada ruta declara aquí
 //   su regla; una ruta sin regla responde 403 a todos (test/alcance.casos.ts recorre las rutas).
+// - Va antes que la bitácora de lecturas (`lee()` en index.ts): lo que aquí se rechaza no deja renglón de «leyó»,
+//   y de una lista filtrada se anota solo lo que se entregó.
 // - Manda la comunidad de la ficha (la viva, si se unió a otra), no la del lugar de la visita.
 import type { Context, Next } from 'hono';
 import { matchedRoutes } from 'hono/route';
@@ -25,8 +27,11 @@ type Regla =
   | { tipo: 'paciente'; param: string }
   /** `:param` es el id de un estudio. */
   | { tipo: 'estudio'; param: string }
-  /** Devuelve filas de varias comunidades: se quitan las ajenas. `filas`: el campo que las trae, si no es el cuerpo entero. */
-  | { tipo: 'lista'; filas?: string; comunidadDe: (fila: any) => unknown }
+  /**
+   * Devuelve filas de varias comunidades: se quitan las ajenas. `filas`: el campo que las trae, si no es el cuerpo entero.
+   * `pacienteDe`: de qué paciente es cada fila (por omisión `fila.paciente.id`), para que la bitácora de lecturas no la cuente.
+   */
+  | { tipo: 'lista'; filas?: string; comunidadDe: (fila: any) => unknown; pacienteDe?: (fila: any) => unknown }
   /** La ruta misma quita lo ajeno con `c.get('alcance')`, porque filtrar la respuesta ya hecha no alcanza. `como` dice cómo. */
   | { tipo: 'la-ruta'; como: string }
   /** El lote de un teléfono: cada evento dice o toca a una paciente. Se revisa evento por evento. */
@@ -95,6 +100,11 @@ export type Lecturas = {
    * de las validaciones), sin que esta revisión tenga que saber qué hace cada ruta.
    */
   comoSiNoExistiera(c: Context, patron: string, param: string): Promise<Response>;
+  /**
+   * Si esta petición es la que `comoSiNoExistiera` volvió a meter. Esa ya trae un id inventado y sigue de largo;
+   * sin esto, un id que no existe volvería a entrar sin fin.
+   */
+  esReentrada?(c: Context): boolean;
   /** La comunidad de la ficha viva de esa paciente; null si no existe. */
   comunidadDePaciente(id: string): Promise<string | null>;
   /** De qué paciente es ese estudio; null si no se encuentra. */
@@ -121,6 +131,12 @@ export type Alcance = {
   comunidades: string[] | null;
   /** En /sync: la posición de los eventos que tocan a una paciente ajena. */
   ajenas: Set<number>;
+  /**
+   * En una ruta de lista: quita de la respuesta las filas ajenas y dice de qué pacientes eran. Corre una sola vez.
+   * La llama `lee()` antes de anotar la lectura, para que el renglón diga solo lo que se entregó; si la ruta no
+   * lleva `lee()`, la llama esta revisión al final. En las demás rutas no hace nada.
+   */
+  soloLoSuyo(c: Context): Promise<Set<string>>;
 };
 /** Con lo que /sync rechaza un evento ajeno, en el protocolo que rechaza por evento. No reintentable: el teléfono deja
  * de mandarlo solo y ofrece reintentarlo a mano (cuando coordinación asigne la comunidad) o descartarlo. Reintentable
@@ -171,6 +187,7 @@ export function revisarAlcance(leer: Lecturas) {
       entraAPaciente: async (id) => { if (sinLimite(cuenta)) return true; const comunidad = await leer.comunidadDePaciente(id); return comunidad === null || entraA(cuenta, comunidad); },
       comunidades: sinLimite(cuenta) ? null : lista(cuenta),
       ajenas: new Set(),
+      soloLoSuyo: async () => new Set(),
     };
     c.set('alcance', alcance);
     if (regla.tipo === 'coordinacion') return cuenta.rol === 'coordinacion' ? next() : c.json(NO, 403);
@@ -185,9 +202,11 @@ export function revisarAlcance(leer: Lecturas) {
       if (id === null) return c.json(NO, 403);
       const pacienteId = regla.tipo === 'paciente' ? id : await leer.pacienteDeEstudio(id);
       const comunidad = pacienteId === null ? null : await leer.comunidadDePaciente(pacienteId);
-      // Lo que no existe sigue de largo: la ruta contesta su 404 sin haber enseñado nada. Una ajena recibe esa
-      // misma respuesta: con otra, probar ids diría cuáles existen.
-      return comunidad === null || entraA(cuenta, comunidad) ? next() : leer.comoSiNoExistiera(c, ruta.path, regla.param);
+      if (comunidad !== null && entraA(cuenta, comunidad)) return next();
+      // Una ajena recibe lo que la ruta contesta cuando el id no existe: con otra respuesta, probar ids diría cuáles
+      // existen. Y la que de verdad no existe da la misma vuelta (la petición entra otra vez con un id inventado):
+      // si solo la ajena la diera, tardaría el doble y el tiempo diría lo que la respuesta calla.
+      return leer.esReentrada?.(c) ? next() : leer.comoSiNoExistiera(c, ruta.path, regla.param);
     }
     if (regla.tipo === 'sync') {
       // Con el protocolo que contesta evento por evento, la ruta rechaza solo los ajenos (RECHAZO_AJENO) y lo
@@ -201,16 +220,26 @@ export function revisarAlcance(leer: Lecturas) {
     }
 
     // Lista: la ruta la arma completa y aquí se quitan las filas ajenas. Una fila sin comunidad no pasa.
+    let hecho = false;
+    alcance.soloLoSuyo = async () => {
+      const quitadas = new Set<string>();
+      if (hecho || c.res.status !== 200) return quitadas;
+      hecho = true;
+      const cuerpo: any = await c.res.json().catch(() => undefined);
+      const filas = regla.filas ? cuerpo?.[regla.filas] : cuerpo;
+      const cabeceras = new Headers(c.res.headers);
+      cabeceras.delete('content-length');
+      cabeceras.delete('etag');
+      c.res = undefined;
+      if (!Array.isArray(filas)) { c.res = Response.json({ error: 'No se pudo revisar el alcance de esta respuesta.' }, { status: 500 }); return quitadas; }
+      const pacienteDe = regla.pacienteDe ?? ((fila: any) => fila?.paciente?.id);
+      const suyas = filas.filter((fila) => entraA(cuenta, regla.comunidadDe(fila)));
+      const entregadas = new Set(suyas.map(pacienteDe));
+      for (const fila of filas) { const id = pacienteDe(fila); if (typeof id === 'string' && !entregadas.has(id)) quitadas.add(id); }
+      c.res = new Response(JSON.stringify(regla.filas ? { ...cuerpo, [regla.filas]: suyas } : suyas), { status: 200, headers: cabeceras });
+      return quitadas;
+    };
     await next();
-    if (c.res.status !== 200) return;
-    const cuerpo: any = await c.res.json().catch(() => undefined);
-    const filas = regla.filas ? cuerpo?.[regla.filas] : cuerpo;
-    const cabeceras = new Headers(c.res.headers);
-    cabeceras.delete('content-length');
-    cabeceras.delete('etag');
-    c.res = undefined;
-    if (!Array.isArray(filas)) { c.res = Response.json({ error: 'No se pudo revisar el alcance de esta respuesta.' }, { status: 500 }); return; }
-    const suyas = filas.filter((fila) => entraA(cuenta, regla.comunidadDe(fila)));
-    c.res = new Response(JSON.stringify(regla.filas ? { ...cuerpo, [regla.filas]: suyas } : suyas), { status: 200, headers: cabeceras });
+    await alcance.soloLoSuyo(c);
   };
 }
