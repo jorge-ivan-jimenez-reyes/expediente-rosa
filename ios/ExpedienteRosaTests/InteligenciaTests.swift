@@ -104,15 +104,24 @@ final class InteligenciaTests: XCTestCase {
         XCTAssertEqual(p.nacimiento, "1968-07-03", "sin la revisión de dudas, la fecha corta llega")
         XCTAssertNil(RevisionHoja.sinDudas(p, dudosos: [], texto: texto).nacimiento)
 
-        // De un «13/7» sale un 3 de julio: el valor ya no es el de la hoja, pero el renglón sigue teniendo una fecha corta.
+        // De un «13/7» el modelo saca un 3 de julio: ese valor no está suelto en la hoja y ya no llega.
         let trece = "Nombre: Ana Ruiz Pérez\nNació el 13/7/1968\nComunidad: Prueba"
         let q = RevisionHoja.paciente(generada("1968-07-03"), texto: trece)
-        XCTAssertEqual(q.nacimiento, "1968-07-03")
+        XCTAssertNil(q.nacimiento)
         XCTAssertNil(RevisionHoja.sinDudas(q, dudosos: [], texto: trece).nacimiento)
 
         let completa = "Nombre: Ana Ruiz Pérez\nFecha de nacimiento: 03/07/1968\nComunidad: Prueba"
         let r = RevisionHoja.paciente(generada("03/07/1968"), texto: completa)
         XCTAssertEqual(RevisionHoja.sinDudas(r, dudosos: [], texto: completa).nacimiento, "1968-07-03", "una fecha completa sí pasa")
+    }
+
+    func testUnaFechaDelModeloNoValeSiEnLaHojaTieneOtroDigitoPegado() {
+        XCTAssertNil(RevisionHoja.fechaEscrita("1968-11-03", en: "nacio el 13/11/1968"), "el modelo perdió el 1 de 13")
+        XCTAssertNil(RevisionHoja.fechaEscrita("1968-11-03", en: "nacio el 3/11/19680"))
+        XCTAssertNil(RevisionHoja.fechaEscrita("1968-03-11", en: "nacio el 111/03/1968"), "tampoco volteada")
+        XCTAssertEqual(RevisionHoja.fechaEscrita("1968-11-03", en: "nacio el 3/11/1968."), "3/11/1968")
+        XCTAssertEqual(RevisionHoja.fechaEscrita("1968-11-03", en: "13/11/1968 y 03/11/1968"), "03/11/1968", "la segunda sí está suelta")
+        XCTAssertEqual(RevisionHoja.fechaEscrita("1968-03-11", en: "nacio el 03/11/1968"), "03/11/1968", "volteada y suelta")
     }
 
     func testLaComunidadEscritaSinConfirmarSeAvisa() {

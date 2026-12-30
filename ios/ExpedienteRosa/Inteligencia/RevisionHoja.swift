@@ -240,10 +240,22 @@ enum RevisionHoja {
         guard let (a, m, d) = FechasIA.componentes(f) else { return nil }
         let candidatos = [String(format: "%02d/%02d/%04d", d, m, a), String(format: "%d/%d/%04d", d, m, a),
                           String(format: "%02d-%02d-%04d", d, m, a), String(format: "%04d-%02d-%02d", a, m, d)]
-        if let escrita = candidatos.first(where: { todo.contains($0) }) { return escrita }
+        if let escrita = candidatos.first(where: { suelta($0, en: todo) }) { return escrita }
         // El modelo volteó día y mes: si la versión volteada sí está en la hoja, se usa esa.
         let volteada = String(format: "%02d/%02d/%04d", m, d, a)
-        return d <= 12 && todo.contains(volteada) ? volteada : nil
+        return d <= 12 && suelta(volteada, en: todo) ? volteada : nil
+    }
+
+    /// La fecha está en la hoja sin otro dígito pegado: «3/11/1968» no está en «13/11/1968».
+    static func suelta(_ fecha: String, en todo: String) -> Bool {
+        var desde = todo.startIndex
+        while let r = todo.range(of: fecha, range: desde..<todo.endIndex) {
+            let antes = r.lowerBound > todo.startIndex ? todo[todo.index(before: r.lowerBound)] : " "
+            let despues = r.upperBound < todo.endIndex ? todo[r.upperBound] : " "
+            if !antes.isNumber && !despues.isNumber { return true }
+            desde = todo.index(after: r.lowerBound)
+        }
+        return false
     }
 
     static func primerGrupo(_ r: Regex<(Substring, Substring)>, en s: String) -> String? {
