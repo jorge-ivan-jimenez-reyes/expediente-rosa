@@ -414,7 +414,7 @@
     function llenarComunidades() {
       const lista = comunidadesConocidas.filter((c) => !filtros.estado || c.estado === filtros.estado);
       selComunidad.replaceChildren(h('option', { value: '' }, 'Todas'),
-        lista.map((c) => h('option', { value: c.comunidad, selected: c.comunidad === filtros.comunidad }, c.comunidad)));
+        ...lista.map((c) => h('option', { value: c.comunidad, selected: c.comunidad === filtros.comunidad }, c.comunidad)));
     }
 
     async function cargar() {

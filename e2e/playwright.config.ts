@@ -3,6 +3,11 @@ import { defineConfig } from '@playwright/test';
 // El ambiente (API, Valkey y datos ficticios) lo levanta scripts/e2e-local.sh; aquí solo se le apunta.
 const base = process.env.E2E_URL ?? 'http://localhost:8787';
 
+// Estas pruebas escriben (sync, jornadas, interpretaciones): solo se permiten contra un ambiente local y efímero.
+if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(base).hostname)) {
+  throw new Error(`E2E_URL debe apuntar a localhost; se recibió ${new URL(base).hostname}`);
+}
+
 export default defineConfig({
   testDir: 'pruebas',
   globalSetup: './preparar.ts',

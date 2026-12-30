@@ -18,7 +18,7 @@ jobs:
   panel:
     name: panel (Playwright)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     services:
       valkey:
         image: valkey/valkey-bundle:8

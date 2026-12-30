@@ -92,9 +92,6 @@ test.describe('coordinación', () => {
     });
 
     test('tablero: la lista «Comunidad» trae las comunidades y filtra', async ({ page }) => {
-      // Defecto del panel: en panel/app.js:416 las opciones se pasan a replaceChildren como arreglo, sin «...», y
-      // el navegador las convierte en texto: la lista solo ofrece «Todas». Al corregirlo esta prueba pasa y se quita la marca.
-      test.fail(true, 'panel/app.js:416: la lista de comunidades queda vacía');
       await abrir(page, 'tablero', 'Tablero');
       await expect(page.locator('#vista dl.cifras')).toBeVisible();
       await page.getByLabel('Comunidad', { exact: true }).selectOption('San Martín Peras', { timeout: 3_000 });
