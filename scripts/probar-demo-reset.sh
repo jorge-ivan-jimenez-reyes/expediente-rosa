@@ -145,10 +145,12 @@ prepara "${DEMO_BIEN[@]}"; candado 1; corre
 igual "el pid ahora es de otro programa: el reinicio corre" "$CODIGO" 0
 prepara DEMO=1; candado; respalda; no_pasa "candado recién tomado, todavía sin pid"
 prepara DEMO=1; candado; viejo "$C"; respalda; pasa "candado sin pid que ya tiene rato"
-prepara DEMO=1; candado "$VIVO"; viejo "$C/pid"; respalda; pasa "candado vencido por viejo, aunque el proceso siga"
+prepara DEMO=1; candado "$VIVO"; viejo "$C/pid"; respalda; no_pasa "candado viejo de una operación que sigue viva"
+[[ "$(cat "$C/pid")" == "$VIVO" ]] && ok "y la edad no le quita el candado" || falla "le quitó el candado por viejo"
+prepara DEMO=1; candado "$VIVO"; COLUMNS=20 respalda; no_pasa "con COLUMNS exportada, que le corta la salida a ps"
 prepara DEMO=1; candado "no-es-un-pid"; respalda; pasa "candado con basura en el pid"
-prepara DEMO=1; candado 1; mkdir "$C.relevo"; viejo "$C.relevo"; respalda; pasa "otro murió quitando el candado"
-[[ ! -e "$C.relevo" ]] && ok "y no queda el turno de relevo" || falla "quedó $C.relevo"
+prepara DEMO=1; candado; echo 1 > "$C/relevo.1"; respalda; no_pasa "otro lo está relevando ahora"
+prepara DEMO=1; candado; echo 1 > "$C/relevo.1"; viejo "$C"; respalda; pasa "otro murió relevando el candado"
 if [[ $(id -u) != 0 ]]; then
   prepara DEMO=1; chmod 555 "$S"; respalda; chmod 755 "$S"
   trae "sin permiso para el candado: el respaldo sigue, como antes de que hubiera candado" "$SALIDA" "falta RESPALDO_LLAVE_PUBLICA"
@@ -157,11 +159,68 @@ if [[ $(id -u) != 0 ]]; then
   prepara "${DEMO_BIEN[@]}"; chmod 555 "$S"; corre; chmod 755 "$S"
   intacta "sin permiso para el candado, el reinicio"; trae "dice que es por permiso" "$SALIDA" "no se puede crear el candado"
   no_trae "y no que corre otra" "$SALIDA" "ya corre otra operación"
-  prepara DEMO=1; candado 1; chmod 555 "$S"; respalda; chmod 755 "$S"
-  trae "candado muerto que no se deja quitar: el respaldo sigue" "$SALIDA" "falta RESPALDO_LLAVE_PUBLICA"
+  prepara DEMO=1; candado 1; chmod 555 "$C"; respalda
+  trae "candado muerto que no se deja relevar: el respaldo sigue" "$SALIDA" "falta RESPALDO_LLAVE_PUBLICA"
+  trae "y avisa" "$SALIDA" "se sigue sin candado"
+  igual "sin tocarlo" "$(cat "$C/pid")" 1
+  chmod 755 "$C"; prepara "${DEMO_BIEN[@]}"; candado 1; chmod 555 "$C"; corre
+  intacta "candado muerto que no se deja relevar, el reinicio"; trae "dice que hay que borrarlo" "$SALIDA" "Bórralo a mano"
+  chmod 755 "$C"
 else
   echo "  SIN COMPROBAR: corriendo como root no se puede probar la falta de permiso para el candado"
 fi
+
+echo "El candado, por dentro"
+# unidad <órdenes>: candado.sh cargado en un bash aparte, parado en el servidor de juguete.
+unidad() { CODIGO=0; (cd "$S" && VIVO=$VIVO bash -c 'set -euo pipefail; falla() { echo "falla: $1"; exit 1; }; source scripts/candado.sh; '"$1") > "$T/salida" 2>&1 || CODIGO=$?; SALIDA=$(cat "$T/salida"); }
+prepara; unidad 'toma_candado; [[ "$(cat .candado-operacion/pid)" == $$ ]]; suelta_candado; [[ ! -e .candado-operacion ]]'
+igual "lo toma con su pid y lo suelta" "$CODIGO" 0
+prepara; unidad 'toma_candado; echo $VIVO > .candado-operacion/pid; suelta_candado'
+igual "si mientras tanto pasó a otro, al salir no se lo quita" "$CODIGO-$(cat "$C/pid" 2>/dev/null)" "0-$VIVO"
+prepara; unidad 'toma_candado; mv .candado-operacion/pid .candado-operacion/relevo.1; (sleep 0.3; mv .candado-operacion/relevo.1 .candado-operacion/pid) & suelta_candado; wait'
+[[ $CODIGO == 0 && ! -e "$C" ]] && ok "si al soltar alguien se llevó el pid para mirarlo, espera a que vuelva y suelta" || falla "no soltó el candado"
+# Entre que uno ve al muerto y se lleva su pid, otro lo releva: lo que se llevó es de uno vivo, y lo devuelve.
+prepara; candado 1; unidad 'mv() { [[ "$1" != */pid ]] || echo $VIVO > "$1"; command mv "$@"; }; toma_candado; echo ENTRA'
+igual "si otro relevó al muerto justo antes, no entra" "$CODIGO-$(grep -c 'ya corre otra operación' "$T/salida")-$(grep -c ENTRA "$T/salida")" "1-1-0"
+igual "y le devuelve el candado, sin restos" "$(cat "$C/pid" 2>/dev/null)-$(ls "$C" | tr '\n' ' ')" "$VIVO-pid "
+# Sin ps no se puede mirar al dueño: solo entonces cuenta la edad.
+mkdir "$T/sin-ps"; for h in stat date mkdir cat chmod ln rm mv rmdir grep sleep basename id; do ln -s "$(command -v "$h")" "$T/sin-ps/$h"; done
+SIN_PS='PATH='"$T/sin-ps"'; toma_candado; echo ENTRA'
+prepara; candado "$VIVO"; unidad "$SIN_PS"; igual "sin ps, un candado con pid reciente se respeta" "$CODIGO-$(cat "$C/pid")" "1-$VIVO"
+prepara; candado "$VIVO"; viejo "$C/pid"; unidad "$SIN_PS"; trae "sin ps, uno de más de seis horas se releva" "$SALIDA" ENTRA
+
+echo "Un candado muerto y varios a la vez: entra uno"
+# Cada uno, ya con el candado, crea la carpeta «dentro» y la quita al salir: si la encuentra, hay dos dentro.
+K="$T/carrera"; mkdir -p "$K/scripts"; cp scripts/candado.sh "$K/scripts/"
+cat > "$K/scripts/respaldar.sh" <<'FIN'
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+falla() { echo "$1" > "no.$$"; exit 1; }
+source scripts/candado.sh
+# La mitad llega junta, al candado muerto; la otra mitad, repartida, mientras el que entró trabaja y suelta.
+(( $$ % 2 )) || sleep "0.$(printf %02d $((RANDOM % 25)))"
+toma_candado; trap suelta_candado EXIT
+mkdir dentro 2>/dev/null || { echo dos > "dos.$$"; exit 3; }
+sleep 0.05
+echo si > "si.$$"; rmdir dentro
+FIN
+chmod +x "$K/scripts/respaldar.sh"
+RONDAS=${CARRERA_RONDAS:-150} A_LA_VEZ=${CARRERA_PROCESOS:-8} DOS=0 NADIE=0 RESTOS=0 RAROS=0
+for _ in $(seq "$RONDAS"); do
+  rm -rf "$K/.candado-operacion" "$K/dentro" "$K"/si.* "$K"/no.* "$K"/dos.*
+  mkdir "$K/.candado-operacion"; echo "$MUERTO" > "$K/.candado-operacion/pid"
+  for _ in $(seq "$A_LA_VEZ"); do "$K/scripts/respaldar.sh" > /dev/null 2>&1 & done
+  wait $(jobs -p | grep -vx "$VIVO") 2>/dev/null || true
+  [[ -z "$(ls "$K" | grep '^dos\.' || true)" ]] || DOS=$((DOS + 1))
+  [[ -n "$(ls "$K" | grep '^si\.' || true)" ]] || NADIE=$((NADIE + 1))
+  [[ ! -e "$K/.candado-operacion" ]] || RESTOS=$((RESTOS + 1))
+  RAROS=$((RAROS + $(cat "$K"/no.* 2>/dev/null | grep -vc 'ya corre otra operación' || true)))
+done
+igual "$A_LA_VEZ a la vez, $RONDAS rondas: rondas con dos dentro" "$DOS" 0
+igual "rondas en que no entró nadie" "$NADIE" 0
+igual "rondas en que quedó el candado puesto" "$RESTOS" 0
+igual "los que no entran es porque ya corre otra" "$RAROS" 0
 kill "$VIVO"; wait "$VIVO" 2>/dev/null || true; VIVO=
 
 echo "Servidor de demostración"
