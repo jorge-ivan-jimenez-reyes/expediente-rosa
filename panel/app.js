@@ -45,10 +45,23 @@
   const fmt = new Intl.NumberFormat('es-MX');
   const n = (x) => fmt.format(x ?? 0);
   const TZ = 'America/Mexico_City';
-  const fechaCorta = (iso) => new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'short', timeZone: TZ }).format(new Date(iso.length === 10 ? iso + 'T12:00:00-06:00' : iso)).replace('.', '');
-  const hora = (iso) => new Intl.DateTimeFormat('es-MX', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: TZ }).format(new Date(iso));
-  const diaDe = (iso) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date(iso));
+  // Una fecha que no se puede leer (vacía, mal escrita, de otro tipo) se dice; nunca tumba la vista.
+  const FECHA_MALA = 'fecha inválida';
+  const cadena = (v) => (typeof v === 'string' ? v : '');
+  const soloDia = (v) => /^\d{4}-\d{2}-\d{2}$/.test(cadena(v));
+  const fechaDe = (v) => {
+    const d = v instanceof Date ? v : cadena(v) ? new Date(soloDia(v) ? v + 'T12:00:00-06:00' : v) : null;
+    return d && !Number.isNaN(d.getTime()) ? d : null;
+  };
+  const conFecha = (v, opciones, local = 'es-MX') => {
+    const d = fechaDe(v);
+    return d ? new Intl.DateTimeFormat(local, { ...opciones, timeZone: TZ }).format(d) : FECHA_MALA;
+  };
+  const fechaCorta = (iso) => conFecha(iso, { day: 'numeric', month: 'short' }).replace('.', '');
+  const hora = (iso) => conFecha(iso, { hour: '2-digit', minute: '2-digit', hour12: false });
+  const diaDe = (iso) => conFecha(iso, {}, 'en-CA');
   function cuando(iso) {
+    if (!fechaDe(iso)) return FECHA_MALA;
     const d = diaDe(iso), hoy = diaDe(new Date().toISOString());
     const ayer = diaDe(new Date(Date.now() - 86400000).toISOString());
     if (d === hoy) return `hoy, ${hora(iso)}`;
@@ -57,7 +70,8 @@
   }
   const nombreCompleto = (p) => [p.nombre, p.apellidoPaterno, p.apellidoMaterno].filter(Boolean).join(' ') || p.apellidos || '';
   const edadDe = (nac) => {
-    const [a, m, d] = nac.split('-').map(Number), hoy = new Date();
+    if (!fechaDe(cadena(nac).slice(0, 10))) return null;
+    const [a, m, d] = nac.slice(0, 10).split('-').map(Number), hoy = new Date();
     return hoy.getFullYear() - a - ((hoy.getMonth() + 1 < m || (hoy.getMonth() + 1 === m && hoy.getDate() < d)) ? 1 : 0);
   };
   const plural = (k, uno, varios) => `${n(k)} ${k === 1 ? uno : varios}`;
@@ -755,16 +769,17 @@
   // Coordinación dice a qué comunidad va la brigada y cuándo. Los teléfonos
   // bajan solos a las pacientes de esa comunidad antes de salir.
   const DIAS_JORNADAS = 60;
-  const fechaDia = (dia) => new Date(dia + 'T12:00:00-06:00');
+  const fechaDia = (dia) => fechaDe(cadena(dia).slice(0, 10)) || new Date(NaN);
   const partesFecha = (dia) => {
     const d = fechaDia(dia);
-    const f = (o) => new Intl.DateTimeFormat('es-MX', { ...o, timeZone: TZ }).format(d).replace('.', '');
+    const f = (o) => conFecha(d, o).replace('.', '');
     return { semana: f({ weekday: 'short' }), dia: f({ day: 'numeric' }), mes: f({ month: 'short' }), largo: f({ weekday: 'long', day: 'numeric', month: 'long' }) };
   };
   const hoyDia = () => diaDe(new Date().toISOString());
   const diasHasta = (dia) => Math.round((fechaDia(dia) - fechaDia(hoyDia())) / 86400000);
   const faltan = (dia) => {
     const k = diasHasta(dia);
+    if (Number.isNaN(k)) return 'Fecha inválida';
     if (k === 0) return 'Hoy';
     if (k === 1) return 'Mañana';
     if (k < 0) return `Hace ${plural(-k, 'día', 'días')}`;
@@ -802,7 +817,7 @@
         meta.textContent = '';
         return;
       }
-      jornadas = (rj.datos || []).slice().sort((a, b) => a.fecha.localeCompare(b.fecha));
+      jornadas = (rj.datos || []).slice().sort((a, b) => cadena(a.fecha).localeCompare(cadena(b.fecha)));
       pintar();
     }
 
@@ -979,7 +994,7 @@
 
     function agregar(j) {
       jornadas.push(j);
-      jornadas.sort((a, b) => a.fecha.localeCompare(b.fecha));
+      jornadas.sort((a, b) => cadena(a.fecha).localeCompare(cadena(b.fecha)));
       if (!ul.isConnected) cuerpo.replaceChildren(ul);
       const i = jornadas.indexOf(j);
       const li = fila(j, i === 0);
@@ -1155,8 +1170,7 @@
     dedo: 'Dedo', lapiz: 'Lápiz', mouse: 'Mouse',
   };
   const CON_VALOR = new Set(['tipo', 'resultado', 'etapa', 'conducta', 'firma.metodo', 'declarado.resultado', 'declarado.etapa', 'declarado.conducta']);
-  const fechaLarga = (iso) => new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'short', year: 'numeric', ...(iso.length > 10 ? { hour: '2-digit', minute: '2-digit', hour12: false } : {}), timeZone: TZ })
-    .format(new Date(iso.length === 10 ? iso + 'T12:00:00-06:00' : iso));
+  const fechaLarga = (iso) => conFecha(iso, { day: 'numeric', month: 'short', year: 'numeric', ...(cadena(iso).length > 10 ? { hour: '2-digit', minute: '2-digit', hour12: false } : {}) });
   const mayuscula = (t) => t[0].toUpperCase() + t.slice(1);
   const nombreCampo = (campo) => mayuscula(ETIQUETA_CAMPO[campo] || CAMPOS[campo] || campo); // uno que no conocemos se ve con su nombre, no se esconde
   function valorDe(campo, v) {
@@ -1306,8 +1320,8 @@
       if (uso === 'oculto' && !valor) return null;
       return dato(campo === 'idExterno' ? org.etiquetas.idExterno : nombreCampo(campo), valor || (uso === 'obligatorio' ? h('span', { class: 'falta' }, 'Falta') : 'Sin dato'));
     };
-    const estudios = (p.estudios || []).slice().sort((a, b) => b.fecha.localeCompare(a.fecha));
-    const visitas = (p.visitas || []).slice().sort((a, b) => b.fecha.localeCompare(a.fecha));
+    const estudios = (p.estudios || []).slice().sort((a, b) => cadena(b.fecha).localeCompare(cadena(a.fecha)));
+    const visitas = (p.visitas || []).slice().sort((a, b) => cadena(b.fecha).localeCompare(cadena(a.fecha)));
     const seccion = (id, titulo, sub, ...hijos) => h('section', { class: 'panel', 'aria-labelledby': id },
       h('div', { class: 'panel-cabeza' }, h('h2', { class: 'panel-titulo', id }, titulo), sub ? h('p', {}, sub) : null), ...hijos);
     const tabla = (cabezas, filas) => h('div', { class: 'tabla-caja' }, h('table', {},
@@ -1325,7 +1339,7 @@
         configurable('municipio', p.municipio), configurable('entidadNacimiento', p.entidadNacimiento), configurable('idExterno', p.idExterno ?? p.idEira))),
       seccionConsentimiento(p, seccion),
       seccion('t-estudios', 'Estudios', plural(estudios.length, 'estudio', 'estudios'), estudios.length ? tabla(['Fecha', 'Estudio', 'Resultado', 'Clasificación', 'Etapa', 'Nota'], estudios.map((e) => [
-        fechaLarga(e.fecha.slice(0, 10)), TIPO_ESTUDIO[e.tipo] || e.tipo,
+        fechaLarga(cadena(e.fecha).slice(0, 10)), TIPO_ESTUDIO[e.tipo] || e.tipo,
         h('div', { class: 'persona' }, resultado(e), e.declarado?.resultado ? h('small', {}, `El teléfono decía: ${VALOR[e.declarado.resultado] || e.declarado.resultado}`) : null),
         h('div', { class: 'persona' }, e.clasificacion || 'Sin dato', e.conducta ? h('small', {}, VALOR[e.conducta] || e.conducta) : null), VALOR[e.etapa] || e.etapa || 'Sin dato', e.nota || '',
       ])) : h('p', { class: 'tenue' }, 'Sin estudios.')),
@@ -1509,7 +1523,7 @@
     }
   }
 
-  const diaLargo = (iso) => new Intl.DateTimeFormat('es-MX', { weekday: 'long', day: 'numeric', month: 'long', timeZone: TZ }).format(new Date(iso));
+  const diaLargo = (iso) => conFecha(iso, { weekday: 'long', day: 'numeric', month: 'long' });
   function nombreDia(iso) {
     const d = diaDe(iso);
     if (d === diaDe(new Date().toISOString())) return { corto: 'Hoy', largo: diaLargo(iso) };
@@ -1539,9 +1553,9 @@
   function enLotes(filas) {
     const items = [];
     for (let i = 0; i < filas.length;) {
-      const f = filas[i], disp = f.dispositivo, minuto = f.cuando.slice(0, 16);
+      const f = filas[i], disp = f.dispositivo, minuto = cadena(f.cuando).slice(0, 16);
       let j = i + 1;
-      if (disp) while (j < filas.length && filas[j].dispositivo === disp && filas[j].cuando.slice(0, 16) === minuto) j++;
+      if (disp) while (j < filas.length && filas[j].dispositivo === disp && cadena(filas[j].cuando).slice(0, 16) === minuto) j++;
       if (j - i >= MIN_LOTE) { items.push({ lote: filas.slice(i, j) }); i = j; } else { items.push({ fila: f }); i++; }
     }
     return items;
@@ -1704,7 +1718,7 @@
         if (primera) lista.replaceChildren(h('div', { class: 'sin-resultados' }, h('p', { class: 'error' }, `No se pudo leer la bitácora (${porque(r)}).`), h('button', { class: 'boton secundario chico', type: 'button', onclick: cargar }, 'Reintentar')));
         return;
       }
-      const filas = distinguirHomonimos(r.datos || []).sort((a, b) => b.cuando.localeCompare(a.cuando));
+      const filas = distinguirHomonimos(r.datos || []).sort((a, b) => cadena(b.cuando).localeCompare(cadena(a.cuando)));
       const nuevos = primera ? [] : filas.filter((f) => !ids.has(f.id));
       if (!primera && !nuevos.length && filas.length === todas.length) return; // nada cambió: no se repinta
       for (const f of filas) if (f.pacienteId && f.folio) folios.set(f.pacienteId, f.folio);
@@ -1799,7 +1813,7 @@
         if (yo !== pedido || cerrado) return;
         if (!r.ok) { meta.textContent = ''; contenido.replaceChildren(h('p', { class: 'error' }, `No se pudo leer (${porque(r)}).`)); return; }
         const filas = distinguirHomonimos(r.datos || []).filter((f) => f.pacienteId === pacienteId || f.otraPacienteId === pacienteId)
-          .sort((a, b) => b.cuando.localeCompare(a.cuando));
+          .sort((a, b) => cadena(b.cuando).localeCompare(cadena(a.cuando)));
         if (!filas.length) { meta.textContent = 'Sin movimientos.'; contenido.replaceChildren(); return; }
         const primero = filas[filas.length - 1].cuando;
         meta.textContent = `${resumenGrupos(filas)} · desde ${cuando(primero)}`;
