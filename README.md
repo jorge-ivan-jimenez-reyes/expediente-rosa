@@ -122,6 +122,8 @@ cd api && pnpm test
 cd ios && xcodebuild test -scheme ExpedienteRosa -destination 'platform=iOS Simulator,name=iPhone 17'
 ```
 
+El panel web tiene pruebas de punta a punta con Playwright, que corren en cada PR: `scripts/e2e-local.sh` las corre aquí y [docs/e2e.md](docs/e2e.md) dice cómo ver el reporte.
+
 `ProtocoloTests` prueba el contrato común contra un servidor falso que cumple `contrato/ejemplos/protocolo-1.json`: no sustituye a la prueba con la API real. `almacen-v1-cola.store` es un almacén del esquema anterior con cola pendiente y prueba que nadie pierde nada al actualizar.
 
 Dos grupos de la app van aparte:

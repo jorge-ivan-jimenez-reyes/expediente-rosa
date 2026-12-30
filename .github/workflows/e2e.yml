@@ -1,0 +1,85 @@
+name: E2E del panel
+
+# Levanta un ambiente real (Valkey, la API compilada y datos ficticios) y recorre el panel clic por clic con Playwright,
+# en escritorio y en celular. El reporte y las trazas quedan como artefacto de la corrida.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  panel:
+    name: panel (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      valkey:
+        image: valkey/valkey-bundle:8
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      VALKEY_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: api/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: |
+            api/pnpm-lock.yaml
+            e2e/pnpm-lock.yaml
+      # El servicio guarda en disco a cada rato; aquí no hace falta.
+      - run: docker exec ${{ job.services.valkey.id }} valkey-cli config set save ""
+      - name: Compilar la API
+        working-directory: api
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Instalar las pruebas
+        working-directory: e2e
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm tipos
+          echo "PLAYWRIGHT=$(pnpm exec playwright --version | tr -d ' ')" >> "$GITHUB_ENV"
+      - uses: actions/cache@v6
+        id: navegadores
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT }}
+      - name: Instalar Chromium
+        if: steps.navegadores.outputs.cache-hit != 'true'
+        working-directory: e2e
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Dependencias de sistema de Chromium
+        if: steps.navegadores.outputs.cache-hit == 'true'
+        working-directory: e2e
+        run: pnpm exec playwright install-deps chromium
+      # Siembra las cuatro cuentas y las pacientes ficticias, arranca la API y corre la suite.
+      - name: Ambiente y pruebas
+        run: E2E_COMPILADA=1 scripts/e2e-local.sh
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: e2e-panel-reporte
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+            e2e/registro
+          retention-days: 7
+          if-no-files-found: warn
