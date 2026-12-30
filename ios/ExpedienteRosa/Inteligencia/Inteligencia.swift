@@ -114,7 +114,7 @@ enum Inteligencia {
         }
         // Sin nombre ni apellido, la hoja no dice quién es: una comunidad suelta suele ser la dirección impresa.
         if let p = hoja.paciente, p.nombre.isEmpty, p.apellidoPaterno.isEmpty { hoja.paciente = nil; hoja.conModelo = false }
-        hoja.paciente = hoja.paciente.map { RevisionHoja.sinDudas($0, dudosos: dudosos) }
+        hoja.paciente = hoja.paciente.map { RevisionHoja.sinDudas($0, dudosos: dudosos, texto: texto) }
         return hoja
     }
 

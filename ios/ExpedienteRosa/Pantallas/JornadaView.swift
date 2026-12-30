@@ -190,14 +190,19 @@ struct JornadaView: View {
             } label: {
                 Group {
                     // Sin señal no hay qué bajar, pero sí se puede decir en qué comunidad se trabaja.
-                    if preparando { ProgressView() } else { Text(sync.enLinea ? "Bajar" : "Usar") }
+                    if preparando { ProgressView() } else { Text(borradorComunidad.limpio.isEmpty ? "Quitar" : sync.enLinea ? "Bajar" : "Usar") }
                 }
                 .font(.seccion)
                 .frame(minWidth: 64, minHeight: Tema.toque)
             }
             .buttonStyle(.glass)
             .tint(Tema.rosa)
-            .disabled(preparando || borradorComunidad.limpio.isEmpty)
+            .disabled(preparando || borradorComunidad.limpio == comunidad.limpio && (borradorComunidad.limpio.isEmpty || !sync.enLinea))
+        }
+        if let aviso = Self.avisoComunidad(borrador: borradorComunidad, vigente: comunidad) {
+            Label(aviso, systemImage: "exclamationmark.triangle.fill")
+                .font(.nota).foregroundStyle(Tema.ambar)
+                .fixedSize(horizontal: false, vertical: true)
         }
         if let preparadas {
             Label("\(preparadas) pacientes en el teléfono", systemImage: "checkmark.circle.fill")
@@ -298,12 +303,20 @@ struct JornadaView: View {
     }
 
     /// «Bajar», «Usar» o la tecla de aceptar: hasta aquí lo escrito pasa a ser la comunidad de trabajo.
+    /// Vacío también se confirma: así se deja de trabajar en una comunidad.
     private func confirmarComunidad() {
         let escrita = borradorComunidad.limpio
-        guard !escrita.isEmpty, !preparando else { return }
+        guard !preparando else { return }
         comunidad = escrita
         borradorComunidad = escrita
-        if sync.enLinea { Task { await prepararJornada() } }
+        if !escrita.isEmpty, sync.enLinea { Task { await prepararJornada() } }
+    }
+
+    /// Lo escrito todavía no es la comunidad de trabajo: las visitas siguen saliendo con la anterior, y se dice.
+    nonisolated static func avisoComunidad(borrador: String, vigente: String) -> String? {
+        let (escrita, actual) = (borrador.limpio, vigente.limpio)
+        guard escrita != actual else { return nil }
+        return actual.isEmpty ? "Sin confirmar: todavía no hay comunidad de trabajo." : "Sin confirmar: sigues en \(actual)."
     }
 
     private func prepararJornada() async {

@@ -113,9 +113,11 @@ enum RevisionHoja {
         Set(fragmentos.flatMap { $0.matches(of: #/\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{4}/#).compactMap { FechasIA.normalizar(String($0.0)) } })
     }
 
-    /// Una fecha de nacimiento de la que Vision no estaba seguro no pasa al formulario: se escribe a mano.
-    static func sinDudas(_ p: NuevaPaciente, dudosos: [String]) -> NuevaPaciente {
-        guard let n = p.nacimiento, fechas(en: dudosos).contains(n) else { return p }
+    /// Una fecha de nacimiento de la que Vision no estaba seguro, o escrita con el día o el mes de un solo dígito
+    /// (pudo faltarle uno), no pasa al formulario: se escribe a mano.
+    static func sinDudas(_ p: NuevaPaciente, dudosos: [String], texto: String = "") -> NuevaPaciente {
+        let cortas = texto.split(whereSeparator: \.isNewline).map(String.init).filter { fechaCorta(en: $0) }
+        guard let n = p.nacimiento, fechas(en: dudosos + cortas).contains(n) else { return p }
         var p = p
         p.nacimiento = nil
         return p

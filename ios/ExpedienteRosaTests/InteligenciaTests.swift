@@ -53,10 +53,11 @@ final class InteligenciaTests: XCTestCase {
         for h in Self.hojas {
             let lectura = try await LectorTexto.leerConDudas(try Self.imagen(h.archivo))
             let leidos = RevisionHoja.estudios(en: lectura.texto, dudosos: lectura.dudosos)
-            guard leidos.count == h.estudios.count else { continue }   // de eso se queja testVisionLeeLasTresHojas
+            XCTAssertEqual(leidos.count, h.estudios.count, "\(h.archivo): no leyó los mismos estudios")
             for (leido, esperado) in zip(leidos, h.estudios) {
-                guard let fecha = leido.fecha.map(FechasIA.texto), fecha != esperado.1 else { continue }
-                XCTAssertTrue(leido.fechaDudosa, "\(h.archivo): leyó \(fecha) donde dice \(esperado.1) y no lo marcó")
+                let fecha = leido.fecha.map(FechasIA.texto)
+                XCTAssertTrue(fecha == esperado.1 || fecha == nil || leido.fechaDudosa,
+                              "\(h.archivo): leyó \(fecha ?? "-") donde dice \(esperado.1) y no lo marcó")
             }
         }
     }
@@ -89,6 +90,20 @@ final class InteligenciaTests: XCTestCase {
         let p = NuevaPaciente(nombre: "Juana", apellidoPaterno: "Gómez", nacimiento: "1968-07-03", comunidad: "Prueba")
         XCTAssertNil(RevisionHoja.sinDudas(p, dudosos: ["F. nac.: 03/07/1968"]).nacimiento, "se escribe a mano")
         XCTAssertEqual(RevisionHoja.sinDudas(p, dudosos: ["Edad: 52", "20/08/2023 Ultrasonido"]), p)
+        XCTAssertNil(RevisionHoja.sinDudas(p, dudosos: [], texto: "Nombre: Juana Gómez\nF. nac.: 3/7/1968").nacimiento, "pudo faltarle un dígito")
+        XCTAssertEqual(RevisionHoja.sinDudas(p, dudosos: [], texto: "F. nac.: 03/07/1968\n5/8/2023 Ultrasonido"), p, "la fecha corta es de otro renglón")
+    }
+
+    func testUnNacimientoEscritoCortoNoPasaAunqueVisionEsteSeguro() async {
+        let hoja = await Inteligencia.interpretarHoja(texto: "Nombre: Ana Ruiz Pérez\nFecha de nacimiento: 3/7/1968\nComunidad: Prueba", conModelo: false)
+        XCTAssertNil(hoja.paciente?.nacimiento)
+    }
+
+    func testLaComunidadEscritaSinConfirmarSeAvisa() {
+        XCTAssertNil(JornadaView.avisoComunidad(borrador: " San Martín ", vigente: "San Martín"))
+        XCTAssertEqual(JornadaView.avisoComunidad(borrador: "Huejuquilla", vigente: "San Martín"), "Sin confirmar: sigues en San Martín.")
+        XCTAssertEqual(JornadaView.avisoComunidad(borrador: "", vigente: "San Martín"), "Sin confirmar: sigues en San Martín.")
+        XCTAssertNotNil(JornadaView.avisoComunidad(borrador: "Huejuquilla", vigente: ""))
     }
 
     func testLosEstudiosDeLaHojaNoSeGuardanYLaPantallaLoDice() async {
