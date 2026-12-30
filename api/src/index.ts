@@ -973,6 +973,8 @@ local function iguales(x, y)
   for i, v in ipairs(x) do if v ~= y[i] then return false end end
   return true
 end
+-- La ficha que queda hereda campos de la otra: si cambió desde que se leyó, se vuelve a leer para no pisar la corrección.
+if leido.versionA and version(KEYS[1]) ~= leido.versionA then return 'releer' end
 if version(KEYS[2]) ~= leido.version
   or not iguales(redis.call('LRANGE', KEYS[3], 0, -1), leido.estudios)
   or not iguales(redis.call('ZRANGE', KEYS[4], 0, -1, 'WITHSCORES'), leido.visitas)
@@ -1048,7 +1050,7 @@ async function unir(a: string, b: string, autor: CamposBitacora, vistas?: Versio
       comandoDecision('unir', a, b),
       comandoBitacora({ tipo: 'duplicado-unir', pacienteId: a, otraPacienteId: b, ...autor }),
     ];
-    const leido = { version: ficha.version, estudios: crudos, ids: estudios.map((e) => e.id), visitas, firmas, vistas };
+    const leido = { version: ficha.version, estudios: crudos, ids: estudios.map((e) => e.id), visitas, firmas, vistas, ...(hereda.length ? { versionA: viva!.version } : {}) };
     return {
       estado: (await valkey.eval(
         SCRIPT_UNIR, 9, K.paciente(a), K.paciente(b), K.estudios(b), K.visitas(b), K.duplicados, K.distintas(b), K.distintas(a), K.seguimiento, K.consentimientos(b),
@@ -1662,16 +1664,21 @@ app.get('/seguimiento', solo(...BRIGADA), lee(), sinUnionEnMedio(async (c) => {
   for (const lote of enLotes(infos.map((x, i) => K.paciente(estudios[i]?.pacienteId ?? x.pacienteId ?? '')))) pacientes.push(...(await leerHashes(lote)).map(abrirPaciente));
   const out = [], leidas: string[] = [];
   for (const [i, [estudioId, puntaje]] of chunk2(filas).entries()) {
-    const limite = Number(puntaje), info = infos[i], estudio = estudios[i]?.e, p = pacientes[i];
-    if (!p || !Number.isFinite(limite)) continue; // un plazo ilegible (dato viejo) no tumba la lista
+    const info = infos[i], estudio = estudios[i]?.e, p = pacientes[i];
+    if (!p) continue;
+    // Un plazo ilegible (dato viejo) no tumba la lista ni saca a la paciente de ella: un anormal no desaparece.
+    // Se muestra como vencido y marcado para que alguien lo revise.
+    const ilegible = !Number.isFinite(Number(puntaje)), limite = ilegible ? ahora : Number(puntaje);
+    if (ilegible) console.warn('seguimiento: un estudio tiene un plazo ilegible; se muestra como vencido');
     if (comunidad && claveComunidad(p.comunidad) !== claveComunidad(comunidad)) continue;
     leidas.push(p.id);
     out.push(ver(c, 'seguimiento', {
       estudioId, tipo: info.tipo ?? estudio?.tipo, fecha: info.fecha ?? estudio?.fecha, motivo: info.motivo ?? (estudio && decidirSeguimiento(estudio)?.motivo) ?? 'resultado anormal',
       fechaLimite: new Date(limite).toISOString(), resultado: estudio?.resultado, interpretadoEn: estudio?.interpretadoEn,
-      vencido: limite < ahora,
+      vencido: ilegible || limite < ahora,
       diasRestantes: Math.ceil((limite - ahora) / DIA_MS),
       paciente: identificar(p),
+      ...(ilegible ? { revisar: 'plazo-ilegible' } : {}),
       ...(estudio?.avisadoEn ? { avisadoEn: estudio.avisadoEn } : {}), // avisar no lo cierra: falta que la atiendan
     }));
   }
@@ -2714,10 +2721,12 @@ app.post('/jornadas', solo(...COORD), async (c) => {
   const body = NuevaJornada.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: body.error.issues }, 400);
   const { comunidad, estado, municipio, fecha, equipo = [], nota } = body.data;
-  // La misma comunidad el mismo día ya está programada: se contesta con esa en vez de dejar dos.
+  // La misma comunidad (con su estado y municipio) el mismo día ya está programada: se contesta con esa en vez de
+  // dejar dos. Una comunidad del mismo nombre en otro estado o municipio es otra jornada.
   const delDia = await valkey.zrangebyscore(K.jornadas, epochDia(fecha), epochDia(fecha));
   const yaEstan = delDia.length ? await leerHashes(delDia.map(K.jornadaProgramada)) : [];
-  const repetida = yaEstan.find((h) => h.id && claveComunidad(h.comunidad ?? '') === claveComunidad(comunidad));
+  const repetida = yaEstan.find((h) => h.id && claveComunidad(h.comunidad ?? '') === claveComunidad(comunidad)
+    && claveComunidad(h.estado ?? '') === claveComunidad(estado) && claveComunidad(h.municipio ?? '') === claveComunidad(municipio ?? ''));
   if (repetida) return c.json({ ...aJornada(repetida), repetida: true }, 200);
   const autor = quien(c);
   const j: TJornada = { id: randomUUID(), comunidad, estado, municipio: municipio ?? null, fecha, equipo, nota: nota || null, autor, creada: new Date().toISOString() };

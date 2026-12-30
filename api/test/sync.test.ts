@@ -575,6 +575,18 @@ describe('validación de lo que entra', () => {
     } finally { await valkey.rpop(llave); aviso.mockRestore(); }
   });
 
+  it('un anormal con plazo ilegible sigue en seguimiento, vencido y marcado para revisar', async () => {
+    const aviso = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const id = randomUUID();
+    await valkey.multi().zadd('seguimiento', 'inf', id).hset(`seguimiento:estudio:${id}`, { pacienteId: senora.id, tipo: 'mastografia', fecha: fechaHace(30) }).exec();
+    try {
+      const r = await app.request('/api/seguimiento');
+      expect(r.status).toBe(200);
+      expect((await r.json() as any[]).find((f) => f.estudioId === id)).toMatchObject({ vencido: true, revisar: 'plazo-ilegible', paciente: { id: senora.id } });
+      expect(aviso).toHaveBeenCalled();
+    } finally { await valkey.multi().zrem('seguimiento', id).del(`seguimiento:estudio:${id}`).exec(); aviso.mockRestore(); }
+  });
+
   it('ningún protocolo guarda un estudio sin autor', async () => {
     const otra = paciente({ nombre: 'Nadia', apellidoPaterno: 'Quiroz', edad: 51 });
     expect(await sync([alta(otra), est(estudio(otra.id)), visitaDe(otra.id)])).toMatchObject({ aplicados: 3 });

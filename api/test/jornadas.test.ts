@@ -212,5 +212,10 @@ describe('jornadas: entradas que no valen', () => {
     // Otro día u otra comunidad sí son otra jornada.
     expect((await json('POST', '/api/jornadas', { comunidad: 'San José Repetida', estado: 'Puebla', fecha: masDias(fecha, 1) })).status).toBe(201);
     expect((await json('POST', '/api/jornadas', { comunidad: 'Otra Repetida', estado: 'Puebla', fecha })).status).toBe(201);
+    // Una comunidad del mismo nombre en otro estado o en otro municipio también: conserva su equipo y su nota.
+    const homonima = await json('POST', '/api/jornadas', { comunidad: 'San José Repetida', estado: 'Oaxaca', fecha, nota: 'la de Oaxaca' });
+    expect(homonima.status).toBe(201);
+    expect(await homonima.json()).toMatchObject({ estado: 'Oaxaca', nota: 'la de Oaxaca' });
+    expect((await json('POST', '/api/jornadas', { comunidad: 'San José Repetida', estado: 'Puebla', municipio: 'Otro Municipio', fecha })).status).toBe(201);
   });
 });
