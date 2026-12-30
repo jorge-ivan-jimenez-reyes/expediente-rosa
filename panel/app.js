@@ -74,6 +74,7 @@
     const [a, m, d] = nac.slice(0, 10).split('-').map(Number), hoy = new Date();
     return hoy.getFullYear() - a - ((hoy.getMonth() + 1 < m || (hoy.getMonth() + 1 === m && hoy.getDate() < d)) ? 1 : 0);
   };
+  const comunidadDe = (c) => cadena(c).trim() || 'Sin comunidad';
   const plural = (k, uno, varios) => `${n(k)} ${k === 1 ? uno : varios}`;
   const ABREVIADO = { mastografia: 'mast.', ultrasonido: 'ultr.', papanicolaou: 'pap.', exploracion: 'expl.' };
   const TIPO_ESTUDIO = { mastografia: 'Mastografía', ultrasonido: 'Ultrasonido', papanicolaou: 'Papanicolaou', exploracion: 'Exploración' };
@@ -155,11 +156,11 @@
   };
 
   // ---------- Avisos ----------
-  function avisar(texto, { tipo = 'normal', detalle } = {}) {
+  function avisar(texto, { tipo = 'normal', detalle, largo = false } = {}) {
     const caja = $('#avisos');
     const el = h('div', { class: `aviso ${tipo}` }, icono(tipo === 'error' ? 'anormal' : tipo), h('p', {}, texto, detalle ? h('small', {}, detalle) : null));
     caja.append(el);
-    setTimeout(() => { el.classList.add('fuera'); setTimeout(() => el.remove(), 220); }, 5200);
+    setTimeout(() => { el.classList.add('fuera'); setTimeout(() => el.remove(), 220); }, largo ? 15000 : 5200);
   }
 
   // Quita un elemento de una lista con una salida corta.
@@ -193,34 +194,58 @@
     const [ruta, query] = location.hash.replace(/^#\/?/, '').split('?');
     return { ruta: ruta || '', q: Object.fromEntries(new URLSearchParams(query || '')) };
   }
-  function ir(ruta, q = {}) {
+  // `reemplazar`: una redirección no deja entrada en el historial (si no, «atrás» regresa a ella y rebota).
+  function ir(ruta, q = {}, { reemplazar = false } = {}) {
     const destino = '#/' + conQuery(ruta, q);
-    if (location.hash === destino) mostrar(); else location.hash = destino;
+    if (location.hash === destino) mostrar(); else if (reemplazar) location.replace(destino); else location.hash = destino;
   }
 
-  let limpiar = () => {};
+  // Al cambiar de pantalla el foco pasa al título (o al contenido), salvo que la vista ya lo haya puesto en un campo.
+  function enfocarVista(vista) {
+    const actual = document.activeElement;
+    if (actual && actual !== document.body && actual.isConnected && !actual.classList.contains('saltar')) return;
+    const titulo = vista.querySelector('h1');
+    if (titulo) titulo.setAttribute('tabindex', '-1');
+    (titulo || vista).focus({ preventScroll: true });
+  }
+
+  let limpiar = () => {}, turno = 0, rutaVista = null;
   async function mostrar() {
     limpiar(); limpiar = () => {};
+    const yo = ++turno;
     const { ruta, q } = rutaActual();
     const vista = $('#vista');
+    vista.removeAttribute('aria-busy');
     if (usuario === undefined && !await leerSesion()) { pintarBarra(null); limpiar = vistaSinServidor(vista); return; }
     if (!usuario) { pintarBarra(null); return vistaEntrada(vista); }
     const permitidas = vistasDe(usuario).map((v) => v.id);
     // Coordinación llega a Patología solo desde un folio del asistente, en solo lectura.
     // A un expediente se llega desde un conflicto, el seguimiento o la bitácora.
     if (usuario.rol !== 'patologia') permitidas.push('patologia', 'expediente');
-    if (!permitidas.includes(ruta)) return ir(permitidas[0]);
+    if (!permitidas.includes(ruta)) return ir(permitidas[0], {}, { reemplazar: true });
     pintarBarra(ruta);
     vista.replaceChildren();
-    if (ruta === 'tablero') limpiar = await vistaTablero(vista, q) || limpiar;
-    if (ruta === 'jornadas') limpiar = await vistaJornadas(vista) || limpiar;
-    if (ruta === 'patologia') limpiar = await vistaPatologia(vista, q) || limpiar;
-    if (ruta === 'seguimiento') limpiar = await vistaSeguimiento(vista, q) || limpiar;
-    if (ruta === 'bitacora') limpiar = await vistaBitacora(vista, q) || limpiar;
-    if (ruta === 'conflictos') limpiar = await vistaConflictos(vista) || limpiar;
-    if (ruta === 'expediente') limpiar = await vistaExpediente(vista, q) || limpiar;
-    if (ruta === 'asistente') limpiar = await vistaAsistente(vista, q) || limpiar;
-    if (ruta === 'tablero' || ruta === 'bitacora') vista.append(botonPreguntar(q));
+    const VISTAS = { tablero: vistaTablero, jornadas: vistaJornadas, patologia: vistaPatologia, seguimiento: vistaSeguimiento, bitacora: vistaBitacora, conflictos: vistaConflictos, expediente: vistaExpediente, asistente: vistaAsistente };
+    vista.setAttribute('aria-busy', 'true');
+    try {
+      // La vista pone su título antes de pedir datos: el foco pasa ahí sin esperar a la API.
+      const pendiente = VISTAS[ruta](vista, q);
+      if (ruta !== rutaVista) enfocarVista(vista);
+      rutaVista = ruta;
+      const fin = await pendiente;
+      if (yo !== turno) { fin?.(); return; }
+      limpiar = fin || limpiar;
+    } catch (e) {
+      // Un dato que nadie esperaba no deja la pantalla en «Cargando…»: se dice y se puede reintentar.
+      console.error(e);
+      if (yo !== turno) return;
+      vista.querySelectorAll('.cargando, .hueso').forEach((x) => x.remove());
+      vista.append(h('section', { class: 'panel' }, h('p', { class: 'error', role: 'alert' }, 'Esta pantalla no se pudo mostrar completa: llegó un dato que el panel no supo leer. '),
+        h('button', { class: 'boton secundario chico', type: 'button', onclick: mostrar }, 'Reintentar')));
+    } finally {
+      if (yo === turno) vista.removeAttribute('aria-busy');
+    }
+    if (yo === turno && (ruta === 'tablero' || ruta === 'bitacora')) vista.append(botonPreguntar(q));
   }
 
   function pintarBarra(ruta) {
@@ -232,7 +257,7 @@
     $('#demo').hidden = !DEMO;
     const rol = usuario.rol === 'patologia' ? 'Patología' : 'Coordinación';
     barra.replaceChildren(
-      h('a', { class: 'marca', href: '#/' + vistasDe(usuario)[0].id }, h('img', { src: '/panel/logo.svg', alt: '' }), h('b', {}, 'Expediente Rosa')),
+      h('a', { class: 'marca', href: '#/' + vistasDe(usuario)[0].id, 'aria-label': 'Expediente Rosa' }, h('img', { src: '/panel/logo.svg', alt: '' }), h('b', {}, 'Expediente Rosa')),
       h('nav', { class: 'nav', 'aria-label': 'Secciones' },
         vistasDe(usuario).map((v) => h('a', { href: '#/' + v.id, 'aria-current': v.id === ruta ? 'page' : null, 'data-vista': v.id }, v.titulo))),
       h('div', { class: 'quien' },
@@ -299,7 +324,7 @@
     if (DEMO) { location.href = '/panel/'; return; }
     const res = await llamar('/api/sesion', 'DELETE').catch(() => null);
     if (!res?.ok && res?.status !== 401) { avisar('La sesión sigue abierta en este equipo.', { tipo: 'error', detalle: 'No se pudo cerrar en el servidor. Intenta otra vez antes de irte.' }); return; }
-    usuario = null;
+    usuario = null; borradores.clear(); rutaVista = null;
     ir('');
   }
 
@@ -332,7 +357,7 @@
       function terminar(ok) {
         if (hecho) return; hecho = true;
         dlg.close(); dlg.remove(); reentrada = null; listo(ok);
-        if (!ok) { usuario = null; ir(''); }
+        if (!ok) { usuario = null; borradores.clear(); rutaVista = null; ir(''); }
       }
       dlg.addEventListener('cancel', (ev) => { ev.preventDefault(); terminar(false); });
       document.body.append(dlg);
@@ -359,7 +384,7 @@
         boton.disabled = false; boton.removeAttribute('aria-busy'); boton.textContent = 'Entrar';
         if (r.error) { errorEl.textContent = r.error; errorEl.hidden = false; contrasena.value = ''; contrasena.focus(); return; }
         usuario = r.cuenta;
-        ir(vistasDe(usuario)[0].id);
+        ir(vistasDe(usuario)[0].id, {}, { reemplazar: true });
       },
     },
       h('label', { class: 'campo' }, h('span', {}, 'Usuario'), login),
@@ -386,7 +411,9 @@
     const filtros = { estado: q.estado || '', comunidad: q.comunidad || '' };
     let resumen = null, cerrado = false, fuentes = [], sondeo = null, recarga = null;
 
-    const selEstado = h('select', { 'aria-label': 'Estado' }, h('option', { value: '' }, 'Todos'), org.estados.map((e) => h('option', { value: e, selected: e === filtros.estado }, e)));
+    const selEstado = h('select', { 'aria-label': 'Estado' }, h('option', { value: '' }, 'Todos'),
+      // El filtro puede ser un estado que no está en la lista de la organización (llegó de una barra o de una comunidad).
+      [...new Set([...org.estados, ...(filtros.estado ? [filtros.estado] : [])])].map((e) => h('option', { value: e, selected: e === filtros.estado }, e)));
     const selComunidad = h('select', { 'aria-label': 'Comunidad' });
     const quitar = h('button', { class: 'boton quieto', type: 'button', onclick: () => ir('tablero') }, 'Quitar filtros');
     selEstado.addEventListener('change', () => ir('tablero', { estado: selEstado.value }));
@@ -413,7 +440,7 @@
         finGuino = setTimeout(() => { guino.hidden = true; carita.dataset.estado = 'reposo'; }, 220);
       }, 1800);
     }
-    const cuerpo = h('div', {}, esqueletoTablero());
+    const cuerpo = h('div', { 'aria-busy': 'true' }, esqueletoTablero());
 
     vista.append(
       h('div', { class: 'encabezado' },
@@ -427,6 +454,8 @@
 
     function llenarComunidades() {
       const lista = comunidadesConocidas.filter((c) => !filtros.estado || c.estado === filtros.estado);
+      // La elegida sale aunque todavía no se conozca (se entró directo con el filtro puesto).
+      if (filtros.comunidad && !lista.some((c) => c.comunidad === filtros.comunidad)) lista.push({ comunidad: filtros.comunidad, estado: filtros.estado });
       selComunidad.replaceChildren(h('option', { value: '' }, 'Todas'),
         ...lista.map((c) => h('option', { value: c.comunidad, selected: c.comunidad === filtros.comunidad }, c.comunidad)));
     }
@@ -434,6 +463,7 @@
     async function cargar() {
       const r = await pedir(conQuery('/api/resumen', filtros));
       if (cerrado) return;
+      cuerpo.removeAttribute('aria-busy');
       if (!r.ok) {
         corte.textContent = '';
         cuerpo.replaceChildren(h('div', { class: 'panel' }, h('p', { class: 'error' }, `No se pudo leer el resumen (${porque(r)}). `), h('button', { class: 'boton secundario chico', onclick: cargar }, 'Reintentar')));
@@ -443,7 +473,8 @@
       // Las comunidades del selector salen de la primera carga sin filtro de comunidad.
       if (!filtros.comunidad || !comunidadesConocidas.length) {
         for (const c of resumen.porComunidad || []) {
-          if (!comunidadesConocidas.some((x) => x.comunidad === c.comunidad)) comunidadesConocidas.push({ comunidad: c.comunidad, estado: c.estado });
+          // Una comunidad sin nombre no se puede elegir como filtro: no entra al selector.
+          if (cadena(c.comunidad).trim() && !comunidadesConocidas.some((x) => x.comunidad === c.comunidad)) comunidadesConocidas.push({ comunidad: c.comunidad, estado: c.estado });
         }
         comunidadesConocidas.sort((a, b) => a.comunidad.localeCompare(b.comunidad, 'es'));
       }
@@ -499,8 +530,9 @@
 
   function pintarTablero(r, filtros) {
     const e = r.estudios || { total: 0, porEtapa: {} };
+    // Dentro de un <dl> solo caben dt y dd: la nota de abajo es otro dd.
     const cifra = (titulo, valor, sub, ico) => h('div', { class: 'cifra' },
-      h('dt', {}, ico ? icono(ico) : null, titulo), h('dd', {}, n(valor)), sub ? h('div', { class: 'sub' }, sub) : null);
+      h('dt', {}, ico ? icono(ico) : null, titulo), h('dd', {}, n(valor)), sub ? h('dd', { class: 'sub' }, sub) : null);
     const cifras = h('dl', { class: 'cifras' },
       cifra('Personas únicas', r.personasUnicas, plural(r.visitas ?? 0, 'visita', 'visitas')),
       cifra('Estudios', e.total, org.estudios.map((t) => `${n(e.porTipo?.[t])} ${ABREVIADO[t]}`).join(' · ')),
@@ -512,7 +544,7 @@
     // Gráfica: por estado, o por comunidad si ya hay un estado elegido.
     const porComunidad = !!filtros.estado;
     const filas = porComunidad
-      ? (r.porComunidad || []).map((c) => ({ id: c.comunidad, etiqueta: c.comunidad, valor: c.personas, extra: c, elegida: c.comunidad === filtros.comunidad, ir: () => ir('tablero', { estado: c.estado, comunidad: c.comunidad }) }))
+      ? (r.porComunidad || []).map((c) => ({ id: c.comunidad, etiqueta: comunidadDe(c.comunidad), valor: c.personas, extra: c, elegida: c.comunidad === filtros.comunidad, ir: () => ir('tablero', { estado: c.estado, comunidad: c.comunidad }) }))
       : [...new Set([...org.estados, ...(r.porEstado || []).map((x) => x.estado).filter((e) => e !== 'Sin estado')])].map((nombre) => {
           const c = (r.porEstado || []).find((x) => x.estado === nombre) || { estado: nombre, personas: 0, estudios: 0, anormales: 0, pendientesPatologia: 0 };
           return { id: nombre, etiqueta: nombre, valor: c.personas, extra: c, elegida: false, ir: () => ir('tablero', { estado: nombre }) };
@@ -552,7 +584,7 @@
           h('th', { scope: 'row' }, h('button', {
             class: 'enlace-fila', type: 'button', 'aria-pressed': c.comunidad === filtros.comunidad ? 'true' : 'false',
             onclick: () => (c.comunidad === filtros.comunidad ? ir('tablero', { estado: c.estado }) : ir('tablero', { estado: c.estado, comunidad: c.comunidad })),
-          }, c.comunidad)),
+          }, comunidadDe(c.comunidad))),
           h('td', { class: 'tenue' }, c.estado),
           celdaN(c.personas), celdaN(c.estudios), celdaN(c.anormales, 'anormal'), celdaN(c.pendientesPatologia, 'pendiente'))))))
         : vacioConMascota('Sin jornadas con este filtro', 'Prueba con otro estado o comunidad, o quita los filtros.'));
@@ -618,6 +650,14 @@
 
   // ---------- 3. Patología ----------
   const BETHESDA = ['Negativa', 'ASC-US', 'ASC-H', 'LSIL', 'HSIL', 'AGC', 'Carcinoma'];
+  // Lo capturado y todavía sin guardar, por muestra (id del estudio → { clasificacion, nota }). Vive en memoria:
+  // tocar otra muestra no lo borra, y antes de recargar o cerrar la pestaña el navegador pregunta.
+  const borradores = new Map();
+  window.addEventListener('beforeunload', (ev) => {
+    if (!borradores.size) return;
+    ev.preventDefault();
+    ev.returnValue = '';
+  });
 
   async function vistaPatologia(vista, q = {}) {
     const soloLectura = usuario.rol !== 'patologia';
@@ -628,13 +668,14 @@
     const lista = h('section', { class: 'panel lista', 'aria-labelledby': 't-lista' },
       h('div', { class: 'panel-cabeza' }, h('h2', { class: 'panel-titulo', id: 't-lista' }, 'Papanicolaous'), cuenta),
       ul);
-    const detalle = h('section', { class: 'panel detalle', 'aria-live': 'polite' }, h('p', { class: 'cargando' }, 'Cargando…'));
+    const detalle = h('section', { class: 'panel detalle', 'aria-live': 'polite', 'aria-busy': 'true' }, h('p', { class: 'cargando' }, 'Cargando…'));
     vista.append(
       h('div', { class: 'encabezado' }, h('div', {}, h('h1', {}, 'Por interpretar'), h('p', { class: 'meta' }, 'La que más espera va primero.'))),
       h('div', { class: 'patologia' }, lista, detalle));
 
     async function cargar() {
       const r = await pedir('/api/patologia');
+      detalle.removeAttribute('aria-busy');
       if (!r.ok) { detalle.replaceChildren(h('p', { class: 'error' }, `No se pudo leer la lista (${porque(r)}).`)); return; }
       muestras = (r.datos || []).slice().sort((a, b) => b.diasEsperando - a.diasEsperando);
       pintarLista();
@@ -651,7 +692,8 @@
           onclick: () => elegir(m, true),
         },
           h('span', { class: 'quien-es' }, h('span', { class: 'mono' }, m.paciente.folio), ' · ', nombreCompleto(m.paciente)),
-          h('span', { class: 'donde' }, `${m.paciente.comunidad} · tomada el ${fechaCorta(m.estudio.fecha)}`),
+          h('span', { class: 'donde' }, `${comunidadDe(m.paciente.comunidad)} · tomada el ${fechaCorta(m.estudio.fecha)}`,
+            h('b', { class: 'sin-guardar', hidden: !borradores.has(m.estudio.id) }, ' · Sin guardar')),
           h('span', { class: 'espera' + (m.diasEsperando >= 10 ? ' larga' : '') }, h('b', {}, n(m.diasEsperando)), m.diasEsperando === 1 ? 'día' : 'días')))));
       if (!muestras.length) ul.replaceChildren();
     }
@@ -683,11 +725,36 @@
       }
     }
 
+    // Marca en la lista las muestras con captura a medias.
+    const marcarBorrador = (id) => {
+      const marca = ul.querySelector(`li[data-id="${CSS.escape(id)}"] .sin-guardar`);
+      if (marca) marca.hidden = !borradores.has(id);
+    };
+
+    // Con 409: qué lectura dejó guardada la otra sesión, leída del expediente. null si no se pudo saber.
+    async function lecturaGuardada(m) {
+      const r = await pedir(`/api/pacientes/${encodeURIComponent(m.paciente.id)}`);
+      const e = r.ok && (r.datos?.estudios || []).find((x) => x.id === m.estudio.id);
+      if (!e || !(e.clasificacion || e.resultado)) return null;
+      return {
+        clasificacion: e.clasificacion || null,
+        texto: [e.clasificacion, e.resultado ? (VALOR[e.resultado] || e.resultado).toLowerCase() : null].filter(Boolean).join(', ')
+          + (e.interpretadoPor ? `, por ${e.interpretadoPor}` : '') + (fechaDe(e.interpretadoEn) ? ` (${cuando(e.interpretadoEn)})` : ''),
+      };
+    }
+
     function pintarFormulario(m) {
-      let clasificacion = null, guardando = false;
+      const id = m.estudio.id, previo = borradores.get(id);
+      let clasificacion = previo?.clasificacion || null, guardando = false;
       const resultado = h('p', { class: 'resultado vacio', id: 'resultado' }, 'El resultado sale de la clasificación.');
       const falta = h('span', { class: 'falta' }, 'Falta: clasificación');
       const nota = h('textarea', { name: 'nota', maxlength: '500', placeholder: 'Ej. muestra con escasa celularidad' });
+      nota.value = previo?.nota || '';
+      const recordar = () => {
+        if (clasificacion || nota.value.trim()) borradores.set(id, { clasificacion, nota: nota.value }); else borradores.delete(id);
+        marcarBorrador(id);
+      };
+      nota.addEventListener('input', recordar);
       const boton = h('button', { class: 'boton principal', type: 'submit', disabled: true }, 'Guardar interpretación');
       const errorEl = h('p', { class: 'error', hidden: true, role: 'alert' });
 
@@ -720,8 +787,17 @@
             return mostrar();
           }
           if (r.ok || r.status === 409) {
-            if (r.status === 409) avisar(`${m.paciente.folio} ya estaba interpretada.`, { tipo: 'pendiente', detalle: 'Alguien más la guardó antes. Sale de la lista.' });
-            else if (anormal) avisar(`${m.paciente.folio} guardada como anormal (${clasificacion}).`, { tipo: 'anormal', detalle: 'Entró a seguimiento: coordinación la ve para avisarle.' });
+            borradores.delete(id);
+            if (r.status === 409) {
+              const otra = await lecturaGuardada(m);
+              const distinta = otra?.clasificacion && otra.clasificacion !== clasificacion;
+              avisar(`${m.paciente.folio} ya estaba interpretada.`, {
+                tipo: 'pendiente',
+                detalle: otra ? `Quedó guardada la otra lectura: ${otra.texto}. ${distinta ? `La tuya (${clasificacion}) no se guardó. ` : ''}Sale de la lista.`
+                  : `Alguien más la guardó antes y la tuya (${clasificacion}) no se guardó. Sale de la lista.`,
+                largo: true,
+              });
+            } else if (anormal) avisar(`${m.paciente.folio} guardada como anormal (${clasificacion}).`, { tipo: 'anormal', detalle: 'Entró a seguimiento: coordinación la ve para avisarle.' });
             else avisar(`${m.paciente.folio} guardada como normal.`, { tipo: 'normal' });
             const i = muestras.indexOf(m);
             muestras.splice(i, 1);
@@ -740,7 +816,7 @@
         h('fieldset', { class: 'bethesda', 'aria-describedby': 'resultado' },
           h('legend', {}, 'Clasificación Bethesda'),
           h('div', { class: 'opciones' }, BETHESDA.map((b) => h('div', { class: 'opcion' },
-            h('input', { type: 'radio', name: 'bethesda', id: 'b-' + b, value: b, onchange: () => { clasificacion = b; pintarResultado(); } }),
+            h('input', { type: 'radio', name: 'bethesda', id: 'b-' + b, value: b, checked: b === clasificacion, onchange: () => { clasificacion = b; recordar(); pintarResultado(); } }),
             h('label', { for: 'b-' + b }, b)))),
           resultado),
         h('label', { class: 'campo' }, h('span', {}, 'Nota (opcional)'), nota),
@@ -756,10 +832,11 @@
           h('dl', { class: 'ficha' },
             h('div', {}, h('dt', {}, 'Folio'), h('dd', { class: 'mono' }, p.folio)),
             h('div', {}, h('dt', {}, 'Edad'), h('dd', { 'data-campo': 'edad' }, p.edad != null ? `${p.edad} años` : 'Sin dato')),
-            h('div', {}, h('dt', {}, 'Comunidad'), h('dd', {}, p.comunidad)),
+            h('div', {}, h('dt', {}, 'Comunidad'), h('dd', {}, comunidadDe(p.comunidad))),
             m.estado ? h('div', {}, h('dt', {}, 'Estado'), h('dd', {}, m.estado)) : null)),
         h('hr', { class: 'separa' }),
         soloLectura ? h('p', { class: 'tenue' }, 'Solo Patología captura el resultado.') : form);
+      pintarResultado();
     }
 
     await cargar();
@@ -1037,7 +1114,7 @@
     const comunidad = q.comunidad || '';
     const sel = h('select', { 'aria-label': 'Comunidad', onchange: (ev) => ir('seguimiento', { comunidad: ev.target.value }) }, h('option', { value: '' }, 'Todas'));
     const resumenEl = h('span', {}, 'Cargando…');
-    const cuerpo = h('section', { class: 'panel' }, h('p', { class: 'cargando' }, 'Cargando…'));
+    const cuerpo = h('section', { class: 'panel' }, h('p', { class: 'cargando', role: 'status' }, 'Cargando…'));
     const incompletos = h('section', { class: 'panel', 'aria-labelledby': 't-incompletos', hidden: true });
     vista.append(
       h('div', { class: 'encabezado' },
@@ -1048,12 +1125,16 @@
 
     // Opciones de comunidad: de lo que ya conoce el tablero o de la lista sin filtro.
     const r = await pedir(conQuery('/api/seguimiento', { comunidad }));
-    if (!r.ok) { resumenEl.textContent = ''; cuerpo.replaceChildren(h('p', { class: 'error' }, `No se pudo leer el seguimiento (${porque(r)}).`)); return; }
+    if (!r.ok) {
+      resumenEl.textContent = '';
+      cuerpo.replaceChildren(h('p', { class: 'error' }, `No se pudo leer el seguimiento (${porque(r)}). `), h('button', { class: 'boton secundario chico', type: 'button', onclick: mostrar }, 'Reintentar'));
+      return;
+    }
     const filas = (r.datos || []).slice().sort((a, b) => (b.vencido - a.vencido) || (a.diasRestantes - b.diasRestantes));
     const nombres = new Set(comunidadesConocidas.map((c) => c.comunidad));
     filas.forEach((f) => nombres.add(f.paciente.comunidad));
     if (comunidad) nombres.add(comunidad);
-    sel.append(...[...nombres].sort((a, b) => a.localeCompare(b, 'es')).map((c) => h('option', { value: c, selected: c === comunidad }, c)));
+    sel.append(...[...nombres].filter((c) => cadena(c).trim()).sort((a, b) => a.localeCompare(b, 'es')).map((c) => h('option', { value: c, selected: c === comunidad }, c)));
 
     const contar = () => {
       const vencidos = filas.filter((f) => f.vencido).length, sinAvisar = filas.filter((f) => !f.avisadoEn).length;
@@ -1103,7 +1184,7 @@
           h('b', { class: f.vencido ? 'estado-anormal' : null }, f.vencido ? icono('anormal') : null, f.vencido ? (dias ? `Venció hace ${plural(dias, 'día', 'días')}` : 'Venció hace menos de 1 día') : (f.diasRestantes === 0 ? 'Vence hoy' : `Quedan ${plural(dias, 'día', 'días')}`)),
           h('small', {}, `Límite: ${fechaCorta(f.fechaLimite)}`))),
         h('td', {}, h('div', { class: 'persona' }, enlaceExpediente(f.paciente), h('small', { class: 'mono' }, f.paciente.folio))),
-        h('td', {}, f.paciente.comunidad),
+        h('td', {}, comunidadDe(f.paciente.comunidad)),
         h('td', {}, h('div', { class: 'persona' }, h('b', { style: 'font-weight:500' }, TIPO_ESTUDIO[f.tipo] || f.tipo), h('small', {}, `del ${fechaCorta(f.fecha)}`))),
         h('td', { class: 'tenue' }, f.motivo ? f.motivo[0].toUpperCase() + f.motivo.slice(1) : 'Resultado anormal'),
         h('td', { class: 'n' }, h('div', { class: 'persona' }, boton, avisadaEl)));
@@ -1120,7 +1201,10 @@
     const r = await pedir(conQuery('/api/seguimiento/incompletos', { comunidad }));
     const titulo = h('div', { class: 'panel-cabeza' }, h('h2', { class: 'panel-titulo', id: 't-incompletos' }, 'Estudios incompletos'), h('p', {}, 'Todavía no tienen fecha límite.'));
     caja.hidden = false;
-    if (!r.ok) { caja.replaceChildren(titulo, h('p', { class: 'error' }, `No se pudieron leer los estudios incompletos (${porque(r)}).`)); return; }
+    if (!r.ok) {
+      caja.replaceChildren(titulo, h('p', { class: 'error' }, `No se pudieron leer los estudios incompletos (${porque(r)}). `), h('button', { class: 'boton secundario chico', type: 'button', onclick: () => listaIncompletos(caja, comunidad) }, 'Reintentar'));
+      return;
+    }
     const filas = r.datos || [];
     if (!filas.length) { caja.hidden = true; return; }
     caja.replaceChildren(titulo, h('div', { class: 'tabla-caja' }, h('table', {},
@@ -1306,7 +1390,11 @@
     let cerrado = false;
     const cuerpo = h('div', { class: 'expediente' }, h('section', { class: 'panel' }, h('p', { class: 'cargando' }, 'Cargando…')));
     vista.append(cuerpo);
-    const r = await pedir(`/api/pacientes/${encodeURIComponent(q.id || '')}`);
+    if (!cadena(q.id).trim()) {
+      cuerpo.replaceChildren(h('section', { class: 'panel' }, h('h1', {}, 'Expediente'), h('p', { class: 'error' }, 'Falta decir de qué paciente. Abre el expediente desde Seguimiento, Conflictos o la Bitácora.')));
+      return;
+    }
+    const r = await pedir(`/api/pacientes/${encodeURIComponent(q.id)}`);
     if (cerrado) return;
     if (!r.ok) {
       cuerpo.replaceChildren(h('section', { class: 'panel' }, h('p', { class: 'error' }, r.status === 404 ? 'No hay una paciente con ese expediente.' : `No se pudo leer el expediente (${porque(r)}).`)));
@@ -1715,6 +1803,7 @@
       const r = await pedir(conQuery('/api/bitacora', { limite: String(limite) }));
       if (cerrado) return;
       if (!r.ok) {
+        if (primera) periodo.textContent = 'Quién hizo qué y cuándo, sin datos clínicos.';
         if (primera) lista.replaceChildren(h('div', { class: 'sin-resultados' }, h('p', { class: 'error' }, `No se pudo leer la bitácora (${porque(r)}).`), h('button', { class: 'boton secundario chico', type: 'button', onclick: cargar }, 'Reintentar')));
         return;
       }
@@ -1840,7 +1929,7 @@
   // ---------- 6. Asistente ----------
   // Las cifras las calcula la API. El modelo de Apple viene apagado; encendido, solo redacta.
   const sugeridas = (comunidad) => [
-    `¿Cuántas mujeres${comunidad ? ` de ${comunidad}` : ''} tienen un BI-RADS 4 sin atender?`,
+    `¿Cuántas mujeres${cadena(comunidad).trim() ? ` de ${comunidad.trim()}` : ''} tienen un BI-RADS 4 sin atender?`,
     'Resume la jornada de hoy',
     ...(captura('papanicolaou') ? ['¿Qué papanicolaous llevan más tiempo esperando?'] : []),
   ];
@@ -2054,11 +2143,47 @@
   const barraEl = $('#barra');
   if (window.ResizeObserver) new ResizeObserver(() => document.documentElement.style.setProperty('--alto-barra', `${barraEl.offsetHeight}px`)).observe(barraEl);
 
+  // «Ir al contenido» mueve el foco sin tocar el hash: el hash es la ruta, y #vista mandaba al tablero.
+  $('.saltar')?.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    const vista = $('#vista');
+    (vista.querySelector('h1[tabindex]') || vista).focus();
+    ev.currentTarget.blur?.();
+  });
+
+  // La organización se pide con límite de tiempo: si el servidor no contesta, se dice y se reintenta
+  // (solo cada 5 s o con el botón). Una respuesta que no es 200 sigue con los valores de fábrica, como antes.
+  const ESPERA_ORG = 10000;
   let arranqueListo;
-  fetch('/api/organizacion').then((r) => (r.ok ? r.json() : null), () => null).then((o) => {
+  async function arrancarPanel() {
+    const vista = $('#vista');
+    vista.setAttribute('aria-busy', 'true');
+    vista.replaceChildren(h('p', { class: 'cargando', role: 'status' }, 'Cargando…'));
+    const corte = new AbortController();
+    const reloj = setTimeout(() => corte.abort(), ESPERA_ORG);
+    let o = null, sinRespuesta = false;
+    try {
+      const r = await fetch('/api/organizacion', { signal: corte.signal });
+      o = r.ok ? await r.json() : null;
+    } catch {
+      sinRespuesta = true;
+    }
+    clearTimeout(reloj);
+    if (sinRespuesta && !DEMO) {
+      vista.removeAttribute('aria-busy');
+      document.title = 'Sin servidor · Expediente Rosa';
+      const otraVez = setTimeout(arrancarPanel, 5000);
+      vista.replaceChildren(h('section', { class: 'panel' },
+        h('h1', {}, 'El servidor no contesta'),
+        h('p', { role: 'status' }, 'Puede estar arrancando o tardar más de lo normal. Se vuelve a intentar solo cada 5 segundos.'),
+        h('p', {}, 'Si ya habías entrado, tu sesión sigue abierta: no dejes este equipo solo.'),
+        h('button', { class: 'boton secundario', type: 'button', onclick: () => { clearTimeout(otraVez); arrancarPanel(); } }, 'Reintentar')));
+      return;
+    }
     if (o) usarOrganizacion(o);
     arranqueListo = org.nombre ? arrancar() : Promise.resolve();
     window.addEventListener('hashchange', mostrar);
     mostrar();
-  });
+  }
+  arrancarPanel();
 })();
