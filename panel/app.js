@@ -725,6 +725,11 @@
       }
     }
 
+    // Muestras con un guardado en camino (no se manda otro) y muestras que ya salen de la lista
+    // (guardadas, interpretadas por otra sesión o de una ficha que cambió): de esas no se vuelve a recordar nada.
+    const enviando = new Set(), cerradas = new Set();
+    const cerrar = (id) => { cerradas.add(id); borradores.delete(id); marcarBorrador(id); };
+
     // Marca en la lista las muestras con captura a medias.
     const marcarBorrador = (id) => {
       const marca = ul.querySelector(`li[data-id="${CSS.escape(id)}"] .sin-guardar`);
@@ -751,6 +756,7 @@
       const nota = h('textarea', { name: 'nota', maxlength: '500', placeholder: 'Ej. muestra con escasa celularidad' });
       nota.value = previo?.nota || '';
       const recordar = () => {
+        if (cerradas.has(id)) return;
         if (clasificacion || nota.value.trim()) borradores.set(id, { clasificacion, nota: nota.value }); else borradores.delete(id);
         marcarBorrador(id);
       };
@@ -759,7 +765,7 @@
       const errorEl = h('p', { class: 'error', hidden: true, role: 'alert' });
 
       const pintarResultado = () => {
-        boton.disabled = !clasificacion;
+        boton.disabled = !clasificacion || enviando.has(id) || cerradas.has(id);
         falta.hidden = !!clasificacion;
         if (!clasificacion) return;
         const anormal = clasificacion !== 'Negativa';
@@ -772,43 +778,58 @@
         class: 'detalle-form', style: 'display:grid;gap:24px',
         onsubmit: async (ev) => {
           ev.preventDefault();
-          if (!clasificacion || guardando) return;
-          guardando = true;
+          if (!clasificacion || guardando || enviando.has(id) || cerradas.has(id)) return;
+          // Desde aquí y hasta que la muestra sale de la lista (o falla el guardado) no se puede volver a mandar.
+          guardando = true; enviando.add(id);
+          boton.disabled = true;
           boton.setAttribute('aria-busy', 'true'); boton.textContent = 'Guardando…';
           errorEl.hidden = true;
           const anormal = clasificacion !== 'Negativa';
           const cuerpo = { pacienteId: m.paciente.id, resultado: anormal ? 'anormal' : 'normal', clasificacion };
           if (nota.value.trim()) cuerpo.nota = nota.value.trim();
+          const elegido = clasificacion; // lo que se mandó; el radio puede cambiar mientras llega la respuesta
           const r = await pedir(`/api/estudios/${encodeURIComponent(m.estudio.id)}/interpretacion`, { metodo: 'POST', cuerpo });
-          guardando = false;
-          boton.removeAttribute('aria-busy'); boton.textContent = 'Guardar interpretación';
           if (r.datos?.motivo === 'cambio') { // se unió a otra ficha: hay que ver de quién es antes de firmar
+            // La lectura capturada era para otra paciente: no se conserva.
+            cerrar(id); enviando.delete(id);
             avisar(`${m.paciente.folio} cambió y no se guardó.`, { tipo: 'pendiente', detalle: 'La ficha se unió a otra. Revisa de quién es antes de firmar.' });
             return mostrar();
           }
           if (r.ok || r.status === 409) {
-            borradores.delete(id);
+            cerrar(id);
             if (r.status === 409) {
               const otra = await lecturaGuardada(m);
-              const distinta = otra?.clasificacion && otra.clasificacion !== clasificacion;
+              const distinta = otra?.clasificacion && otra.clasificacion !== elegido;
               avisar(`${m.paciente.folio} ya estaba interpretada.`, {
                 tipo: 'pendiente',
-                detalle: otra ? `Quedó guardada la otra lectura: ${otra.texto}. ${distinta ? `La tuya (${clasificacion}) no se guardó. ` : ''}Sale de la lista.`
-                  : `Alguien más la guardó antes y la tuya (${clasificacion}) no se guardó. Sale de la lista.`,
+                detalle: otra ? `Quedó guardada la otra lectura: ${otra.texto}. ${distinta ? `La tuya (${elegido}) no se guardó. ` : ''}Sale de la lista.`
+                  : `Alguien más la guardó antes y la tuya (${elegido}) no se guardó. Sale de la lista.`,
                 largo: true,
               });
-            } else if (anormal) avisar(`${m.paciente.folio} guardada como anormal (${clasificacion}).`, { tipo: 'anormal', detalle: 'Entró a seguimiento: coordinación la ve para avisarle.' });
+            } else if (anormal) avisar(`${m.paciente.folio} guardada como anormal (${elegido}).`, { tipo: 'anormal', detalle: 'Entró a seguimiento: coordinación la ve para avisarle.' });
             else avisar(`${m.paciente.folio} guardada como normal.`, { tipo: 'normal' });
+            enviando.delete(id);
             const i = muestras.indexOf(m);
+            if (i < 0) return; // ya no está en la lista: no se saca otra en su lugar
             muestras.splice(i, 1);
             const siguiente = muestras[i] || muestras[i - 1] || null;
             await sacar(ul.querySelector(`li[data-id="${CSS.escape(m.estudio.id)}"]`));
             cuenta.textContent = plural(muestras.length, 'muestra', 'muestras');
             marcarCuenta('patologia', muestras.length);
+            // Si mientras tanto se abrió otra muestra, esa se queda como está: ni se cambia ni se le mueve el foco.
+            if (elegida !== m) return;
             elegir(siguiente, false);
             if (siguiente) detalle.querySelector('input[name="bethesda"]')?.focus({ preventScroll: true });
             return;
           }
+          guardando = false; enviando.delete(id);
+          const teniaFoco = document.activeElement === boton || document.activeElement === document.body;
+          boton.removeAttribute('aria-busy'); boton.textContent = 'Guardar interpretación';
+          pintarResultado();
+          // Al deshabilitarse el botón perdió el foco: se le regresa para poder reintentar con el teclado.
+          if (teniaFoco && form.isConnected) boton.focus({ preventScroll: true });
+          // Si la muestra se volvió a abrir mientras se guardaba, su formulario nuevo también se libera.
+          if (elegida === m && !form.isConnected) pintarFormulario(m);
           errorEl.textContent = `No se guardó (${porque(r)}). ${r.datos?.error ? (typeof r.datos.error === 'string' ? r.datos.error : 'Revisa los datos.') : 'Intenta otra vez.'}`;
           errorEl.hidden = false;
         },
