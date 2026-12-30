@@ -38,5 +38,17 @@
   { "id": "version-cero",
     "peticion": {"dispositivo": "telefono-1", "eventos": [{"llave": "llave-1", "tipo": "actualizacion", "actualizacion": {"pacienteId": "paciente-0001", "campos": {"edad": 41}, "versionBase": 0, "autor": "enfermeria-1"}}]} },
   { "id": "un-evento-malo-tumba-el-lote",
-    "peticion": {"dispositivo": "telefono-1", "eventos": [{"llave": "llave-1", "tipo": "alta", "paciente": {"id": "paciente-0001", "folio": "F-0001", "nombre": "Rosa", "apellidoPaterno": "Ficticia", "comunidad": "Comunidad Ficticia", "consentimiento": "2026-11-21T10:00:00Z", "creadaPor": "enfermeria-1", "creada": "2026-11-21T10:00:00Z"}}, {"llave": "llave-2", "tipo": "estudio", "estudio": {"id": "estudio-0001", "pacienteId": "paciente-0001", "tipo": "mastografia", "registradoPor": "medico-1"}}]} }
+    "peticion": {"dispositivo": "telefono-1", "eventos": [{"llave": "llave-1", "tipo": "alta", "paciente": {"id": "paciente-0001", "folio": "F-0001", "nombre": "Rosa", "apellidoPaterno": "Ficticia", "comunidad": "Comunidad Ficticia", "consentimiento": "2026-11-21T10:00:00Z", "creadaPor": "enfermeria-1", "creada": "2026-11-21T10:00:00Z"}}, {"llave": "llave-2", "tipo": "estudio", "estudio": {"id": "estudio-0001", "pacienteId": "paciente-0001", "tipo": "mastografia", "registradoPor": "medico-1"}}]} },
+  { "id": "id-con-dos-puntos",
+    "peticion": {"dispositivo": "telefono-1", "eventos": [{"llave": "llave-1", "tipo": "alta", "paciente": {"id": "paciente-0001:visitas", "folio": "F-0001", "nombre": "Rosa", "apellidoPaterno": "Ficticia", "comunidad": "Comunidad Ficticia", "consentimiento": "2026-11-21T10:00:00Z", "creadaPor": "enfermeria-1", "creada": "2026-11-21T10:00:00Z"}}]} },
+  { "id": "id-proto",
+    "peticion": {"dispositivo": "telefono-1", "eventos": [{"llave": "llave-1", "tipo": "alta", "paciente": {"id": "__proto__", "folio": "F-0001", "nombre": "Rosa", "apellidoPaterno": "Ficticia", "comunidad": "Comunidad Ficticia", "consentimiento": "2026-11-21T10:00:00Z", "creadaPor": "enfermeria-1", "creada": "2026-11-21T10:00:00Z"}}]} },
+  { "id": "nombre-de-puros-espacios",
+    "peticion": {"dispositivo": "telefono-1", "eventos": [{"llave": "llave-1", "tipo": "alta", "paciente": {"id": "paciente-0001", "folio": "F-0001", "nombre": "   ", "apellidoPaterno": "Ficticia", "comunidad": "Comunidad Ficticia", "consentimiento": "2026-11-21T10:00:00Z", "creadaPor": "enfermeria-1", "creada": "2026-11-21T10:00:00Z"}}]} },
+  { "id": "estudio-con-fecha-que-no-es-fecha",
+    "peticion": {"dispositivo": "telefono-1", "eventos": [{"llave": "llave-1", "tipo": "estudio", "estudio": {"id": "estudio-0001", "pacienteId": "paciente-0001", "tipo": "mastografia", "fecha": "no-fecha", "registradoPor": "medica-1"}}]} },
+  { "id": "estudio-sin-autor",
+    "peticion": {"dispositivo": "telefono-1", "eventos": [{"llave": "llave-1", "tipo": "estudio", "estudio": {"id": "estudio-0001", "pacienteId": "paciente-0001", "tipo": "mastografia", "fecha": "2026-11-21", "registradoPor": ""}}]} },
+  { "id": "estudio-de-id-con-salto-de-linea",
+    "peticion": {"dispositivo": "telefono-1", "eventos": [{"llave": "llave-1", "tipo": "estudio", "estudio": {"id": "estudio\n0001", "pacienteId": "paciente-0001", "tipo": "mastografia", "fecha": "2026-11-21", "registradoPor": "medica-1"}}]} }
 ]

@@ -3,7 +3,9 @@
   "type": "object",
   "properties": {
     "dispositivo": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 120,
+      "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
     },
     "eventos": {
       "maxItems": 500,
@@ -14,7 +16,9 @@
             "type": "object",
             "properties": {
               "llave": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 200,
+                "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
               },
               "tipo": {
                 "type": "string",
@@ -25,25 +29,46 @@
                 "properties": {
                   "id": {
                     "type": "string",
-                    "minLength": 8
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$"
                   },
                   "folio": {
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 60,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
                   },
                   "nombre": {
                     "type": "string",
-                    "minLength": 1
+                    "maxLength": 120,
+                    "allOf": [
+                      {
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                      },
+                      {
+                        "pattern": "\\S"
+                      }
+                    ]
                   },
                   "apellidoPaterno": {
                     "type": "string",
-                    "minLength": 1
+                    "maxLength": 120,
+                    "allOf": [
+                      {
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                      },
+                      {
+                        "pattern": "\\S"
+                      }
+                    ]
                   },
                   "apellidoMaterno": {
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 120,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
                   },
                   "nacimiento": {
                     "type": "string",
-                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                    "description": "AAAA-MM-DD, de 1900 a hoy"
                   },
                   "edad": {
                     "type": "integer",
@@ -56,31 +81,53 @@
                   },
                   "comunidad": {
                     "type": "string",
-                    "minLength": 1
+                    "maxLength": 120,
+                    "allOf": [
+                      {
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                      },
+                      {
+                        "pattern": "\\S"
+                      }
+                    ]
                   },
                   "municipio": {
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 120,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
                   },
                   "consentimiento": {
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 60,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
                   },
                   "creadaPor": {
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 120,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
                   },
                   "creada": {
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 60,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
                   },
                   "entidadNacimiento": {
                     "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "maxLength": 80,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
                   },
                   "idExterno": {
                     "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
                   },
                   "idEira": {
                     "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
                   }
                 },
                 "required": [
@@ -105,7 +152,9 @@
             "type": "object",
             "properties": {
               "llave": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 200,
+                "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
               },
               "tipo": {
                 "type": "string",
@@ -116,11 +165,11 @@
                 "properties": {
                   "id": {
                     "type": "string",
-                    "minLength": 1
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
                   },
                   "pacienteId": {
                     "type": "string",
-                    "minLength": 1
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
                   },
                   "tipo": {
                     "type": "string",
@@ -132,7 +181,9 @@
                     ]
                   },
                   "fecha": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])(T([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d+)?)?(Z|[+-]([01]\\d|2[0-3]):[0-5]\\d))?$",
+                    "description": "ISO 8601: AAAA-MM-DD, con hora y zona si las hay"
                   },
                   "resultado": {
                     "default": "pendiente",
@@ -148,10 +199,20 @@
                     "maxLength": 500
                   },
                   "registradoPor": {
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 120,
+                    "allOf": [
+                      {
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                      },
+                      {
+                        "pattern": "\\S"
+                      }
+                    ]
                   },
                   "visitaId": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
                   },
                   "clasificacion": {
                     "type": "string",
@@ -196,7 +257,9 @@
             "type": "object",
             "properties": {
               "llave": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 200,
+                "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
               },
               "tipo": {
                 "type": "string",
@@ -207,11 +270,11 @@
                 "properties": {
                   "id": {
                     "type": "string",
-                    "minLength": 1
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
                   },
                   "pacienteId": {
                     "type": "string",
-                    "minLength": 1
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
                   },
                   "fecha": {
                     "type": "string",
@@ -220,14 +283,31 @@
                   },
                   "comunidad": {
                     "type": "string",
-                    "minLength": 1
+                    "maxLength": 120,
+                    "allOf": [
+                      {
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                      },
+                      {
+                        "pattern": "\\S"
+                      }
+                    ]
                   },
                   "motivo": {
                     "type": "string",
                     "maxLength": 200
                   },
                   "registradaPor": {
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 120,
+                    "allOf": [
+                      {
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                      },
+                      {
+                        "pattern": "\\S"
+                      }
+                    ]
                   },
                   "estado": {
                     "type": "string",
@@ -259,7 +339,9 @@
             "type": "object",
             "properties": {
               "llave": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 200,
+                "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
               },
               "tipo": {
                 "type": "string",
@@ -270,25 +352,44 @@
                 "properties": {
                   "pacienteId": {
                     "type": "string",
-                    "minLength": 1
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
                   },
                   "campos": {
                     "type": "object",
                     "properties": {
                       "nombre": {
                         "type": "string",
-                        "minLength": 1
+                        "maxLength": 120,
+                        "allOf": [
+                          {
+                            "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                          },
+                          {
+                            "pattern": "\\S"
+                          }
+                        ]
                       },
                       "apellidoPaterno": {
                         "type": "string",
-                        "minLength": 1
+                        "maxLength": 120,
+                        "allOf": [
+                          {
+                            "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                          },
+                          {
+                            "pattern": "\\S"
+                          }
+                        ]
                       },
                       "apellidoMaterno": {
-                        "type": "string"
+                        "type": "string",
+                        "maxLength": 120,
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
                       },
                       "nacimiento": {
                         "type": "string",
-                        "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                        "description": "AAAA-MM-DD, de 1900 a hoy"
                       },
                       "edad": {
                         "type": "integer",
@@ -301,22 +402,38 @@
                       },
                       "comunidad": {
                         "type": "string",
-                        "minLength": 1
+                        "maxLength": 120,
+                        "allOf": [
+                          {
+                            "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                          },
+                          {
+                            "pattern": "\\S"
+                          }
+                        ]
                       },
                       "municipio": {
-                        "type": "string"
+                        "type": "string",
+                        "maxLength": 120,
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
                       },
                       "entidadNacimiento": {
                         "type": "string",
-                        "minLength": 1
+                        "minLength": 1,
+                        "maxLength": 80,
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
                       },
                       "idExterno": {
                         "type": "string",
-                        "minLength": 1
+                        "minLength": 1,
+                        "maxLength": 120,
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
                       },
                       "idEira": {
                         "type": "string",
-                        "minLength": 1
+                        "minLength": 1,
+                        "maxLength": 120,
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
                       }
                     },
                     "anyOf": [
@@ -454,7 +571,16 @@
                     "additionalProperties": false
                   },
                   "autor": {
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 120,
+                    "allOf": [
+                      {
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                      },
+                      {
+                        "pattern": "\\S"
+                      }
+                    ]
                   }
                 },
                 "required": [

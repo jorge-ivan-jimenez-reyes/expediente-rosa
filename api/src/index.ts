@@ -14,7 +14,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { etag, RETAINED_304_HEADERS } from 'hono/etag';
 import { secureHeaders } from 'hono/secure-headers';
 import { problemasDeConfig } from './config';
-import { CamposEditables, conNombreDeHoy, Consentimiento, Estudio, EventoV1, motivoDe, Paciente, PROTOCOLO, Sync, SyncV1, Visita, type Actualizacion, type Evento } from './esquemas';
+import { CamposEditables, conNombreDeHoy, Consentimiento, Estudio, EventoV1, motivoDe, Paciente, PROTOCOLO, Sync, SyncV1, Visita, type Actualizacion, type Evento, Id, esId } from './esquemas';
 import { anioEstimado, conEdadFechada, diaDe, edadMostrada, esCreible, hoy } from './edad';
 import { ajustarEstudio, conEtapa, etapaDe, type TEstudio, type TEstudioGuardado, type TEtapa } from './estudio';
 import { estaPendiente, vista } from './vista';
@@ -1024,6 +1024,13 @@ async function unir(a: string, b: string, autor: CamposBitacora, vistas?: Versio
       leerPaciente(b) as Promise<ConVersion | null>, valkey.lrange(K.estudios(b), 0, -1), valkey.zrange(K.visitas(b), 0, -1, 'WITHSCORES'),
     ]);
     if (!ficha) return { estado: 'no-existe' as const };
+    // Lo que solo sabía la ficha que se absorbe no se pierde: la que queda hereda los campos que le faltan, nunca pisa uno suyo.
+    const viva = await leerPaciente(a) as ConVersion | null;
+    const heredados = viva ? Object.fromEntries((['nacimiento', 'idExterno', 'entidadNacimiento'] as const)
+      .filter((k) => !viva[k] && ficha[k]).map((k) => [k, ficha[k]!])) : {};
+    const hereda: Comando[] = viva && Object.keys(heredados).length
+      ? [...comandosIndices(viva, { ...viva, ...heredados }), ['hset', K.paciente(a), ...Object.entries(heredados).flat(), 'version', viva.version + 1]]
+      : [];
     // La nota viaja cifrada tal cual: no hace falta descifrar para moverla.
     const estudios = crudos.map((s) => JSON.parse(s) as TEstudioGuardado);
     const comandos: Comando[] = [
@@ -1036,6 +1043,7 @@ async function unir(a: string, b: string, autor: CamposBitacora, vistas?: Versio
       ['srem', K.todas, b], ['srem', K.comunidad(ficha.comunidad), b],
       ...llavesBloque(ficha).map((x): Comando => ['srem', K.bloque(x), b]),
       ['hset', K.paciente(b), 'fusionadaEn', a],
+      ...hereda,
       ['sadd', K.porBuscar, a],
       comandoDecision('unir', a, b),
       comandoBitacora({ tipo: 'duplicado-unir', pacienteId: a, otraPacienteId: b, ...autor }),
@@ -1198,6 +1206,25 @@ app.use('*', async (c, next) => {
   await next();
 });
 
+// Un id nunca lleva «:» ni caracteres de control (ver `Id` en esquemas.ts). Una ruta que los trae en algún tramo
+// no nombra nada que exista: con «:» apuntaría a la llave de otra cosa (`paciente:<id>:estudios`) y Valkey tronaría.
+app.use('*', async (c, next) => {
+  let ruta: string;
+  try { ruta = decodeURIComponent(c.req.path); } catch { return c.json({ error: 'no existe' }, 404); }
+  return /[:\u0000-\u001f\u007f]/.test(ruta) ? c.json({ error: 'no existe' }, 404) : next();
+});
+
+// Toda escritura con cuerpo viene como JSON. Un formulario de otro sitio solo puede mandar text/plain, urlencoded o
+// multipart sin pedir permiso (CORS): aquí no pasa. Las tres apps (iOS, Android y el panel) mandan application/json.
+const ES_JSON = /^application\/json\s*(;|$)/i;
+app.use('*', async (c, next) => {
+  if (c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.method === 'OPTIONS') return next();
+  const tipo = c.req.header('content-type'), largo = Number(c.req.header('content-length') ?? 0);
+  const conCuerpo = tipo !== undefined || largo > 0 || c.req.header('transfer-encoding') !== undefined;
+  if (conCuerpo && !ES_JSON.test(tipo ?? '')) return c.json({ error: 'Manda el cuerpo como application/json.' }, 415);
+  return next();
+});
+
 // Tope de cada cuerpo. Va después de pedir sesión: a quien no ha entrado solo se le lee POST /sesion.
 // /sync lleva hasta 500 eventos. Un estudio con nota de 500 caracteres pesa unos 2 KB y una firma de 5,000
 // puntos, hasta 240 KB: caben 500 estudios u 8 firmas de ese tamaño. Quien se pase recibe 413 y parte el lote.
@@ -1212,7 +1239,7 @@ app.use('*', (c, next) => (c.req.path === '/api/sync' ? TOPE_SYNC : TOPE)(c, nex
 const REENTRADA = Symbol('reentrada');
 app.use('*', revisarAlcance({
   esReentrada: (c) => !!(c.env as Record<symbol, unknown> | undefined)?.[REENTRADA],
-  comunidadDePaciente: async (id) => await valkey.hget(K.paciente((await fichaViva(id)).id), 'comunidad'),
+  comunidadDePaciente: async (id) => !esId(id) ? null : await valkey.hget(K.paciente((await fichaViva(id)).id), 'comunidad'),
   // Como GET /seguimiento: lo anotado al entrar a seguimiento solo vale si el estudio ya no aparece.
   pacienteDeEstudio: async (id) => (await ubicarEstudio(id))?.pacienteId ?? await valkey.hget(K.segEstudio(id), 'pacienteId'),
   // La misma petición, con un id recién inventado, vuelve a entrar a la API: contesta la ruta de verdad.
@@ -1471,7 +1498,8 @@ async function duplicadosVisibles(alcance: Alcance, parecidas: Parecida[]) {
 }
 
 app.post('/sync', solo(...BRIGADA), async (c) => {
-  const cuerpo = await c.req.json();
+  const cuerpo = await c.req.json().catch(() => null);
+  if (cuerpo === null || typeof cuerpo !== 'object' || Array.isArray(cuerpo)) return c.json({ error: 'El cuerpo no es JSON válido.' }, 400);
   // El autor de cada evento es el que capturó (sin señal, en el teléfono); quien lo subió sale de la cuenta.
   const { login: sincronizo, rol } = c.get('cuenta'), alcance = c.get('alcance');
   const posiblesDuplicados: Parecida[] = [];
@@ -1491,9 +1519,18 @@ app.post('/sync', solo(...BRIGADA), async (c) => {
   }
   const body = Sync.safeParse(cuerpo);
   if (!body.success) return c.json({ error: body.error.issues }, 400);
+  // Como el protocolo 1 (`paciente-pendiente`): nada se guarda de una paciente que no está. Este formato no sabe decir
+  // «este no», así que se rechaza el lote antes de aplicar nada. El alta que viene antes en el mismo lote sí cuenta.
+  const eventos = body.data.eventos.map(alDia), llegan = new Set<string>();
+  for (const ev of eventos) {
+    const de = pacienteDe(ev);
+    if (ev.tipo === 'alta') llegan.add(ev.paciente.id);
+    else if (de && !llegan.has(de) && !(await valkey.hexists(K.paciente(de), 'id')))
+      return c.json({ error: 'El envío trae un registro de una paciente que todavía no está en el servidor. No se guardó nada.', motivo: 'paciente-pendiente' }, 400);
+  }
   let aplicados = 0, repetidos = 0;
   const conflictos: { pacienteId: string; campos: string[] }[] = [];
-  for (const ev of body.data.eventos.map(alDia)) {
+  for (const ev of eventos) {
     const { estado, marca, parecidas } = await aplicarEvento(ev, { dispositivo: body.data.dispositivo, llave: ev.llave, sincronizo }, rol);
     posiblesDuplicados.push(...parecidas);
     if (marca.conflictoId) conflictos.push({ pacienteId: ev.tipo === 'alta' ? ev.paciente.id : pacienteDe(ev)!, campos: (marca.campos ?? []).map((k) => (k === 'idExterno' ? 'idEira' : k)) });
@@ -1557,10 +1594,10 @@ app.get('/duplicados', solo(...COORD), lee(), async (c) => {
   return c.json({ ...pagina, pares });
 });
 
-const Resolver = z.object({ a: z.string(), b: z.string(), decision: z.enum(['unir', 'separar']),
+const Resolver = z.object({ a: Id, b: Id, decision: z.enum(['unir', 'separar']),
   versiones: z.object({ a: z.number().int().min(1), b: z.number().int().min(1) }).optional() }); // las que vio quien decide
 app.post('/duplicados/resolver', solo(...COORD), async (c) => {
-  const body = Resolver.safeParse(await c.req.json());
+  const body = Resolver.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: body.error.issues }, 400);
   const { a, b, decision, versiones } = body.data;
   if (a === b) return c.json({ error: 'Elige dos fichas distintas.' }, 400);
@@ -1634,7 +1671,7 @@ app.get('/seguimiento', solo(...BRIGADA), lee(), sinUnionEnMedio(async (c) => {
   const out = [], leidas: string[] = [];
   for (const [i, [estudioId, puntaje]] of chunk2(filas).entries()) {
     const limite = Number(puntaje), info = infos[i], estudio = estudios[i]?.e, p = pacientes[i];
-    if (!p) continue;
+    if (!p || !Number.isFinite(limite)) continue; // un plazo ilegible (dato viejo) no tumba la lista
     if (comunidad && claveComunidad(p.comunidad) !== claveComunidad(comunidad)) continue;
     leidas.push(p.id);
     out.push(ver(c, 'seguimiento', {
@@ -1728,7 +1765,11 @@ app.post('/seguimiento/:estudioId/atendido', solo('medico', 'coordinacion'), asy
 });
 
 // C2: tablero de la jornada. Foto del día y, en vivo, cada alta/estudio/duplicado.
-app.get('/jornada/:comunidad', solo(...BRIGADA), async (c) => c.json(ver(c, 'conteo', await leerConteo(c.req.param('comunidad'), c.req.query('dia') ?? hoy()))));
+app.get('/jornada/:comunidad', solo(...BRIGADA), async (c) => {
+  const dia = c.req.query('dia') ?? hoy();
+  if (!diaValido(dia)) return c.json({ error: 'dia: fecha AAAA-MM-DD inválida' }, 400);
+  return c.json(ver(c, 'conteo', await leerConteo(c.req.param('comunidad'), dia)));
+});
 
 app.get('/jornada/:comunidad/en-vivo', solo(...BRIGADA), lee(), (c) => {
   const comunidad = c.req.param('comunidad');
@@ -2196,7 +2237,15 @@ async function* conEstudio(ids: string[], cual: (e: TEstudioGuardado) => boolean
 }
 /** Con `salta`, un renglón de estudio que no se puede leer (una escritura cortada) no cuenta, en vez de tronar: así lee el resumen. */
 async function cargarLote(ids: string[], ilegibles: 'truena' | 'salta' = 'truena'): Promise<Expediente[]> {
-  const leer = (s: string): TEstudioGuardado[] => { try { return [conEtapa(JSON.parse(s) as TEstudioGuardado)]; } catch (e) { if (ilegibles === 'salta') return []; throw e; } };
+  // Igual con una fecha que no es fecha (entró antes de que se validara): se salta y se avisa cuántas, sin decir de quién.
+  let sinFecha = 0;
+  const leer = (s: string): TEstudioGuardado[] => {
+    try {
+      const e = conEtapa(JSON.parse(s) as TEstudioGuardado);
+      if (ilegibles === 'salta' && Number.isNaN(Date.parse(e.fecha))) { sinFecha++; return []; }
+      return [e];
+    } catch (e) { if (ilegibles === 'salta') return []; throw e; }
+  };
   const p1 = valkey.pipeline();
   for (const id of ids) p1.hgetall(K.paciente(id)).lrange(K.estudios(id), 0, -1).zrange(K.visitas(id), 0, -1);
   const r1 = sinErrores(await p1.exec());
@@ -2206,7 +2255,7 @@ async function cargarLote(ids: string[], ilegibles: 'truena' | 'salta' = 'truena
   for (const x of crudos) for (const v of x.vids) p2.hgetall(K.visita(v));
   const visitas = sinErrores(await p2.exec()) as Record<string, string>[];
   let i = 0;
-  return crudos.map((x) => {
+  const salida = crudos.map((x) => {
     const vs = x.vids.map(() => visitas[i++]).filter((v) => v?.id) as unknown as TVisita[];
     const p = fichaDe(x.h);
     // La paciente queda en el estado de su visita más reciente que lo diga.
@@ -2214,6 +2263,8 @@ async function cargarLote(ids: string[], ilegibles: 'truena' | 'salta' = 'truena
     const estado = ultima?.estado?.trim() || estadoDeMunicipio(p.municipio) || SIN_ESTADO;
     return { p, llave: x.llave, visitas: vs, estado, estudios: enlazar(x.est.flatMap(leer), vs) };
   });
+  if (sinFecha) console.warn('[resumen] estudios guardados con una fecha ilegible, no se cuentan:', sinFecha);
+  return salida;
 }
 
 // Estado y comunidad de un estudio: los de su visita; si no, los de la paciente.
@@ -2671,6 +2722,11 @@ app.post('/jornadas', solo(...COORD), async (c) => {
   const body = NuevaJornada.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: body.error.issues }, 400);
   const { comunidad, estado, municipio, fecha, equipo = [], nota } = body.data;
+  // La misma comunidad el mismo día ya está programada: se contesta con esa en vez de dejar dos.
+  const delDia = await valkey.zrangebyscore(K.jornadas, epochDia(fecha), epochDia(fecha));
+  const yaEstan = delDia.length ? await leerHashes(delDia.map(K.jornadaProgramada)) : [];
+  const repetida = yaEstan.find((h) => h.id && claveComunidad(h.comunidad ?? '') === claveComunidad(comunidad));
+  if (repetida) return c.json({ ...aJornada(repetida), repetida: true }, 200);
   const autor = quien(c);
   const j: TJornada = { id: randomUUID(), comunidad, estado, municipio: municipio ?? null, fecha, equipo, nota: nota || null, autor, creada: new Date().toISOString() };
   const campos: Record<string, string> = { id: j.id, comunidad, estado, fecha, equipo: JSON.stringify(equipo), autor, creada: j.creada! };

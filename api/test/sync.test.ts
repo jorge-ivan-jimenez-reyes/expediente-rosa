@@ -517,3 +517,110 @@ describe('consentimiento', () => {
     });
   });
 });
+
+// Lo que una ronda de pruebas encontró: un id con «:» pisaba las llaves de otra ficha, una fecha que no es fecha
+// tumbaba el resumen, y un cuerpo roto o en text/plain llegaba hasta la ruta.
+describe('validación de lo que entra', () => {
+  const crudo = (ruta: string, body: string, tipo = 'application/json') => app.request(ruta, { method: 'POST', headers: { 'content-type': tipo }, body });
+  const viejo = (...eventos: object[]) => post('/api/sync', { dispositivo: 'test', eventos });
+  const v1 = async (evento: object) => (await (await post('/api/sync', { protocolo: 1, dispositivo: 'test', eventos: [evento] })).json() as any).resultados[0];
+  const senora = paciente({ nombre: 'Olga', apellidoPaterno: 'Paz', edad: 44 });
+  const visitaDe = (pacienteId: string, o: object = {}) => ({ llave: randomUUID(), tipo: 'visita', visita: { id: randomUUID(), pacienteId, fecha: fechaHace(0), comunidad: 'Tuxpan', registradaPor: 'enfermeria-1', ...o } });
+  beforeAll(async () => { await sync([alta(senora), est(estudio(senora.id)), visitaDe(senora.id)]); });
+
+  it('un id con «:», reservado, con salto de línea o larguísimo no entra, y la ficha de al lado sigue igual', async () => {
+    for (const id of [`${senora.id}:visitas`, `${senora.id}:estudios`, '__proto__', 'constructor', `${senora.id}\nx`, 'a'.repeat(65), 'con espacio 1']) {
+      const mala = paciente({ id, nombre: 'Mala', apellidoPaterno: 'Llave', edad: 30 });
+      expect((await viejo(alta(mala))).status, JSON.stringify(id)).toBe(400);
+      expect(await v1(alta(mala)), JSON.stringify(id)).toMatchObject({ estado: 'rechazado', motivo: 'dato-invalido:paciente.id', reintentable: false });
+    }
+    for (const o of [{ id: 'e:1' }, { visitaId: 'v:1' }, { pacienteId: `${senora.id}:estudios` }, { id: '__proto__' }]) expect((await viejo(est(estudio(senora.id, o)))).status, JSON.stringify(o)).toBe(400);
+    expect((await viejo(visitaDe(senora.id, { id: 'v:1' }))).status).toBe(400);
+    expect((await post('/api/duplicados/resolver', { a: `${senora.id}:visitas`, b: senora.id, decision: 'unir' })).status).toBe(400);
+    expect(await valkey.type(`paciente:${senora.id}:visitas`)).toBe('zset');
+    expect(await valkey.type(`paciente:${senora.id}:estudios`)).toBe('list');
+    const ficha = await app.request(`/api/pacientes/${senora.id}`);
+    expect(ficha.status).toBe(200);
+    expect((await ficha.json() as any).visitas).toHaveLength(1);
+    expect((await app.request('/api/resumen')).status).toBe(200);
+    // Los formatos que ya existen siguen entrando: UUID en mayúsculas (iOS) y los ids de contrato/ejemplos.
+    for (const id of [randomUUID().toUpperCase(), `paciente-${Date.now()}`]) expect((await viejo(alta(paciente({ id, nombre: 'Buena', apellidoPaterno: id.slice(-6), edad: 30 })))).status, id).toBe(200);
+  });
+
+  it('una ruta con «:» en el id contesta 404, no 500', async () => {
+    for (const ruta of [`/api/pacientes/${senora.id}:estudios`, `/api/pacientes/${senora.id}:visitas`, `/api/pacientes/${senora.id}%3Aestudios`, `/api/pacientes/${senora.id}:visitas/consentimientos`]) {
+      const r = await app.request(ruta);
+      expect(r.status, ruta).toBe(404);
+      expect(await r.json(), ruta).toEqual({ error: 'no existe' });
+    }
+    expect((await post(`/api/estudios/x:y/avisado`, {})).status).toBe(404);
+  });
+
+  it('un estudio con una fecha que no es fecha no entra por ninguno de los dos protocolos', async () => {
+    for (const fecha of ['no-fecha', '2026', '2026-02-30', '', '2026-13-01T10:00:00Z']) {
+      const malo = estudio(senora.id, { fecha });
+      expect((await viejo(est(malo))).status, fecha).toBe(400);
+      expect(await v1(est(malo)), fecha).toMatchObject({ estado: 'rechazado', motivo: 'dato-invalido:estudio.fecha' });
+    }
+    // Lo que mandan los teléfonos: iOS con Z, Android con zona.
+    for (const fecha of ['2026-11-21T19:31:00Z', '2026-11-21T13:31:00-06:00', '2026-11-21']) expect((await viejo(est(estudio(senora.id, { fecha })))).status, fecha).toBe(200);
+  });
+
+  it('el resumen y el seguimiento toleran un estudio viejo guardado con una fecha ilegible', async () => {
+    const aviso = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const llave = `paciente:${senora.id}:estudios`;
+    await valkey.rpush(llave, JSON.stringify(estudio(senora.id, { fecha: 'no-fecha', resultado: 'anormal', etapa: 'interpretado' })));
+    try {
+      for (const ruta of ['/api/resumen', '/api/seguimiento', '/api/seguimiento/incompletos']) expect((await app.request(ruta)).status, ruta).toBe(200);
+    } finally { await valkey.rpop(llave); aviso.mockRestore(); }
+  });
+
+  it('el protocolo de antes no guarda estudios de una paciente que no está, ni sin autor', async () => {
+    const fantasma = randomUUID(), huerfano = estudio(fantasma);
+    const r = await viejo(est(huerfano), visitaDe(fantasma));
+    expect(r.status).toBe(400);
+    expect(await r.json()).toMatchObject({ motivo: 'paciente-pendiente' });
+    expect(await valkey.exists(`paciente:${fantasma}:estudios`, `paciente:${fantasma}:visitas`)).toBe(0);
+    // Tampoco se guarda lo demás del lote: este formato no sabe decir cuál no entró.
+    const otra = paciente({ nombre: 'Nadia', apellidoPaterno: 'Quiroz', edad: 51 });
+    expect((await viejo(alta(otra), est(huerfano))).status).toBe(400);
+    expect(await valkey.exists(`paciente:${otra.id}`)).toBe(0);
+    // El teléfono de siempre: el alta y su estudio en el mismo envío.
+    expect(await sync([alta(otra), est(estudio(otra.id)), visitaDe(otra.id)])).toMatchObject({ aplicados: 3 });
+    for (const registradoPor of ['', '   ']) expect((await viejo(est(estudio(otra.id, { registradoPor })))).status).toBe(400);
+    expect(await v1(est(estudio(otra.id, { registradoPor: '' })))).toMatchObject({ estado: 'rechazado', motivo: 'dato-invalido:estudio.registradoPor' });
+  });
+
+  it('un cuerpo roto o vacío contesta 400 en JSON, no 500', async () => {
+    for (const ruta of ['/api/sync', '/api/duplicados/resolver']) for (const cuerpo of ['{roto', '', 'null', '[]']) {
+      const r = await crudo(ruta, cuerpo);
+      expect(r.status, `${ruta} ${cuerpo}`).toBe(400);
+      expect(r.headers.get('content-type'), ruta).toMatch(/^application\/json/);
+      expect(await r.json()).toHaveProperty('error');
+    }
+  });
+
+  it('una escritura que no viene como application/json contesta 415 y no guarda nada', async () => {
+    const nueva = paciente({ nombre: 'Tomasa', apellidoPaterno: 'Urbina', edad: 39 });
+    const cuerpo = JSON.stringify({ dispositivo: 'test', eventos: [alta(nueva)] });
+    for (const tipo of ['text/plain', 'text/plain;charset=UTF-8', 'application/x-www-form-urlencoded', 'multipart/form-data; boundary=x']) expect((await crudo('/api/sync', cuerpo, tipo)).status, tipo).toBe(415);
+    expect((await crudo('/api/duplicados/resolver', '{}', 'text/plain')).status).toBe(415);
+    expect((await crudo('/api/jornadas', '{}', 'text/plain')).status).toBe(415);
+    expect(await valkey.exists(`paciente:${nueva.id}`)).toBe(0);
+    expect((await crudo('/api/sync', cuerpo, 'application/json; charset=utf-8')).status).toBe(200);
+    expect(await valkey.exists(`paciente:${nueva.id}`)).toBe(1);
+  });
+
+  it('la ficha no entra con textos de puros espacios, larguísimos, ni con un nacimiento imposible', async () => {
+    const base = { nombre: 'Jacinta', apellidoPaterno: 'Olmos', edad: 40 };
+    const malas: Record<string, unknown>[] = [
+      { nombre: '   ' }, { apellidoPaterno: ' ' }, { comunidad: '  ' }, { nombre: 'x'.repeat(121) }, { apellidoMaterno: 'x'.repeat(121) },
+      { comunidad: 'x'.repeat(121) }, { municipio: 'x'.repeat(121) }, { folio: 'x'.repeat(61) }, { creadaPor: 'x'.repeat(121) }, { nombre: 'Ja\ncinta' },
+      { nacimiento: '1899-12-31', edad: undefined }, { nacimiento: '2999-01-01', edad: undefined },
+    ];
+    for (const o of malas) expect((await viejo(alta(paciente({ ...base, ...o })))).status, JSON.stringify(o).slice(0, 40)).toBe(400);
+    expect(await v1(alta(paciente({ ...base, nacimiento: '1899-12-31', edad: undefined })))).toMatchObject({ estado: 'rechazado', motivo: 'dato-invalido:paciente.nacimiento' });
+    for (const o of [{ nacimiento: '1900-01-01', edad: undefined }, { nombre: 'María de los Ángeles Guadalupe', apellidoPaterno: 'De la Cruz y Hernández' }])
+      expect((await viejo(alta(paciente({ ...base, ...o })))).status, JSON.stringify(o)).toBe(200);
+  });
+});

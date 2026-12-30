@@ -190,3 +190,27 @@ describe('cabeceras', () => {
     expect((await valkey.xrange('eventos', '-', '+', 'COUNT', 1))[0][0]).toBe('1-0');
   });
 });
+
+describe('jornadas: entradas que no valen', () => {
+  it('el tablero del día rechaza un `dia` que no es fecha', async () => {
+    for (const dia of ['xx', '2026-02-30', '25/11/2026', '']) expect((await app.request(`/api/jornada/Tuxpan?dia=${encodeURIComponent(dia)}`)).status, dia).toBe(400);
+    expect((await app.request('/api/jornada/Tuxpan?dia=2026-11-21')).status).toBe(200);
+    expect((await app.request('/api/jornada/Tuxpan')).status).toBe(200);
+  });
+
+  it('programar dos veces la misma comunidad el mismo día contesta con la que ya estaba', async () => {
+    const fecha = masDias(hoyCDMX(), 200), antes = await valkey.zcard('jornadas');
+    const primera = await json('POST', '/api/jornadas', { comunidad: 'San José Repetida', estado: 'Puebla', fecha });
+    expect(primera.status).toBe(201);
+    const { id } = await primera.json() as any;
+    for (const comunidad of ['San José Repetida', '  san jose repetida ']) {
+      const otra = await json('POST', '/api/jornadas', { comunidad, estado: 'Puebla', fecha });
+      expect(otra.status, comunidad).toBe(200);
+      expect(await otra.json(), comunidad).toMatchObject({ id, repetida: true });
+    }
+    expect(await valkey.zcard('jornadas')).toBe(antes + 1);
+    // Otro día u otra comunidad sí son otra jornada.
+    expect((await json('POST', '/api/jornadas', { comunidad: 'San José Repetida', estado: 'Puebla', fecha: masDias(fecha, 1) })).status).toBe(201);
+    expect((await json('POST', '/api/jornadas', { comunidad: 'Otra Repetida', estado: 'Puebla', fecha })).status).toBe(201);
+  });
+});

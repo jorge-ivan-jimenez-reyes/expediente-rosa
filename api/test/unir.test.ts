@@ -973,3 +973,23 @@ it('lo que se lee por lotes no pierde ni repite a nadie cuando son más de un lo
   const enfermera = comoRol(app, valkey, 'enfermeria');
   expect((await (await enfermera.request('/api/seguimiento')).json() as any[]).map((x) => x.estudioId).sort()).toEqual(expect.arrayContaining(con.map((i) => `normal-${i}`).sort()));
 }, 120_000);
+
+describe('al unir, la ficha que queda hereda lo que le falta', () => {
+  it('toma nacimiento, idExterno y entidadNacimiento solo si los tenía vacíos', async () => {
+    const nombre = { nombre: 'Hermelinda', apellidoPaterno: 'Zamudio', apellidoMaterno: 'Rojo' };
+    const queda = paciente({ ...nombre, edad: 47, entidadNacimiento: 'Puebla' });
+    const seVa = paciente({ ...nombre, nacimiento: '1979-03-02', idExterno: 'EXT-77', entidadNacimiento: 'Oaxaca' });
+    await sync(alta(queda), alta(seVa));
+    const antes = await ficha(queda);
+    expect(antes.nacimiento).toBeUndefined();
+    expect(await unir(queda, seVa)).toBe(200);
+    const despues = await ficha(queda);
+    expect(despues).toMatchObject({ id: queda.id, nacimiento: '1979-03-02', idExterno: 'EXT-77', entidadNacimiento: 'Puebla' });
+    expect(despues.version).toBeGreaterThan(antes.version);
+    // Con todo lleno no pisa nada.
+    const llena = paciente({ ...nombre, nombre: 'Linda', nacimiento: '1980-01-01', idExterno: 'EXT-88', entidadNacimiento: 'Jalisco' });
+    await sync(alta(llena));
+    expect(await unir(queda, llena)).toBe(200);
+    expect(await ficha(queda)).toMatchObject({ nacimiento: '1979-03-02', idExterno: 'EXT-77', entidadNacimiento: 'Puebla' });
+  });
+});
