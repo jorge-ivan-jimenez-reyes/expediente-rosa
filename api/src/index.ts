@@ -2065,9 +2065,7 @@ app.get('/bitacora', solo(...COORD), lee(), async (c) => {
   // De una paciente: por su índice, sin recorrer la bitácora. Mientras el índice no está al día, como antes.
   if (pacienteId && indiceDeBitacora.alDia) {
     await anotar(await renglonesDe(valkey, pacienteId, limite));
-    return c.json(out);
-  }
-  for (let fin = '+'; ;) {
+  } else for (let fin = '+'; ;) {
     const filas = (await valkey.xrevrange(K.eventos, fin, '-', 'COUNT', 500)) as [string, string[]][];
     if (!(await anotar(filas)) || filas.length < 500) break;
     fin = '(' + filas[filas.length - 1][0];
