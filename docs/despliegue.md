@@ -216,7 +216,7 @@ printf 'DEMO=1\nDEMO_CUENTAS=/etc/expediente-rosa/cuentas-demo.txt\n' >> .env
 scripts/demo-prod-reset.sh
 ```
 
-Lo que hace, en orden: revisa los candados; si hay `RESPALDO_LLAVE_PUBLICA`, corre `scripts/respaldar.sh` y no borra si el respaldo falla; detiene la API y vacía la base; la arranca, crea las cuentas y carga las pacientes; termina con `scripts/humo.sh`. Son unos segundos sin servicio. Queda exactamente lo del seed más la paciente del humo. Las sesiones abiertas se cierran y la base estrena época, así que un teléfono con capturas pendientes ve que la base es otra.
+Lo que hace, en orden: revisa los candados; si hay `RESPALDO_LLAVE_PUBLICA`, corre `scripts/respaldar.sh` y no borra si el respaldo falla; detiene la API y vacía la base; la arranca, crea las cuentas, con todas las comunidades porque los datos son ficticios, y carga las pacientes; termina con `scripts/humo.sh`. Son unos segundos sin servicio. Queda exactamente lo del seed más la paciente del humo. Las sesiones abiertas se cierran y la base estrena época, así que un teléfono con capturas pendientes ve que la base es otra.
 
 Termina con 0 si quedó lista; con 1 si se negó o falló antes de borrar, y la base quedó como estaba; y con 2 si falló con el borrado ya empezado, y entonces la demostración quedó vacía o a medias: vuelve a correrlo, que la marca se borra al final y la base se sigue reconociendo. En los dos casos dice en qué paso quedó y, si la API estaba detenida, la vuelve a levantar.
 

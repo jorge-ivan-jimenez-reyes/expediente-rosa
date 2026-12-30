@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import Valkey from 'iovalkey';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { apartarVacia, contenedorDe, crearCuentas, exigirDePrueba, Telefono, type Ev } from '../scripts/banco';
-import { crearUsuario, entrar } from '../src/sesion';
+import { crearUsuario, entrar, listarCuentas } from '../src/sesion';
 import { alUnir, cambiosDeMas, diferencias, fotoBase, fotos } from '../scripts/clinico';
 
 const URL_PRUEBA = process.env.VALKEY_URL_TEST_BANCO ?? new URL('/4', process.env.VALKEY_URL_TEST ?? 'redis://localhost:6379').href;
@@ -70,6 +70,8 @@ describe('solo en una base de prueba', () => {
     expect(await db.hget('usuario:patologia', 'cedula')).toBe('1234567'); // sin nombre en el archivo, el de la demo
     expect(await entrar(db, 'patologia', 'secreto-dos-2', '203.0.113.1')).toMatchObject({ ok: true });
     expect(await entrar(db, 'enfermera', 'secreto-dos-2', '203.0.113.1')).toMatchObject({ ok: false });
+    // En una demostración todas ven a las pacientes sembradas: una cuenta sin comunidades no vería a ninguna.
+    expect((await listarCuentas(db)).map((c) => c.comunidades)).toEqual(['todas', 'todas']);
   }, 30_000);
 
   // Una clínica de verdad que llamó a sus cuentas igual que las de la demostración.

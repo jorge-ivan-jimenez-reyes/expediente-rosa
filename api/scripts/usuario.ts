@@ -149,7 +149,11 @@ try {
       if (await valkey.exists('pacientes')) throw new Error('esa base ya tiene pacientes. No se tocó nada');
       // La marca va antes: si esto se corta a la mitad, la siguiente corrida todavía reconoce la base.
       await valkey.set(MARCA_DEMO, new Date().toISOString());
-      for (const n of nuevas) await crearUsuario(valkey, n);
+      for (const n of nuevas) {
+        await crearUsuario(valkey, n);
+        // Como en `demo`: datos ficticios que cualquiera prueba. Sin esto solo coordinación vería a las pacientes sembradas.
+        if (n.rol !== 'coordinacion') await asignarComunidades(valkey, n.login, 'todas', 'demo');
+      }
       console.log(`Cuentas: ${nuevas.map((n) => n.login).join(', ')}`);
     }
   } else uso();
