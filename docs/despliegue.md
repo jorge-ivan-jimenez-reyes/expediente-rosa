@@ -238,13 +238,15 @@ El rol dice qué puede hacer una cuenta; las comunidades asignadas dicen con qu�
 
 ```bash
 docker compose -f compose.prod.yml exec api node dist/usuario.js comunidades <login> "Comunidad Uno" "Comunidad Dos"
-docker compose -f compose.prod.yml exec api node dist/usuario.js comunidades <login> --todas   # quita la asignación
+docker compose -f compose.prod.yml exec api node dist/usuario.js comunidades <login> --todas   # entra a todas, dicho a propósito
+docker compose -f compose.prod.yml exec api node dist/usuario.js comunidades <login> --ninguna # quita la asignación: no ve pacientes
 docker compose -f compose.prod.yml exec api node dist/usuario.js lista                          # dice quién tiene cuáles
 ```
 
 - Una cuenta con comunidades asignadas solo lee y cambia a las pacientes cuya ficha dice una de ellas. Los nombres se comparan sin mayúsculas ni acentos.
 - Coordinación ve todo, tenga o no asignación.
-- **Una cuenta sin asignación entra a todas las comunidades.** Así quedan las cuentas que ya existían y las recién creadas, para que actualizar no deje a nadie fuera. Antes de guardar datos reales, asígnale las suyas a cada cuenta que no sea de coordinación: `lista` marca las que siguen «sin asignación».
+- **Una cuenta sin asignación no entra a ninguna paciente.** Así nacen las cuentas nuevas de enfermería, médico y patología, y así quedan las que ya existían al actualizar. `alta` lo avisa y `lista` las marca con «SIN COMUNIDADES». Para que una cuenta que no es de coordinación vea todas hay que decirlo con `--todas`; queda en la bitácora.
+- **Al actualizar desde una versión sin comunidades:** las cuentas de enfermería, médico y patología dejan de ver pacientes hasta que se les asigne. Justo después de actualizar corre `lista` y dale a cada una sus comunidades (o `--todas` si de verdad atiende todas). No hay nada que migrar en la base: solo se agrega el campo `comunidades` a cada cuenta. Las cuentas del `demo` nacen con todas. Mientras tanto la cuenta entra, pero sus listas salen vacías, cada paciente contesta como si no existiera y lo que mande el teléfono se queda en su cola (`otra-comunidad`), sin perderse.
 - Aplica en la siguiente petición, sin volver a entrar. Cambiar la contraseña con `alta` conserva la asignación; `baja` la borra con la cuenta. Cada asignación queda en la bitácora (`comunidades-asignadas`, con la cuenta y la lista).
 - Manda la comunidad de la ficha, no el lugar de la visita.
 
@@ -256,7 +258,13 @@ Qué recibe una cuenta cuando pide algo de otra comunidad:
 - En `/api/sync` (protocolo 1) se rechaza solo ese registro, con `motivo: "otra-comunidad"` y `reintentable: false`; lo demás del envío se guarda. El registro se queda en la cola del teléfono, que ya no lo manda solo: la persona puede reintentarlo cuando coordinación le asigne esa comunidad a la cuenta, o descartarlo. Con `reintentable: true` el teléfono lo reenviaría en cada sincronización, sin fin y sin poder quitarlo. Los registros que dependen de un alta rechazada así se rechazan igual.
 - En `/api/sync` con el formato de antes (sin `protocolo`), que no sabe rechazar un registro, se rechaza el envío entero con 403 y no se guarda nada.
 - Si un alta se parece a una ficha de otra comunidad, el teléfono no recibe ni el id ni en qué se parece: solo `duplicadosFuera`, cuántas hay. El par queda en la cola de duplicados de coordinación. El compromiso, aceptado a propósito: ese número confirma que alguien con ese nombre y nacimiento tiene ficha en otra comunidad. Se dice porque callarlo deja a quien captura sin saber que hay que avisar a coordinación, y la paciente termina con dos expedientes sin que nadie los una. Para averiguarlo hay que mandar un alta, y cada alta queda en la bitácora con la cuenta y el dispositivo: sondear deja rastro y deja fichas que coordinación ve. Quien captura no puede abrir la ficha que ya existía, así que se registra otra vez y coordinación las une después.
+- En `GET /api/decisiones` (las fichas que coordinación unió o separó) solo llegan las decisiones cuyas dos fichas son de comunidades de la cuenta. El cursor avanza igual.
 - Volver a una versión anterior de la API no rompe nada, pero esa versión ignora la asignación: todas las cuentas vuelven a ver todo.
+
+Dos compromisos aceptados a propósito:
+
+- **`/api/sync` sí distingue una paciente de otra comunidad de una que no existe.** Para la que no existe contesta `paciente-pendiente`, reintentable; para la de otra comunidad, `otra-comunidad`, no reintentable (el formato de antes: 403 con cuántos registros eran ajenos). Si contestara igual, el teléfono reenviaría ese registro en cada sincronización, sin fin. Lo que se filtra es un solo hecho: ese id existe en una comunidad que la cuenta no tiene. La respuesta no dice cuál comunidad ni trae ningún dato de la paciente, los ids son UUID al azar que no se adivinan, y cada envío queda en la bitácora con la cuenta y el dispositivo.
+- **Un id de otra comunidad tarda un poco más en contestar que uno que no existe**, porque la ruta se corre otra vez con un id inventado para que la respuesta sea idéntica. Alguien que mida tiempos con muchas repeticiones podría notar la diferencia; no se iguala porque para probar tendría que adivinar un UUID, y el límite de peticiones y la bitácora lo dejan a la vista.
 
 Qué regla sigue cada ruta está en `api/src/alcance.ts`. Una ruta nueva sin regla responde 403 y hace fallar `api/test/alcance.casos.ts`.
 
@@ -658,7 +666,7 @@ pnpm caidas --llena --contenedor <el de ese Valkey>
 
 - Un simulacro de restauración en la máquina de verdad, con una persona siguiendo estos pasos. La ida y vuelta la prueba un script, no se ha hecho en AWS.
 - La llave de los respaldos y `CLAVE_DATOS` guardadas por separado, al alcance de dos personas.
-- Las comunidades de cada cuenta asignadas (ver «Comunidades de cada cuenta»): la autorización por recurso ya existe, pero una cuenta sin asignación sigue viendo todo.
+- Las comunidades de cada cuenta asignadas (ver «Comunidades de cada cuenta»): una cuenta que no es de coordinación y no tiene comunidades no ve a ninguna paciente; `usuario lista` las marca.
 - Firma del consentimiento en el servidor. La bitácora de lecturas ya está: ver abajo.
 - El stack creado en una cuenta de AWS dedicada, contrato de encargo y aviso de privacidad.
 - Cuánto tiempo se guardan los respaldos, decidido con quien lleve la parte legal.

@@ -87,7 +87,8 @@ echo "Sembrar"
 dc up -d --wait --wait-timeout 120 >/dev/null 2>&1 || falla "los servicios no quedaron sanos"
 if respaldar || ! grep -q "está vacía" "$T/salida"; then falla "respaldó una base vacía"; else ok "una base vacía no se respalda"; fi
 usuario() { dc exec -T api node dist/usuario.js "$@" 2>&1 | tr -d '\r'; }
-cuenta() { usuario alta "$1" "$2" "Cuenta $1" | sed 's/.*vez: //'; } # imprime la contraseña
+# Imprime la contraseña. Una cuenta nueva no ve pacientes hasta que se le asignan comunidades: aquí, todas.
+cuenta() { usuario alta "$1" "$2" "Cuenta $1" | sed 's/.*vez: //'; [[ "$2" == coordinacion ]] || usuario comunidades "$1" --todas >/dev/null; }
 entra() { codigo -X POST -H 'content-type: application/json' -d "{\"usuario\":\"$1\",\"contrasena\":\"$2\"}" "$URL/sesion"; }
 token() { curl -s -X POST -H 'content-type: application/json' -d "{\"usuario\":\"$1\",\"contrasena\":\"$2\"}" "$URL/sesion" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p'; }
 sirve() { codigo -H "authorization: Bearer $1" "$URL/sesion"; }

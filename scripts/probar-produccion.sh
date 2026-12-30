@@ -38,6 +38,7 @@ echo "Sesión y datos"
 for r in pacientes duplicados bitacora resumen; do igual "sin sesión, /$r" "$(codigo "$URL/$r")" 401; done
 igual "sin sesión, POST /sync" "$(codigo -X POST -H 'content-type: application/json' -d '{}' "$URL/sync")" 401
 CLAVE=$(dc exec -T api node dist/usuario.js alta prueba enfermeria "Cuenta de prueba" | sed 's/.*vez: //' | tr -d '\r')
+dc exec -T api node dist/usuario.js comunidades prueba --todas >/dev/null # una cuenta nueva no ve pacientes hasta que se le asignan
 TOKEN=$(curl -s -X POST -H 'content-type: application/json' -d "{\"usuario\":\"prueba\",\"contrasena\":\"$CLAVE\"}" "$URL/sesion" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
 [[ -n "$TOKEN" ]] && ok "una cuenta nueva entra" || falla "la cuenta no pudo entrar"
 PID=7f1a1c52-3c0e-4a55-9d0b-0a6f5b1f0001

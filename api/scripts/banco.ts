@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 import Valkey from 'iovalkey';
-import { crearUsuario, listarCuentas, type Rol } from '../src/sesion';
+import { asignarComunidades, crearUsuario, listarCuentas, type Rol } from '../src/sesion';
 
 export const MARCA = 'banco:prueba';
 /** `clave` es la CLAVE_DATOS de esa base: nace al azar con ella y solo abre datos ficticios. */
@@ -43,6 +43,7 @@ export async function crearCuentas(db: Valkey): Promise<Credenciales> {
   for (const c of CUENTAS) {
     const contrasena = randomBytes(18).toString('base64url');
     await crearUsuario(db, { ...c, contrasena });
+    if (c.rol !== 'coordinacion') await asignarComunidades(db, c.login, 'todas', 'banco'); // la carga recorre todas las comunidades
     out[c.rol] = { usuario: c.login, contrasena };
   }
   return out;

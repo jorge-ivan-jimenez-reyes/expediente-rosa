@@ -2,8 +2,10 @@
 //
 // El rol (ver `solo` en index.ts y vista.ts) dice QUÉ se puede hacer y qué campos llegan. Esto dice
 // DE QUIÉN: una cuenta con comunidades asignadas solo toca a las pacientes cuya ficha dice una de ellas.
-// - Coordinación ve todo, tenga o no asignación.
-// - Una cuenta sin asignación (todas las de antes de este cambio) entra a todo, como antes.
+// - Coordinación ve todo, tenga o no asignación. Es el único rol con alcance total por diseño.
+// - A otra cuenta se le puede dar «todas» a propósito (`asignarComunidades(…, 'todas')`).
+// - Una cuenta sin asignación, o con la asignación vacía o ilegible, no entra a ninguna paciente. Las cuentas de
+//   antes de este cambio quedan así hasta que se les asigne: ver «Comunidades de cada cuenta» en docs/despliegue.md.
 // - Se revisa en un solo lugar, `revisarAlcance`, que corre antes de cada ruta. Cada ruta declara aquí
 //   su regla; una ruta sin regla responde 403 a todos (test/alcance.casos.ts recorre las rutas).
 // - Manda la comunidad de la ficha (la viva, si se unió a otra), no la del lugar de la visita.
@@ -25,6 +27,8 @@ type Regla =
   | { tipo: 'estudio'; param: string }
   /** Devuelve filas de varias comunidades: se quitan las ajenas. `filas`: el campo que las trae, si no es el cuerpo entero. */
   | { tipo: 'lista'; filas?: string; comunidadDe: (fila: any) => unknown }
+  /** La ruta misma quita lo ajeno con `c.get('alcance')`, porque filtrar la respuesta ya hecha no alcanza. `como` dice cómo. */
+  | { tipo: 'la-ruta'; como: string }
   /** El lote de un teléfono: cada evento dice o toca a una paciente. Se revisa evento por evento. */
   | { tipo: 'sync' };
 
@@ -37,7 +41,7 @@ export const ALCANCE: Record<string, Regla> = {
   'POST /api/sesion': { tipo: 'sin-pacientes', porque: 'entrar' },
   'GET /api/sesion': { tipo: 'sin-pacientes', porque: 'la cuenta propia' },
   'DELETE /api/sesion': { tipo: 'sin-pacientes', porque: 'salir' },
-  'GET /api/decisiones': { tipo: 'sin-pacientes', porque: 'solo ids de fichas unidas o separadas, sin nombres ni comunidad' },
+  'GET /api/decisiones': { tipo: 'la-ruta', como: 'solo entrega las decisiones cuyas dos fichas son de comunidades de la cuenta; el cursor avanza igual' },
 
   'POST /api/sync': { tipo: 'sync' },
   'GET /api/pacientes': { tipo: 'comunidad', en: 'consulta' },
@@ -67,11 +71,13 @@ export const ALCANCE: Record<string, Regla> = {
   'POST /api/asistente': COORD,
 };
 
-/** Coordinación y las cuentas sin asignación no tienen límite por comunidad. */
-export const sinLimite = (cuenta: Cuenta) => cuenta.rol === 'coordinacion' || cuenta.comunidades === undefined;
+/** Coordinación, y la cuenta a la que se le dio «todas» a propósito, no tienen límite por comunidad. Sin asignación no es «todas». */
+export const sinLimite = (cuenta: Cuenta) => cuenta.rol === 'coordinacion' || cuenta.comunidades === 'todas';
+/** La lista de una cuenta con límite; vacía si no tiene asignación. */
+const lista = (cuenta: Cuenta): string[] => (Array.isArray(cuenta.comunidades) ? cuenta.comunidades : []);
 /** Si la cuenta entra a las pacientes de esa comunidad. Sin mayúsculas ni acentos, como todo lo que busca por comunidad. */
 export const entraA = (cuenta: Cuenta, comunidad: unknown) => sinLimite(cuenta)
-  || (typeof comunidad === 'string' && cuenta.comunidades!.some((c) => claveComunidad(c) === claveComunidad(comunidad)));
+  || (typeof comunidad === 'string' && lista(cuenta).some((c) => claveComunidad(c) === claveComunidad(comunidad)));
 
 /** Lo que la revisión necesita leer de la base. */
 /** La misma ruta con otro valor en `:param`. */
@@ -162,12 +168,12 @@ export function revisarAlcance(leer: Lecturas) {
     const alcance: Alcance = {
       entra: (comunidad) => entraA(cuenta, comunidad),
       entraAPaciente: async (id) => { if (sinLimite(cuenta)) return true; const comunidad = await leer.comunidadDePaciente(id); return comunidad === null || entraA(cuenta, comunidad); },
-      comunidades: sinLimite(cuenta) ? null : cuenta.comunidades ?? [],
+      comunidades: sinLimite(cuenta) ? null : lista(cuenta),
       ajenas: new Set(),
     };
     c.set('alcance', alcance);
     if (regla.tipo === 'coordinacion') return cuenta.rol === 'coordinacion' ? next() : c.json(NO, 403);
-    if (sinLimite(cuenta)) return next();
+    if (sinLimite(cuenta) || regla.tipo === 'la-ruta') return next();
 
     if (regla.tipo === 'comunidad') {
       const pedida = regla.en === 'ruta' ? parametro(ruta.path, c.req.path, 'comunidad') : c.req.query('comunidad');

@@ -114,6 +114,8 @@ demo() {
   while IFS='|' read -r login rol nombre cedula; do
     alta=$(cd "$REPO/api" && node dist/usuario.js alta "$login" "$rol" "$nombre" ${cedula:+"$cedula"} </dev/null)
     clave=${alta##*vez: }
+    # La demo es de datos ficticios: sus cuentas entran a todas las comunidades.
+    [[ "$rol" == coordinacion ]] || (cd "$REPO/api" && node dist/usuario.js comunidades "$login" --todas </dev/null >/dev/null)
     echo "$login $rol $clave" >> "$cuentas"
   done <<'FIN'
 enfermera|enfermeria|Rocío Hernández (ficticia)|

@@ -25,6 +25,7 @@ export function clienteDe(raiz: App, valkey: Valkey) {
   async function cuenta(rol: 'enfermeria' | 'medico' | 'coordinacion' | 'patologia', nombre = `Prueba ${rol}`) {
     const login = `${rol}-${randomUUID().slice(0, 6)}`;
     await crearUsuario(valkey, { login, rol, nombre, contrasena: 'una-contrasena-larga' });
+    if (rol !== 'coordinacion') await valkey.hset(`usuario:${login}`, 'comunidades', '*'); // entra a todas; el alcance se prueba en alcance.casos.ts
     const r = await entrar(login, 'una-contrasena-larga');
     expect(r.status).toBe(200);
     const d = await r.json() as { token: string; cuenta: { rol: string; nombre: string } };

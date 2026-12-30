@@ -9,7 +9,9 @@
 //                                           no cambia, así que si pudo verse, haz también un alta)
 //   pnpm usuario comunidades <login> "<Comunidad>" ["<Otra>" …]   (solo entra a las pacientes de esas;
 //                                           aplica en su siguiente petición. Coordinación siempre ve todo)
-//   pnpm usuario comunidades <login> --todas   (quita la asignación: entra a todas, como una cuenta nueva)
+//   pnpm usuario comunidades <login> --todas   (le da todas a propósito)
+//   pnpm usuario comunidades <login> --ninguna (quita la asignación: no ve a ninguna paciente)
+//       Una cuenta nueva que no es de coordinación nace sin comunidades y no ve nada hasta que se le asignan.
 //   pnpm usuario lista                 (las cuentas y cuáles están suspendidas)
 //   pnpm usuario reactivar <login>     (después de restaurar un respaldo; imprime una contraseña nueva y
 //                                       el rol que tenía ese día. Si ya no es su rol, haz un alta)
@@ -55,7 +57,10 @@ const conDatos = async () => {
   } while (cursor !== '0');
   return false;
 };
-const uso = () => { console.error('Uso: pnpm usuario alta <login> <rol> "<Nombre>" [cédula] | baja <login> | cerrar-sesiones <login> | comunidades <login> <Comunidad…|--todas> | lista | reactivar <login> | reactivar --todas <código> | demo | importar [--revisar] < archivo'); process.exit(2); };
+const SIN_COMUNIDADES = 'SIN COMUNIDADES: no ve pacientes';
+const alcanceDe = (c: CuentaGuardada) => c.rol === 'coordinacion' ? 'comunidades: todas (coordinación)'
+  : c.comunidades === 'todas' ? 'comunidades: todas' : c.comunidades?.length ? `comunidades: ${c.comunidades.join(', ')}` : SIN_COMUNIDADES;
+const uso = () => { console.error('Uso: pnpm usuario alta <login> <rol> "<Nombre>" [cédula] | baja <login> | cerrar-sesiones <login> | comunidades <login> <Comunidad…|--todas|--ninguna> | lista | reactivar <login> | reactivar --todas <código> | demo | importar [--revisar] < archivo'); process.exit(2); };
 const [accion, ...resto] = process.argv.slice(2);
 const valkey = new Valkey(process.env.VALKEY_URL ?? 'redis://localhost:6379');
 try {
@@ -64,7 +69,10 @@ try {
     if (!login || !nombre || !ROLES.includes(rol as Rol)) uso();
     const contrasena = nuevaContrasena();
     await crearUsuario(valkey, { login, rol: rol as Rol, nombre, cedula, contrasena });
-    console.log(`Cuenta ${login} (${rol}) lista. Contraseña, solo se muestra esta vez: ${contrasena}`);
+    const guardada = (await listarCuentas(valkey)).find((c) => c.login === normalizarLogin(login));
+    // Una sola línea que termina en la contraseña: hay guiones que la leen de ahí.
+    const aviso = guardada && alcanceDe(guardada) === SIN_COMUNIDADES ? ` Todavía no ve a ninguna paciente: asígnale sus comunidades con «comunidades ${login} …».` : '';
+    console.log(`Cuenta ${login} (${rol}) lista.${aviso} Contraseña, solo se muestra esta vez: ${contrasena}`);
   } else if (accion === 'baja') {
     if (!resto[0]) uso();
     await darDeBaja(valkey, resto[0]);
@@ -76,12 +84,15 @@ try {
   } else if (accion === 'comunidades') {
     const [login, ...comunidades] = resto;
     if (!login || !comunidades.length) uso();
-    const todas = comunidades.length === 1 && comunidades[0] === '--todas';
-    if (await asignarComunidades(valkey, login, todas ? null : comunidades)) console.log(todas ? `La cuenta ${login} ya no tiene asignación: entra a todas las comunidades.` : `La cuenta ${login} solo entra a: ${comunidades.join(', ')}.`);
+    const sola = comunidades.length === 1 ? comunidades[0] : '', todas = sola === '--todas', ninguna = sola === '--ninguna';
+    if (!todas && !ninguna && comunidades.some((c) => c.startsWith('--'))) uso();
+    if (await asignarComunidades(valkey, login, todas ? 'todas' : ninguna ? null : comunidades)) console.log(todas ? `La cuenta ${login} entra a todas las comunidades.` : ninguna ? `La cuenta ${login} ya no entra a ninguna comunidad.` : `La cuenta ${login} solo entra a: ${comunidades.join(', ')}.`);
     else { console.error(`No existe la cuenta ${login}.`); process.exitCode = 1; }
   } else if (accion === 'lista') {
     const cuentas = await listarCuentas(valkey), suspendidas = cuentas.filter((c) => c.suspendida);
-    for (const c of cuentas) console.log([c.login, c.rol, c.nombre, c.suspendida ? `SUSPENDIDA al restaurar (${c.suspendida})` : 'activa', c.comunidades ? `comunidades: ${c.comunidades.join(', ') || 'ninguna'}` : 'sin asignación'].join('\t'));
+    for (const c of cuentas) console.log([c.login, c.rol, c.nombre, c.suspendida ? `SUSPENDIDA al restaurar (${c.suspendida})` : 'activa', alcanceDe(c)].join('\t'));
+    const sin = cuentas.filter((c) => alcanceDe(c) === SIN_COMUNIDADES);
+    if (sin.length) console.log(`\n${sin.length} sin comunidades: no ven a ninguna paciente. Asígnales las suyas: comunidades <login> "<Comunidad>" … (o --todas).`);
     if (suspendidas.length) console.log(`\n${suspendidas.length} suspendidas. Antes de reactivar, da de baja a quien ya no deba entrar.\nUna: reactivar <login>\nTodas las de esta lista: reactivar --todas ${codigoDe(suspendidas)}`);
   } else if (accion === 'reactivar') {
     const [login, codigo] = resto;
@@ -103,7 +114,11 @@ try {
     // Una VALKEY_URL equivocada dejaría entrar a cualquiera a los expedientes de otra base.
     const cuentas = await listarCuentas(valkey), ajenas = cuentas.filter((c) => !CUENTAS_DEMO.some((d) => d.login === c.login && d.nombre === c.nombre));
     if (ajenas.length || (!cuentas.length && await valkey.exists('pacientes'))) throw new Error('esa base no es de la demo: ya tiene otras cuentas o pacientes. No se tocó nada');
-    for (const c of CUENTAS_DEMO) await crearUsuario(valkey, { ...c, contrasena: DEMO_CONTRASENA });
+    for (const c of CUENTAS_DEMO) {
+      await crearUsuario(valkey, { ...c, contrasena: DEMO_CONTRASENA });
+      // La demo es de una sola brigada que recorre todas las comunidades del sembrado: se le da a propósito.
+      if (c.rol !== 'coordinacion') await asignarComunidades(valkey, c.login, 'todas', 'demo');
+    }
     console.log(`Cuentas de la demo: ${CUENTAS_DEMO.map((c) => c.login).join(', ')} · contraseña ${DEMO_CONTRASENA}`);
   } else if (accion === 'importar') {
     const revisar = resto[0] === '--revisar';

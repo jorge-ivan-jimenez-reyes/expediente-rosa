@@ -1544,7 +1544,8 @@ app.post('/duplicados/resolver', solo(...COORD), async (c) => {
 });
 
 // Lo que decidió coordinación, para que cada teléfono lo aplique a las fichas que tiene. Solo ids:
-// la puede leer enfermería.
+// la puede leer enfermería. Cada cuenta recibe las decisiones cuyas dos fichas son de sus comunidades (la de la
+// ficha viva): las demás se saltan, y el cursor avanza igual para que el teléfono no las vuelva a pedir.
 const CURSOR = /^\d{1,19}-\d{1,19}$/;
 const Decisiones = z.object({ desde: z.string().default('0-0'), limite: z.coerce.number().int().min(1).max(500).default(500) });
 app.get('/decisiones', solo(...BRIGADA), async (c) => {
@@ -1560,11 +1561,18 @@ app.get('/decisiones', solo(...BRIGADA), async (c) => {
   if (falla) throw falla;
   const filas = leidas as [string, string[]][];
   if (desde !== '0-0' && !(este as unknown[] | null)?.length) return reiniciar();
-  const decisiones = filas.slice(0, limite).map(([cursor, plano]) => {
+  const pagina = filas.slice(0, limite).map(([cursor, plano]) => {
     const { tipo, a, b, cuando } = Object.fromEntries(chunk2(plano)) as Record<string, string>;
     return { cursor, tipo, a, b, cuando: cuando ?? new Date(Number(cursor.split('-')[0])).toISOString() };
   });
-  return c.json({ epoca, decisiones, cursor: decisiones.at(-1)?.cursor ?? desde, hayMas: filas.length > limite });
+  const { comunidades, entraAPaciente } = c.get('alcance');
+  let decisiones = pagina;
+  if (comunidades) { // con límite por comunidad: cada ficha se consulta una vez
+    const entra = new Map<string, boolean>();
+    for (const lote of enLotes([...new Set(pagina.flatMap((d) => [d.a, d.b]))])) await Promise.all(lote.map(async (id) => { entra.set(id, typeof id === 'string' && await entraAPaciente(id)); }));
+    decisiones = pagina.filter((d) => entra.get(d.a) && entra.get(d.b));
+  }
+  return c.json({ epoca, decisiones, cursor: pagina.at(-1)?.cursor ?? desde, hayMas: filas.length > limite });
 });
 
 const identificar = (p: TPaciente) => ({ id: p.id, folio: p.folio, nombre: p.nombre, apellidoPaterno: p.apellidoPaterno, apellidoMaterno: p.apellidoMaterno, comunidad: p.comunidad });

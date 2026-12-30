@@ -12,6 +12,9 @@ export function comoRol(app: App, valkey: Valkey, rol: Rol, nombre = `Prueba ${r
   async function asegurar() {
     if (token && await valkey.exists(llaveSesion(token))) return token;
     await crearUsuario(valkey, { login, rol, nombre, cedula, contrasena: 'contrasena-de-prueba' });
+    // El alcance por comunidad tiene sus pruebas en alcance.casos.ts: aquí la cuenta entra a todas, dicho a propósito.
+    // Se escribe directo para no dejar una fila en la bitácora, que varias pruebas cuentan.
+    if (rol !== 'coordinacion') await valkey.hset(`usuario:${login}`, 'comunidades', '*');
     const r = await entrar(valkey, login, 'contrasena-de-prueba', 'pruebas');
     if (!r.ok) throw new Error(`no se pudo entrar como ${rol}`);
     return (token = r.token);
