@@ -66,7 +66,7 @@ describe.skipIf(!disponible)('buscar con valkey-search (KNN)', async () => {
     const sesion = await entrar(valkey, login, 'contrasena-de-prueba', 'pruebas');
     if (!sesion.ok) throw new Error('no se pudo entrar');
     const ruta = `/api/buscar?nombre=Elvira&apellidoPaterno=Montes&apellidoMaterno=Lara&k=${k}`;
-    const buscar = async (quien: 'coordinacion' | 'enfermeria') => (await (quien === 'coordinacion' ? app.request(ruta) : raiz.request(ruta, { headers: { authorization: `Bearer ${sesion.token}` } })).json()) as any;
+    const buscar = async (quien: 'coordinacion' | 'enfermeria') => (await (await (quien === 'coordinacion' ? app.request(ruta) : raiz.request(ruta, { headers: { authorization: `Bearer ${sesion.token}` } }))).json()) as any;
     // Cada espera dice qué paso no llegó. La prueba dura más que sus esperas: con el tope de 5 s de vitest
     // se cortaba antes de que la espera dijera qué había fallado.
     const espera = { timeout: 10_000, interval: 100 };
