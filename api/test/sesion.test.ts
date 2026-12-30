@@ -117,7 +117,7 @@ describe('permisos por rol', () => {
 
   it('dos personas con el mismo nombre se distinguen en la bitácora por su cuenta', async () => {
     const [una, otra] = [await cuenta('coordinacion', 'Ana López'), await cuenta('coordinacion', 'Ana López')];
-    for (const { token } of [una, otra]) await raiz.request('/api/jornadas', conToken(token, json({ comunidad: 'Tuxpan', estado: 'Jalisco', fecha: '2026-12-20' })));
+    for (const [i, { token }] of [una, otra].entries()) await raiz.request('/api/jornadas', conToken(token, json({ comunidad: i ? 'Tuxpan Dos' : 'Tuxpan Uno', estado: 'Jalisco', fecha: '2026-12-20' }))); // dos jornadas distintas: la misma repetida ya no se programa dos veces
     const bit = await (await raiz.request('/api/bitacora?limite=2', conToken(una.token))).json();
     expect(bit).toMatchObject([{ autor: 'Ana López', login: otra.login }, { autor: 'Ana López', login: una.login }]);
   });

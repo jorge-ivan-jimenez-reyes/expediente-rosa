@@ -575,17 +575,8 @@ describe('validación de lo que entra', () => {
     } finally { await valkey.rpop(llave); aviso.mockRestore(); }
   });
 
-  it('el protocolo de antes no guarda estudios de una paciente que no está, ni sin autor', async () => {
-    const fantasma = randomUUID(), huerfano = estudio(fantasma);
-    const r = await viejo(est(huerfano), visitaDe(fantasma));
-    expect(r.status).toBe(400);
-    expect(await r.json()).toMatchObject({ motivo: 'paciente-pendiente' });
-    expect(await valkey.exists(`paciente:${fantasma}:estudios`, `paciente:${fantasma}:visitas`)).toBe(0);
-    // Tampoco se guarda lo demás del lote: este formato no sabe decir cuál no entró.
+  it('ningún protocolo guarda un estudio sin autor', async () => {
     const otra = paciente({ nombre: 'Nadia', apellidoPaterno: 'Quiroz', edad: 51 });
-    expect((await viejo(alta(otra), est(huerfano))).status).toBe(400);
-    expect(await valkey.exists(`paciente:${otra.id}`)).toBe(0);
-    // El teléfono de siempre: el alta y su estudio en el mismo envío.
     expect(await sync([alta(otra), est(estudio(otra.id)), visitaDe(otra.id)])).toMatchObject({ aplicados: 3 });
     for (const registradoPor of ['', '   ']) expect((await viejo(est(estudio(otra.id, { registradoPor })))).status).toBe(400);
     expect(await v1(est(estudio(otra.id, { registradoPor: '' })))).toMatchObject({ estado: 'rechazado', motivo: 'dato-invalido:estudio.registradoPor' });

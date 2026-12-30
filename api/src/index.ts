@@ -1519,15 +1519,7 @@ app.post('/sync', solo(...BRIGADA), async (c) => {
   }
   const body = Sync.safeParse(cuerpo);
   if (!body.success) return c.json({ error: body.error.issues }, 400);
-  // Como el protocolo 1 (`paciente-pendiente`): nada se guarda de una paciente que no está. Este formato no sabe decir
-  // «este no», así que se rechaza el lote antes de aplicar nada. El alta que viene antes en el mismo lote sí cuenta.
-  const eventos = body.data.eventos.map(alDia), llegan = new Set<string>();
-  for (const ev of eventos) {
-    const de = pacienteDe(ev);
-    if (ev.tipo === 'alta') llegan.add(ev.paciente.id);
-    else if (de && !llegan.has(de) && !(await valkey.hexists(K.paciente(de), 'id')))
-      return c.json({ error: 'El envío trae un registro de una paciente que todavía no está en el servidor. No se guardó nada.', motivo: 'paciente-pendiente' }, 400);
-  }
+  const eventos = body.data.eventos.map(alDia);
   let aplicados = 0, repetidos = 0;
   const conflictos: { pacienteId: string; campos: string[] }[] = [];
   for (const ev of eventos) {
