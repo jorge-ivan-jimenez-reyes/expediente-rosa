@@ -17,6 +17,8 @@ const paciente = (o: Record<string, unknown> = {}) => ({
   id: randomUUID(), folio: 'LEC-' + randomUUID().slice(0, 6), nombre: 'Ficticia', apellidoPaterno: 'Prueba' + randomUUID().slice(0, 5), edad: 50,
   consentimiento: '2026-11-21T10:00:00Z', creadaPor: 'enf-1', creada: '2026-11-21T10:00:00Z', comunidad: 'Lecturas', ...o,
 });
+/** 60 apellidos que no comparten ni las dos primeras letras: ninguno cae en el bloque de otro (ver llavesBloque). */
+const apellidoDistinto = (i: number) => `${'BDFKLMNPRSTX'[i % 12]}${'aeiou'[Math.floor(i / 12) % 5]}ndal`;
 const estudio = (pacienteId: string, o: Record<string, unknown> = {}) => ({ id: randomUUID(), pacienteId, tipo: 'mastografia', fecha: '2026-11-21', resultado: 'normal', registradoPor: 'med-1', ...o });
 const alta = (p: object) => ({ llave: randomUUID(), tipo: 'alta', paciente: p });
 const est = (e: object) => ({ llave: randomUUID(), tipo: 'estudio', estudio: e });
@@ -151,7 +153,11 @@ describe('bitácora de lecturas', () => {
     });
 
     it('una lista de más de MAX_IDS_LECTURA fichas deja un solo renglón con cuántas eran y de qué comunidad', async () => {
-      const muchas = Array.from({ length: MAX_IDS_LECTURA + 10 }, () => paciente({ comunidad: 'Grande' }));
+      // Cada una con un apellido que empieza distinto: no comparten bloque, así que no se comparan ni entran a la cola de
+      // parecidas. Con el apellido al azar de paciente() («Prueba» más cinco hexadecimales, y los dígitos no cuentan) las 60
+      // daban 1,770 pares, muchos con puntaje 1 como el de las gemelas: 1 de cada 12 veces ese par no salía en la primera página.
+      const muchas = Array.from({ length: MAX_IDS_LECTURA + 10 }, (_, i) => paciente({ comunidad: 'Grande', apellidoPaterno: apellidoDistinto(i) }));
+      expect(new Set(muchas.map((p) => p.apellidoPaterno.slice(0, 2))).size).toBe(muchas.length);
       await sync(...muchas.map(alta));
       const { r, nuevos } = await alPedir(enfermera, '/api/pacientes?comunidad=Grande');
       expect(r.status).toBe(200);
@@ -288,7 +294,9 @@ describe('bitácora de lecturas', () => {
       expect(delMedico.length).toBeGreaterThan(0);
       expect(new Set(delMedico.map((f) => f.login))).toEqual(new Set(['medico-prueba']));
       // En una lista corta también aparece: el par de parecidas trae a las dos.
-      await coord.request('/api/duplicados');
+      // El renglón nombra a quienes venían en la página: el par de las gemelas tiene que ser el único de la cola.
+      const cola = await (await coord.request('/api/duplicados')).json() as any;
+      expect(cola.pares.map((p: any) => [p.a.id, p.b.id].sort()), 'otra prueba dejó pares de parecidas en la cola').toEqual([[gemela.id, gemela2.id].sort()]);
       const deGemela = await (await coord.request(`/api/bitacora/lecturas?pacienteId=${gemela.id}`)).json() as any[];
       expect(deGemela.find((f) => f.ruta === 'GET /duplicados')).toMatchObject({ n: expect.any(Number), pacienteId: null, pacientes: expect.arrayContaining([gemela.id, gemela2.id]) });
     });
