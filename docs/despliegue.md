@@ -222,7 +222,7 @@ Termina con 0 si quedó lista; con 1 si se negó o falló antes de borrar, y la 
 
 No corre a la vez que otro reinicio, un respaldo, una restauración o una actualización: `demo-prod-reset.sh`, `respaldar.sh`, `restaurar.sh` y `actualizar.sh` toman el mismo candado, la carpeta `.candado-operacion` en la raíz del repo, con el número del proceso que lo tiene. El que llega segundo sale con error sin tocar nada.
 
-Un candado que quedó de una operación cortada no detiene a nadie: se quita solo si el proceso anotado ya no existe, si ese número ahora es de otro programa, si no trae número y tiene más de un minuto, o si tiene más de seis horas. El respaldo diario además nunca se queda sin correr por culpa del candado: si quien lo corre no puede escribir en la carpeta del repo, avisa y respalda sin candado, como hacía antes de que existiera. Los otros tres, en ese caso, se niegan y dicen que es por permiso.
+Un candado que quedó de una operación cortada no detiene a nadie: se releva solo si el proceso anotado ya no existe, si ese número ahora es de otro programa, o si no trae número y lleva más de un minuto así. Una operación que sigue viva no pierde el candado por tardar. Si varios llegan a la vez a un candado muerto, lo releva uno y los demás salen con error. El respaldo diario además nunca se queda sin correr por culpa del candado: si quien lo corre no puede escribir en la carpeta del repo, avisa y respalda sin candado, como hacía antes de que existiera. Los otros tres, en ese caso, se niegan y dicen que es por permiso.
 
 En la máquina necesita `node` y `curl`, que usa el humo. En cron:
 
